@@ -6,7 +6,8 @@
 import AppKit
 
 let paper = 0xffffff, wood = 0xe3a75f, woodShade = 0xb97a3a, dark = 0x2b0908, ink = 0xc9a9a0, fold = 0xd9b9ae
-let steel = 0x8d8580, steelLight = 0xbdb5ae, steelDark = 0x6d6561, iron = 0x3a3331
+let paperMiddle = 0xefe5dc, paperBack = 0xd9c8bb, night = 0x020a05
+let steel = 0x8d8580, steelLight = 0xbdb5ae, steelDark = 0x6d6561, iron = 0x3a3331, rivet = 0x5a5350
 let tile = (top: 0xa82b24, bottom: 0x701412), darkTile = (top: 0x4a1714, bottom: 0x1e0807)
 /// Falling code, from the bright end of a trail to the last of it.
 let code = [0xd6ffe0, 0x5dff8a, 0x24c653, 0x14883a, 0x0c4d22]
@@ -51,9 +52,10 @@ func page(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat, turn 
     ]
 }
 
-/// The timber around the entrance, over whatever is inside.
-func entrance(wood: Int, shade: Int, edge: Int, _ dark: Int, inside: [Shape] = []) -> [Shape] {
-    [Shape(dark, [(15, 52), (49, 52), (47, 15), (17, 15)])] + inside + [
+/// The way in, and the timber around it. The edge of the posts is what the light from inside falls on.
+func opening(_ color: Int) -> [Shape] { [Shape(color, [(15, 52), (49, 52), (47, 15), (17, 15)])] }
+func timber(_ wood: Int, shade: Int, edge: Int) -> [Shape] {
+    [
         Shape(wood, [(9.5, 52), (15.5, 52), (17, 16), (11, 16)], mirrored: true),
         Shape(edge, [(13.9, 52), (15.5, 52), (17, 16), (15.4, 16)], mirrored: true),
         Shape(shade, [(16.4, 24.5), (16.4, 20.7), (21.2, 16), (25, 16)], mirrored: true),
@@ -62,13 +64,16 @@ func entrance(wood: Int, shade: Int, edge: Int, _ dark: Int, inside: [Shape] = [
     ]
 }
 
-/// A cart full of documents, on its way out along the rails.
-let large = entrance(wood: wood, shade: woodShade, edge: woodShade, dark) + [
+let rails = [
     Shape(woodShade, 14, 58.6, 36, 2.6, round: 1),
     Shape(steelLight, [(21.4, 52), (24, 52), (19.6, 64), (15.4, 64)], mirrored: true),
-] + page(22.8, 32, 10, 16, turn: -20, 0xd9c8bb) + page(41.2, 32, 10, 16, turn: 19, 0xd9c8bb)
-  + page(27, 29.5, 11, 18, turn: -8, 0xefe5dc) + page(37.5, 29, 11, 18, turn: 8) + page(32, 30.5, 11.5, 17, turn: -1) + [
-    // The cart comes straight at us, so its wheels are seen edge on: a tread on each rail and a flange inside it.
+]
+
+let documents = page(22.8, 32, 10, 16, turn: -20, paperBack) + page(41.2, 32, 10, 16, turn: 19, paperBack)
+    + page(27, 29.5, 11, 18, turn: -8, paperMiddle) + page(37.5, 29, 11, 18, turn: 8) + page(32, 30.5, 11.5, 17, turn: -1)
+
+/// The cart comes straight at us, so its wheels are seen edge on: a tread on each rail and a flange inside it.
+let cart = [
     Shape(steelDark, 23, 51.4, 18, 1.8),
     Shape(steelDark, 24, 47.4, 1.4, 9.9, round: 0.6),
     Shape(steelDark, 38.6, 47.4, 1.4, 9.9, round: 0.6),
@@ -77,8 +82,11 @@ let large = entrance(wood: wood, shade: woodShade, edge: woodShade, dark) + [
     Shape(steel, [(17, 37), (47, 37), (43.5, 50), (20.5, 50)]),
     Shape(steelDark, [(20.5, 50), (43.5, 50), (44.1, 47.6), (19.9, 47.6)]),
     Shape(steelLight, 15.5, 35.4, 33, 3.6, round: 1.2),
-    Shape(0x5a5350, line: 2, [(22, 43.3), (22, 43.3)], [(32, 43.3), (32, 43.3)], [(42, 43.3), (42, 43.3)]),
+    Shape(rivet, line: 2, [(22, 43.3), (22, 43.3)], [(32, 43.3), (32, 43.3)], [(42, 43.3), (42, 43.3)]),
 ]
+
+/// A cart full of documents, on its way out along the rails.
+let large = opening(dark) + timber(wood, shade: woodShade, edge: woodShade) + rails + documents + cart
 
 /// Where a trail of code is in a row of a column: 0 at its bright end, more above it, nil where there is none.
 func trail(_ column: Int, _ row: Int) -> Int? {
@@ -116,7 +124,24 @@ let rain: [Shape] = {
     return glow + shapes.reversed()
 }()
 
-let largeDark = entrance(wood: 0xa87436, shade: 0x74481f, edge: 0x5b6b2e, 0x020a05, inside: rain)
+let timberDark = timber(0xa87436, shade: 0x74481f, edge: 0x5b6b2e)
+let largeDark = opening(night) + rain + timberDark
+
+/// For the clear and tinted icons, where light is what shows and dark is what does not. The way in
+/// cannot be darker than the tile there, so the rock around it is lighter.
+let greys = [
+    paper: 0xffffff, paperMiddle: 0xdedede, paperBack: 0xbcbcbc, fold: 0x9a9a9a, ink: 0x7c7c7c,
+    wood: 0xc4c4c4, woodShade: 0x8c8c8c,
+    steelLight: 0xd6d6d6, steel: 0x7a7a7a, steelDark: 0x585858, iron: 0x868686, rivet: 0xc4c4c4,
+]
+func mono(_ shapes: [Shape]) -> [Shape] {
+    shapes.map { shape in
+        var grey = shape
+        grey.color = greys[shape.color] ?? shape.color
+        return grey
+    }
+}
+let rock = Shape(0x383838, [(0, 0), (64, 0), (64, 64), (0, 64), (0, 52), (49, 52), (47, 15), (17, 15), (15, 52), (0, 52)])
 
 /// The cart is mush below 48 pixels, so there a single page stands in the entrance. Everything is
 /// on whole pixels of a 16-pixel icon: x from the middle, y from the top. The app's tile is smaller
@@ -128,7 +153,7 @@ func small(pixel: CGFloat, margin: CGFloat, half: Int, top: Int, bottom: Int, po
     }
     let (half, top, bottom, post, wood) = (CGFloat(half), CGFloat(top), CGFloat(bottom), CGFloat(post), isDark ? 0xa87436 : wood)
     let timber = [
-        box(isDark ? 0x020a05 : dark, 1 - half, top + 1, half - 1, bottom),
+        box(isDark ? night : dark, 1 - half, top + 1, half - 1, bottom),
         box(wood, 1 - half, top + 1, 1 - half + post, bottom),
         box(wood, half - 1 - post, top + 1, half - 1, bottom),
         box(wood, -half, top, half, top + 2),
@@ -265,6 +290,14 @@ for pixels in [16, 32, 64, 128, 256, 512, 1024] {
     // To look at the dark one: it has no place in an icon set for the Mac.
     if CommandLine.arguments.count > 1 { try png(pixels, isDark: true).write(to: URL(filePath: CommandLine.arguments[1]).appending(path: "\(pixels).png")) }
 }
-try Data(layer(large).utf8).write(to: support.appending(path: "AppIcon.icon/Assets/Mine.svg"))
-try Data(layer(largeDark).utf8).write(to: support.appending(path: "AppIcon.icon/Assets/Mine-Dark.svg"))
+// The layers that icon.json puts together, each with a glass edge and a shadow of its own.
+for (name, shapes) in [
+    "Cart": cart, "Cart-Mono": mono(cart), "Documents": documents, "Documents-Mono": mono(documents),
+    "Timber": timber(wood, shade: woodShade, edge: woodShade), "Timber-Dark": timberDark,
+    "Timber-Mono": mono(timber(wood, shade: woodShade, edge: woodShade)),
+    "Rails": rails, "Rails-Mono": mono(rails), "Code": rain,
+    "Mine": opening(dark), "Mine-Dark": opening(night), "Mine-Mono": [rock],
+] {
+    try Data(layer(shapes).utf8).write(to: support.appending(path: "AppIcon.icon/Assets/\(name).svg"))
+}
 try Data(web.utf8).write(to: support.appending(path: "../../server/web/icon.svg"))

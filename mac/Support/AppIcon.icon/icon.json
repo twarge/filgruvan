@@ -22,6 +22,144 @@
     {
       "layers" : [
         {
+          "name" : "Cart",
+          "hidden-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : true
+            },
+            {
+              "appearance" : "tinted",
+              "value" : false
+            }
+          ],
+          "image-name-specializations" : [
+            {
+              "value" : "Cart.svg"
+            },
+            {
+              "appearance" : "tinted",
+              "value" : "Cart-Mono.svg"
+            }
+          ]
+        }
+      ],
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.5
+      },
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0.5
+      }
+    },
+    {
+      "layers" : [
+        {
+          "name" : "Documents",
+          "hidden-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : true
+            },
+            {
+              "appearance" : "tinted",
+              "value" : false
+            }
+          ],
+          "image-name-specializations" : [
+            {
+              "value" : "Documents.svg"
+            },
+            {
+              "appearance" : "tinted",
+              "value" : "Documents-Mono.svg"
+            }
+          ]
+        }
+      ],
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.5
+      },
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0.5
+      }
+    },
+    {
+      "layers" : [
+        {
+          "name" : "Timber",
+          "image-name-specializations" : [
+            {
+              "value" : "Timber.svg"
+            },
+            {
+              "appearance" : "dark",
+              "value" : "Timber-Dark.svg"
+            },
+            {
+              "appearance" : "tinted",
+              "value" : "Timber-Mono.svg"
+            }
+          ]
+        }
+      ],
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.5
+      },
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0.5
+      }
+    },
+    {
+      "layers" : [
+        {
+          "name" : "Rails",
+          "glass" : false,
+          "hidden-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : true
+            },
+            {
+              "appearance" : "tinted",
+              "value" : false
+            }
+          ],
+          "image-name-specializations" : [
+            {
+              "value" : "Rails.svg"
+            },
+            {
+              "appearance" : "tinted",
+              "value" : "Rails-Mono.svg"
+            }
+          ]
+        },
+        {
+          "name" : "Code",
+          "glass" : false,
+          "hidden-specializations" : [
+            {
+              "value" : true
+            },
+            {
+              "appearance" : "dark",
+              "value" : false
+            },
+            {
+              "appearance" : "tinted",
+              "value" : true
+            }
+          ],
+          "image-name" : "Code.svg"
+        },
+        {
+          "name" : "Mine",
           "glass" : false,
           "image-name-specializations" : [
             {
@@ -30,9 +168,12 @@
             {
               "appearance" : "dark",
               "value" : "Mine-Dark.svg"
+            },
+            {
+              "appearance" : "tinted",
+              "value" : "Mine-Mono.svg"
             }
-          ],
-          "name" : "Mine"
+          ]
         }
       ],
       "shadow" : {
