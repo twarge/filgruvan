@@ -49,6 +49,7 @@ import Testing
 
         let seen = try #require(try await tops(bobs).first { $0.id == folder.id })
         #expect(seen.kind == .space && seen.isShare == true && seen.canShare == false && seen.role == .editor && seen.name == folder.name)
+        #expect(seen.owner == ann.user.name)
         await sharing.set(found, .viewer)
         #expect(try await bobs.see(folder.id).role == .viewer)
 

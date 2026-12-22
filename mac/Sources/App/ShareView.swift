@@ -9,7 +9,7 @@ struct ShareView: View {
         VStack(alignment: .leading, spacing: 14) {
             if let sharing {
                 if servers.active.count > 1, let sync = servers.sharingOn {
-                    Text(sync.account.name).font(.callout).foregroundStyle(.secondary)
+                    Text(sync.account.fullName).font(.callout).foregroundStyle(.secondary)
                 }
                 SharedFolder(sharing: sharing)
             } else {

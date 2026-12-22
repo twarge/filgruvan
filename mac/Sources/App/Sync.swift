@@ -57,7 +57,7 @@ final class Sync: Identifiable {
     /// Whether nothing of the account is left on this Mac.
     private(set) var isGone = false
     let keeping: KeptFolders
-    private let place: any Place
+    private var place: any Place
     private let finder: any Finder
     private let store: any AccountStore
     private var listening: Task<Void, Never>?
@@ -68,8 +68,8 @@ final class Sync: Identifiable {
 
     init(_ account: Account, finder: any Finder, store: any AccountStore) {
         (self.account, self.finder, self.store) = (account, finder, store)
-        (id, place) = (account.id, finder.place(for: account))
-        keeping = KeptFolders(account.id, place.copies)
+        let place = finder.place(for: account)
+        (id, self.place, keeping) = (account.id, place, KeptFolders(account.id, place.copies))
     }
 
     // MARK: Signing in and out
@@ -105,6 +105,7 @@ final class Sync: Identifiable {
     func renew(_ new: Account) async throws {
         // If the server is just ending the old session, that comes first.
         await stop()
+        let new = new.at(account.place, named: account.title)
         do {
             try store.save(new)
             if isGone { try await place.add() }
@@ -114,6 +115,38 @@ final class Sync: Identifiable {
         }
         (account, isGone, state) = (new, false, .connecting)
         start()
+    }
+
+    /// macOS renames the place and its folder where they are, with all that is
+    /// in them. If that fails, or can't be kept, the old name stays.
+    ///
+    /// The part of macOS that does this sometimes crashes over it: twice in some
+    /// 28 tries on macOS 27.2, once with nothing going on. It serves every such
+    /// drive on this Mac, and starts again by itself within a second. The folder
+    /// may have the new name then, but not the place. Asking again puts that right.
+    func rename(_ name: String) async throws {
+        guard state != .ended else { return }
+        let renamed = finder.place(for: account.at(account.place, named: name))
+        do {
+            do {
+                try await renamed.add()
+            } catch let error as CocoaError where [.xpcConnectionInterrupted, .xpcConnectionInvalid].contains(error.code) {
+                try await Task.sleep(for: .seconds(1))
+                try await renamed.add()
+            }
+        } catch CocoaError.fileWriteFileExists {
+            throw Account.BadName(errorDescription: "Another folder on this Mac already has that name.")
+        }
+        // The server may have ended the session meanwhile, or someone renewed it.
+        guard state != .ended else { return }
+        let new = account.at(account.place, named: name)
+        do {
+            try store.save(new)
+        } catch {
+            try? await place.add()
+            throw error
+        }
+        (account, place) = (new, renamed)
     }
 
     func signOut() async throws {
@@ -186,7 +219,7 @@ final class Sync: Identifiable {
         } catch {
             Self.log.error("The system wasn't told of a change: \(error)")
         }
-        deletions.look(account.server, named: account.name)
+        deletions.look(account.server, named: account.fullName)
         keeping.lookSoon(account.server)
         await lookAtPending()
     }

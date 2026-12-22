@@ -102,6 +102,16 @@
 		<array>
 			<dict>
 				<key>BadgeImageType</key>
+				<string>com.twarge.filgruvan.badge.shared</string>
+				<key>Category</key>
+				<string>FolderBadge</string>
+				<key>Identifier</key>
+				<string>$(PRODUCT_BUNDLE_IDENTIFIER).shared</string>
+				<key>Label</key>
+				<string>Shared</string>
+			</dict>
+			<dict>
+				<key>BadgeImageType</key>
 				<string>com.apple.icon-decoration.badge.pinned</string>
 				<key>Category</key>
 				<string>Badge</string>

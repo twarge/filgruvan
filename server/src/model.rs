@@ -93,6 +93,9 @@ pub struct Item {
     pub shared: bool,
     /// A folder that is itself shared. At the top, its kind is `Space`.
     pub is_share: bool,
+    /// Whose shared folder it is, if not this person's: someone, or a space.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     /// A folder that this person may share with others.
     pub can_share: bool,
     /// A shared folder that this person can't move or delete, as they can't
@@ -169,6 +172,9 @@ struct Root {
     fixed: bool,
     /// If something else at the top has its name.
     name: Option<String>,
+    /// See `Item::owner`.
+    #[serde(default)]
+    owner: Option<String>,
 }
 
 type View = BTreeMap<String, Seen>;
@@ -263,11 +269,12 @@ impl Access {
             return Ok(());
         }
         let through_space = if is_space { Some(role) } else { self.zones.get(&zone.space).map(|seen| seen.role) };
+        let owner = if is_space || own == Some(&zone.space) { None } else { Some(sharing::home(db, &zone.space)?.name) };
         let seen = Seen {
             role,
             shared: own != Some(&zone.id),
             received: role > through_space.unwrap_or(Role::Viewer),
-            root: Root { top, fixed: !is_space && above != Some(Role::Editor), name: None },
+            root: Root { top, fixed: !is_space && above != Some(Role::Editor), name: None, owner },
         };
         self.zones.insert(zone.id.clone(), seen);
         let within = zone.above.as_ref().and_then(|above| self.tops.get(above)).filter(|_| !top);
@@ -350,6 +357,7 @@ impl Access {
             role: seen.role,
             shared: seen.shared,
             is_share,
+            owner: root.owner,
             fixed: root.fixed,
             attributes: row.get("attributes")?,
             hash: row.get("hash")?,

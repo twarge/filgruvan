@@ -42,5 +42,23 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>com.apple.icon-decoration.badge</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Shared folder</string>
+			<key>UTTypeIcons</key>
+			<dict>
+				<key>UTTypeSymbolName</key>
+				<string>person.2.fill</string>
+			</dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.twarge.filgruvan.badge.shared</string>
+		</dict>
+	</array>
 </dict>
 </plist>

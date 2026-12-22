@@ -62,7 +62,7 @@ final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
     var itemVersion: NSFileProviderItemVersion {
         NSFileProviderItemVersion(
             contentVersion: Data("\(item.contentRev)".utf8),
-            metadataVersion: Data("\(item.metaRev).\(item.contentRev).\(item.role).\(item.shared)\(item.canShare == true ? ".share" : "")\(item.fixed == true ? ".fixed" : "")\(isKept.map { $0 ? ".kept" : ".notkept" } ?? "")".utf8))
+            metadataVersion: Data("\(item.metaRev).\(item.contentRev).\(item.role).\(item.shared)\(item.canShare == true ? ".share" : "")\(item.fixed == true ? ".fixed" : "")\(isSharedFolder ? ".badge" : "")\(item.owner ?? "")\(isKept.map { $0 ? ".kept" : ".notkept" } ?? "")".utf8))
     }
 
     static func revision(of version: NSFileProviderItemVersion) -> Int64? {
@@ -91,10 +91,19 @@ final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
         case nil: .inherited
         }
     }
-    var isShared: Bool { item.shared }
+    /// Finder writes this beside the name, and with whom. As it takes what has
+    /// no owner for this person's, it isn't told of a space of several people.
+    var isShared: Bool { item.isShare == true }
+    var isSharedByCurrentUser: Bool { isShared && item.owner == nil }
+    var ownerNameComponents: PersonNameComponents? { item.owner.map { PersonNameComponents(givenName: $0) } }
+    /// The folder that others were given, or a space of several people. Not
+    /// what is in it, or everything there would have a badge.
+    private var isSharedFolder: Bool { item.isShare == true || item.kind == .space && item.shared }
     /// As in Info.plist.
     var decorations: [NSFileProviderItemDecorationIdentifier]? {
-        isKept == true ? [.init("\(Bundle.main.bundleIdentifier ?? "").kept")] : nil
+        guard item.trashed == nil else { return nil }
+        let names = (isSharedFolder ? ["shared"] : []) + (isKept == true ? ["kept"] : [])
+        return names.isEmpty ? nil : names.map { .init("\(Bundle.main.bundleIdentifier ?? "").\($0)") }
     }
     /// For the rules in Info.plist that decide what Finder's menu offers. The
     /// system passes on what is called “inherited” to all that is in a folder.
