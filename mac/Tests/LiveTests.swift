@@ -94,7 +94,16 @@ import UniformTypeIdentifiers
         await #expect(throws: NSFileProviderError(.filenameCollision)) {
             try await driver.create(Live.item("Photos", in: folder), Data("x".utf8))
         }
-        await #expect(throws: NSFileProviderError(.noSuchItem)) { try await driver.create(Live.item("x", in: "nowhere"), Data()) }
+        // The folder is what's missing, and the system has to hear which.
+        for kind in [Item.Kind.file, .folder] {
+            do {
+                _ = try await driver.create(Live.item("x", in: "nowhere", kind), kind == .file ? Data() : nil)
+                Issue.record("went nowhere")
+            } catch let error as NSError {
+                #expect(error.code == NSFileProviderError.noSuchItem.rawValue)
+                #expect(error.userInfo[NSFileProviderErrorNonExistentItemIdentifierKey] as? String == "nowhere")
+            }
+        }
     }
 
     @Test func rebuildingFindsWhatIsThere() async throws {
@@ -261,6 +270,33 @@ import UniformTypeIdentifiers
         await #expect(throws: NSFileProviderError(.filenameCollision)) { try await driver.create(there, at: package, options: .mayAlreadyExist) }
     }
 
+    @Test func whatIsTakenFromAnOlderCopyIsRight() async throws {
+        let text = Data(String(repeating: "compress me ", count: 20_000).utf8)
+        let package = URL.temporaryDirectory.appending(path: UUID().uuidString), old = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: false)
+        for name in ["compressed", "locked"] { try text.write(to: package.appending(path: name)) }
+        let locked = package.appending(path: "locked").path
+        setxattr(locked, "com.apple.metadata:_kMDItemUserTags", "new", 3, 0, 0)
+        chmod(locked, 0o444)
+        let made = try await driver.create(Live.item("Tool.app", in: folder(), .package), at: package).item
+        // As installers leave apps: the file has a flag, and its contents elsewhere.
+        let archive = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        for arguments in [["-c", package.path, archive.path], ["-x", "--hfsCompression", archive.path, old.path]] {
+            try Process.run(URL(filePath: "/usr/bin/ditto"), arguments: arguments).waitUntilExit()
+        }
+        #expect(try Disk.status(old.appending(path: "compressed")).st_flags & UInt32(UF_COMPRESSED) != 0)
+        let before = old.appending(path: "locked").path
+        chmod(before, 0o644)
+        setxattr(before, "com.apple.metadata:_kMDItemUserTags", "old", 3, 0, 0)
+        chmod(before, 0o444)
+        chflags(before, UInt32(UF_IMMUTABLE))
+        defer { chflags(before, 0) }
+        let back = try await driver.fetchFile(made.id, reusing: old).0
+        for name in ["compressed", "locked"] { #expect(try Data(contentsOf: back.appending(path: name)) == text) }
+        let (now, sent) = (try Package.list(back).entries, try Package.list(package).entries)
+        #expect(now.map(\.attributes) == sent.map(\.attributes) && Package.isSame(now, sent))
+    }
+
     @Test func aPackageOfManySmallFiles() async throws {
         let package = URL.temporaryDirectory.appending(path: UUID().uuidString)
         for n in 0..<500 {
@@ -338,6 +374,50 @@ import UniformTypeIdentifiers
         binned.modified += 1
         #expect(try await driver.modify(binned, from: binned, .contents, Data("z".utf8)).item.trashed != nil)
         try await driver.delete(saved.id)
+    }
+
+    /// The system deletes a file from the disk if it hears that it doesn't exist.
+    @Test func anEditIsKeptWhateverBecameOfTheFile() async throws {
+        let folder = try await folder()
+        let file = try await driver.create(Live.item("a.txt", in: folder), Data("x".utf8)).item
+        try await server.call("DELETE", "/api/items/\(file.id)", query: ["for_good": "true"])
+        let saved = try await driver.modify(file, from: file, .contents, Data("mine".utf8)).item
+        #expect(saved.id != file.id && saved.parent == folder && saved.name == "a.txt")
+        #expect(try await driver.fetch(saved.id).0 == Data("mine".utf8))
+        // Without new contents there is nothing to keep.
+        await #expect(throws: NSFileProviderError(.noSuchItem)) { try await driver.modify(file, from: file, .filename) }
+
+        // Moved into a folder that is gone: it's that one the system should look at.
+        let other = try await driver.create(Live.item("other", in: folder, .folder)).item
+        try await server.call("DELETE", "/api/items/\(other.id)", query: ["for_good": "true"])
+        var moved = saved
+        moved.parent = other.id
+        for fields in [NSFileProviderItemFields.parentItemIdentifier, [.parentItemIdentifier, .contents]] {
+            do {
+                _ = try await driver.modify(moved, from: saved, fields, fields.contains(.contents) ? Data("new".utf8) : nil)
+                Issue.record("went nowhere")
+            } catch let error as NSError {
+                #expect(error.code == NSFileProviderError.noSuchItem.rawValue)
+                #expect(error.userInfo[NSFileProviderErrorNonExistentItemIdentifierKey] as? String == other.id)
+            }
+        }
+        // With no place left, it stays on this Mac.
+        try await server.call("DELETE", "/api/items/\(folder)", query: ["for_good": "true"])
+        await #expect(throws: NSFileProviderError(.cannotSynchronize)) { try await driver.modify(saved, from: saved, .contents, Data("new".utf8)) }
+    }
+
+    @Test func nothingPassesForSavedThatIsNot() async throws {
+        let folder = try await folder()
+        var link = Live.item("latest", in: folder, .link)
+        link.target = "x"
+        let made = try await driver.create(link).item
+        var plain = made
+        plain.target = nil
+        let file = try await driver.create(Live.item("a.txt", in: folder), Data("x".utf8)).item
+        await #expect(throws: NSFileProviderError(.cannotSynchronize)) { try await driver.modify(plain, from: made, .contents, Data("text".utf8)) }
+        await #expect(throws: NSFileProviderError(.cannotSynchronize)) { try await driver.modify(file, from: file, .contents) }
+        await #expect(throws: NSFileProviderError(.cannotSynchronize)) { try await driver.modify(file, from: file, .contents, at: Live.package()) }
+        #expect(try await driver.fetch(file.id).0 == Data("x".utf8))
     }
 
     @Test func deletingAFolderKeepsWhatOthersPutThere() async throws {
@@ -534,6 +614,7 @@ extension FilesExtension {
     }
 
     private static func result<Value>(_ error: (any Error)?, _ value: Value?) -> Result<Value, any Error> {
+        if let error, (error as NSError).userInfo[NSFileProviderErrorNonExistentItemIdentifierKey] != nil { return .failure(error) }
         if let error { return .failure(NSFileProviderError.Code(rawValue: (error as NSError).code).map { NSFileProviderError($0) } ?? error) }
         return value.map { .success($0) } ?? .failure(CocoaError(.featureUnsupported))
     }

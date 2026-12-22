@@ -786,9 +786,11 @@ const PASSING: i64 = 10 * 60_000;
 /// a few days after that, so that a restored backup of the database still
 /// finds them.
 ///
-/// With a `base`, it isn't deleted if it has other contents by now.
+/// With a `base`, it isn't deleted if it has other contents by now. With
+/// `seen`, its `meta_rev` as the client knows it, what someone has thrown away
+/// since stays in the trash.
 pub fn delete(
-    db: &Connection, access: &Access, id: &str, base: Option<i64>, for_good: bool,
+    db: &Connection, access: &Access, id: &str, base: Option<i64>, seen: Option<i64>, for_good: bool,
 ) -> Result<(Item, Deleted)> {
     let old = editable(db, access, id)?;
     if old.kind == Kind::Space {
@@ -804,15 +806,40 @@ pub fn delete(
     let mut whose = db.prepare_cached("SELECT trashed_by, trashed_quietly FROM nodes WHERE id = ?1")?;
     let whose = above.iter().map(|id| Ok(whose.query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?));
     let whose: Vec<(Option<String>, bool)> = whose.collect::<Result<_>>()?;
+    if for_good && old.shared && above.is_empty() {
+        return Err(Error::Forbidden("What others can see has to go in the trash first."));
+    }
     if for_good && old.shared && whose.iter().any(|(by, _)| by.as_ref() != Some(&access.user)) {
         return Err(Error::Forbidden("Only the person who deleted this can delete it for good. After a while it goes by itself."));
     }
-    if !for_good && whose.iter().any(|(_, quietly)| *quietly) {
-        // A Mac asks again if it didn't hear the answer.
+    let unseen = old.trashed.is_some() && seen.is_some_and(|seen| seen != old.meta_rev);
+    if !for_good && (unseen || whose.iter().any(|(by, quietly)| *quietly || by.as_ref() != Some(&access.user))) {
+        // A Mac asks again if it didn't hear the answer, or deletes what it
+        // doesn't know to be in the trash already.
         return Ok((old, Deleted::Before));
+    }
+    if old.shared {
+        save_from(db, access, &old)?;
     }
     delete_tree(db, id, &old.space)?;
     Ok((old, Deleted::ForGood))
+}
+
+/// Moves what others threw away earlier out of a folder that is to be deleted
+/// for good. It is still theirs to put back.
+fn save_from(db: &Connection, access: &Access, folder: &Item) -> Result<()> {
+    let mut query = db.prepare_cached(
+        "WITH RECURSIVE down(id, theirs) AS (
+             SELECT ?1, 0
+             UNION ALL SELECT n.id, n.trashed_at IS NOT NULL AND n.trashed_by IS NOT ?2
+                 FROM nodes n JOIN down ON n.parent = down.id WHERE NOT down.theirs)
+         SELECT id FROM down WHERE theirs",
+    )?;
+    let theirs = query.query_map((&folder.id, &access.user), |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+    for id in theirs {
+        db.execute("UPDATE nodes SET parent = ?2, meta_rev = ?3, seq = ?3 WHERE id = ?1", (id, &folder.parent, next_seq(db)?))?;
+    }
+    Ok(())
 }
 
 fn is_passing(db: &Connection, item: &Item) -> Result<bool> {
@@ -1014,7 +1041,10 @@ pub fn commit(
     for new in &contents.new {
         let row = (&new.id, new.size, &new.hash, now());
         db.execute("INSERT INTO objects (id, size, hash, created_at) VALUES (?1, ?2, ?3, ?4)", row)?;
-        db.execute("DELETE FROM uploads WHERE id = ?1", [&new.id])?;
+        // Not one that is being removed: its file may be gone already.
+        if db.execute("DELETE FROM uploads WHERE id = ?1 AND state < 2", [&new.id])? == 0 {
+            return Err(Error::Unavailable(format!("upload {} is gone", new.id)));
+        }
     }
     let existing = match (&commit.item, &commit.parent, &commit.name) {
         (Some(id), ..) => Some(editable(db, access, id)?),
@@ -1036,11 +1066,13 @@ pub fn commit(
                 let conflict_copy = Some(work.copy_beside(&existing)?);
                 Committed { item: item(db, access, &existing.id)?, conflict_copy }
             } else {
-                work.settle(&existing)?;
+                // In this order the old version keeps its own details, and a
+                // move to another space counts the new contents.
                 if !same {
                     put_version(db, &existing.id, contents, user, commit.details.modified)?;
                     prune_versions(db, &existing.id, keep)?;
                 }
+                work.settle(&existing)?;
                 Committed { item: item(db, access, &existing.id)?, conflict_copy: None }
             }
         }
@@ -1417,9 +1449,12 @@ mod tests {
         /// `what` it holds, for telling it from others.
         pub fn put_as(&self, user: &User, key: &str, what: &str, size: u64, to: Commit) -> Result<Committed> {
             let new = NewObject { id: new_id(), size, hash: Some(content_hash([what.as_bytes()])) };
-            self.as_user(user, |db, a| match answered(db, a, key)? {
-                Some(done) => Ok(done),
-                None => commit(db, a, user, key, &Contents::of_file(new), &to, 3),
+            self.as_user(user, |db, a| {
+                if let Some(done) = answered(db, a, key)? {
+                    return Ok(done);
+                }
+                uploaded(db, user, &new)?;
+                commit(db, a, user, key, &Contents::of_file(new), &to, 3)
             })
         }
 
@@ -1435,6 +1470,13 @@ mod tests {
             let page = self.ann(|db, a| children(db, a, parent, None, 100)).unwrap();
             page.items.into_iter().map(|i| i.name).collect()
         }
+    }
+
+    /// As when all of it has arrived.
+    pub fn uploaded(db: &Connection, user: &User, new: &NewObject) -> Result<()> {
+        let sql = "INSERT INTO uploads (id, user, size, created_at, hash, state) VALUES (?1, ?2, ?3, 0, ?4, 1)";
+        db.execute(sql, (&new.id, &user.id, new.size, &new.hash))?;
+        Ok(())
     }
 
     pub fn at(parent: &str, name: &str) -> Commit {
@@ -1462,7 +1504,7 @@ mod tests {
         assert!(matches!(w.bob(|db, a| contents(db, a, &file.id, None)), Err(Error::NotFound)));
         assert!(matches!(w.bob(|db, a| versions(db, a, &file.id)), Err(Error::NotFound)));
         assert!(matches!(w.bob(|db, a| update(db, a, &file.id, &trashed(true))), Err(Error::NotFound)));
-        assert!(matches!(w.bob(|db, a| delete(db, a, &file.id, None, true)), Err(Error::NotFound)));
+        assert!(matches!(w.bob(|db, a| delete(db, a, &file.id, None, None, true)), Err(Error::NotFound)));
         assert!(matches!(w.put(&w.bob, 1, at(&w.own, "x")), Err(Error::NotFound)));
         assert!(matches!(w.put(&w.bob, 1, over(&file, file.content_rev)), Err(Error::NotFound)));
         assert!(w.bob(|db, a| search(db, a, "diary", 9)).unwrap().is_empty());
@@ -1479,7 +1521,7 @@ mod tests {
         w.db.run_blocking(|tx| Ok(tx.execute("UPDATE members SET role = 'viewer'", ())?)).unwrap();
         assert_eq!(w.bob(|db, a| item(db, a, &file.id)).unwrap().role, Role::Viewer);
         assert!(matches!(w.bob(|db, a| update(db, a, &file.id, &trashed(true))), Err(Error::Forbidden(_))));
-        assert!(matches!(w.bob(|db, a| delete(db, a, &file.id, None, true)), Err(Error::Forbidden(_))));
+        assert!(matches!(w.bob(|db, a| delete(db, a, &file.id, None, None, true)), Err(Error::Forbidden(_))));
         assert!(matches!(w.put(&w.bob, 1, over(&file, file.content_rev)), Err(Error::Forbidden(_))));
         assert!(matches!(w.put(&w.bob, 1, at(&w.team, "x")), Err(Error::Forbidden(_))));
     }
@@ -1587,7 +1629,7 @@ mod tests {
         assert_eq!((seen.len(), seen[0].by.as_deref(), seen[0].mine), (1, Some("Ann"), false));
         assert!(w.ann(all_trash).unwrap()[0].mine);
         // He can put it back, but not end it.
-        assert!(matches!(w.bob(|db, a| delete(db, a, &file.id, None, true)), Err(Error::Forbidden(_))));
+        assert!(matches!(w.bob(|db, a| delete(db, a, &file.id, None, None, true)), Err(Error::Forbidden(_))));
         w.bob(|db, a| update(db, a, &file.id, &trashed(false))).unwrap();
         assert_eq!(w.bob(|db, a| changes(db, a, &since, 9)).unwrap().changed.len(), 1);
     }
@@ -1599,7 +1641,7 @@ mod tests {
         let folder = w.folder(&w.team, "d");
         let (old, passing) = (w.file(&folder.id, "old"), w.file(&w.team, "passing"));
         let since = w.ann(cursor).unwrap();
-        let gone = |item: &Item| w.ann(|db, a| delete(db, a, &item.id, None, false)).unwrap().1;
+        let gone = |item: &Item| w.ann(|db, a| delete(db, a, &item.id, None, None, false)).unwrap().1;
         assert_eq!(gone(&passing), Deleted::ForGood);
         // Bob adds to the folder, which Ann's Mac hasn't heard of.
         let new = w.put(&w.bob, 1, at(&folder.id, "new")).unwrap().item;
@@ -1619,12 +1661,28 @@ mod tests {
         // One file of some age, and one with other contents by now.
         long_ago();
         w.put(&w.bob, 2, over(&new, new.content_rev)).unwrap();
-        let stale = w.ann(|db, a| delete(db, a, &new.id, Some(new.content_rev), false));
+        let stale = w.ann(|db, a| delete(db, a, &new.id, Some(new.content_rev), None, false));
         assert!(matches!(stale, Err(Error::Changed)));
         assert_eq!(gone(&old), Deleted::Quietly);
+        // Already in the trash, but this Mac doesn't know: Bob did it, or Ann
+        // on another Mac.
+        let theirs = w.file(&w.team, "theirs");
+        w.bob(|db, a| update(db, a, &theirs.id, &trashed(true))).unwrap();
+        assert_eq!(gone(&theirs), Deleted::Before);
+        let known = w.ann(|db, a| item(db, a, &new.id)).unwrap();
+        let binned = w.ann(|db, a| update(db, a, &new.id, &trashed(true))).unwrap();
+        let seen = |item: &Item| w.ann(|db, a| delete(db, a, &item.id, None, Some(item.meta_rev), false)).unwrap().1;
+        assert_eq!(seen(&known), Deleted::Before);
+        // What Ann threw away earlier stays hers when Bob deletes the folder.
+        let (outer, inner) = (w.folder(&w.team, "outer"), w.file(&w.team, "inner"));
+        w.ann(|db, a| update(db, a, &inner.id, &into(&outer.id))).unwrap();
+        w.ann(|db, a| update(db, a, &inner.id, &trashed(true))).unwrap();
+        w.bob(|db, a| update(db, a, &outer.id, &trashed(true))).unwrap();
+        w.bob(|db, a| delete(db, a, &outer.id, None, None, true)).unwrap();
+        let back = w.ann(|db, a| update(db, a, &inner.id, &trashed(false))).unwrap();
+        assert_eq!(back.parent.as_deref(), Some(&*w.team));
         // From the trash, it is for good.
-        w.ann(|db, a| update(db, a, &new.id, &trashed(true))).unwrap();
-        assert_eq!(gone(&new), Deleted::ForGood);
+        assert_eq!(seen(&binned), Deleted::ForGood);
     }
 
     #[test]
@@ -1657,7 +1715,7 @@ mod tests {
         let since = now() - 1;
         w.bob(|db, a| update(db, a, &others.id, &trashed(true))).unwrap();
         w.ann(|db, a| update(db, a, &alone.id, &trashed(true))).unwrap();
-        w.ann(|db, a| delete(db, a, &folder.id, None, false)).unwrap();
+        w.ann(|db, a| delete(db, a, &folder.id, None, None, false)).unwrap();
         assert_eq!(w.ann(|db, a| deletions(db, a, since)).unwrap().files, 4);
         assert_eq!(w.ann(|db, a| deletions(db, a, now())).unwrap().files, 0);
         assert_eq!(w.ann(|db, a| undo_deletions(db, a, since)).unwrap(), 2);
@@ -1686,7 +1744,12 @@ mod tests {
         let save = |what: &str, fork: Option<&str>, to: Commit| {
             let new = |what: &str| NewObject { id: new_id(), size: 10, hash: Some(content_hash([what.as_bytes()])) };
             let contents = Contents::of_file(new(what)).with_fork(fork.map(new));
-            w.ann(|db, a| commit(db, a, &w.ann, &new_id(), &contents, &to, 2)).unwrap().item
+            w.ann(|db, a| {
+                contents.new.iter().try_for_each(|new| uploaded(db, &w.ann, new))?;
+                commit(db, a, &w.ann, &new_id(), &contents, &to, 2)
+            })
+            .unwrap()
+            .item
         };
         let with = save("x", Some("fork"), at(&w.team, "f"));
         assert!(with.size == 10 && with.fork.is_some() && w.ann(|db, a| fork(db, a, &with.id)).is_ok());
@@ -1695,6 +1758,32 @@ mod tests {
         let first = w.ann(|db, a| versions(db, a, &with.id)).unwrap()[1].id.clone();
         let back = w.ann(|db, a| restore_version(db, a, &w.ann, &with.id, &first, 2)).unwrap();
         assert_eq!(back.fork, with.fork);
+    }
+
+    #[test]
+    fn a_version_keeps_what_its_file_was_like() {
+        let w = World::new();
+        let like = |executable: bool, tags: &str, to: Commit| {
+            let details = Details { attributes: Some(tags.into()), ..Details::default() };
+            Commit { executable: Some(executable), details, ..to }
+        };
+        let one = w.put(&w.ann, 1, like(false, "a", at(&w.own, "f"))).unwrap().item;
+        w.put(&w.ann, 2, like(true, "b", over(&one, one.content_rev))).unwrap();
+        let first = w.ann(|db, a| versions(db, a, &one.id)).unwrap()[1].id.clone();
+        let back = w.ann(|db, a| restore_version(db, a, &w.ann, &one.id, &first, 9)).unwrap();
+        assert_eq!((back.executable, back.attributes.as_deref()), (false, Some("a")));
+    }
+
+    #[test]
+    fn what_is_being_removed_cannot_be_saved() {
+        let w = World::new();
+        let new = NewObject { id: new_id(), size: 1, hash: None };
+        let saved = w.ann(|db, a| {
+            uploaded(db, &w.ann, &new)?;
+            db.execute("UPDATE uploads SET state = 2", ())?;
+            commit(db, a, &w.ann, &new_id(), &Contents::of_file(new.clone()), &at(&w.own, "f"), 2)
+        });
+        assert!(matches!(saved, Err(Error::Unavailable(_))));
     }
 
     #[test]
@@ -1715,6 +1804,9 @@ mod tests {
         w.put(&w.ann, 1001, at(&folder.id, "big")).unwrap();
         assert!(matches!(w.ann(|db, a| update(db, a, &folder.id, &into(&w.team))), Err(Error::OverQuota)));
         assert_eq!(w.names(&w.own), ["d"], "the failed move undid itself");
+        let small = w.file(&w.own, "small");
+        let grown = Commit { parent: Some(w.team.clone()), ..over(&small, small.content_rev) };
+        assert!(matches!(w.put(&w.ann, 1001, grown), Err(Error::OverQuota)), "saved and moved at once");
     }
 
     /// Follows the feed in pages of `limit`, as a client does.
@@ -1755,7 +1847,8 @@ mod tests {
             assert_eq!((&changed, deleted.len()), (&ids, 0), "limit {limit}");
         }
         let since = w.bob(cursor).unwrap();
-        w.ann(|db, a| delete(db, a, &folder.id, None, true)).unwrap();
+        w.ann(|db, a| update(db, a, &folder.id, &trashed(true))).unwrap();
+        w.ann(|db, a| delete(db, a, &folder.id, None, None, true)).unwrap();
         let (_, mut deleted) = follow(&w, &w.bob, since, 4);
         deleted.sort();
         assert_eq!(deleted, ids);
@@ -1767,7 +1860,7 @@ mod tests {
         let since = w.ann(cursor).unwrap();
         for i in 0..5 {
             let file = w.file(&w.own, &format!("{i}"));
-            w.ann(|db, a| delete(db, a, &file.id, None, true)).unwrap();
+            w.ann(|db, a| delete(db, a, &file.id, None, None, true)).unwrap();
         }
         w.db.run_blocking(|tx| forget_tombstones(tx, 2)).unwrap();
         assert!(matches!(w.ann(|db, a| changes(db, a, &since, 9)), Err(Error::CursorExpired)), "forgotten deletions");

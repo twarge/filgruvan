@@ -458,6 +458,47 @@ async fn a_resource_fork_comes_along() {
     assert_eq!(ann.get(&format!("/api/items/{plain}/fork")).await.status, 404);
 }
 
+/// Whatever else wants an upload gone at the same moment, what was said to be
+/// saved is.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_saved_is_never_cleaned_up() {
+    let w = World::new().await;
+    let (ann, other) = (w.mac("ann").await, w.mac("ann").await);
+    let own = ann.space("My Files").await;
+    let (mut saved, mut refused) = (0, 0);
+    for n in 0..60 {
+        let small = ann.raw("POST", "/api/uploads/small", &[], format!("{n}")).await.ok()["id"].as_str().unwrap().to_owned();
+        let large = ann.call("POST", "/api/uploads", json!({ "size": 1 })).await.ok()["id"].as_str().unwrap().to_owned();
+        ann.raw("PUT", &format!("/api/uploads/{large}/parts/0"), &[], "x").await.ok();
+        let package = json!({ "key": format!("{n:032}"), "parent": own, "name": format!("p{n}"),
+            "entries": [{ "path": "a", "kind": "file", "object": small }] });
+        let file = json!({ "parent": own, "name": format!("f{n}") });
+        let commit = format!("/api/uploads/{large}/commit");
+        let cancel = format!("/api/uploads/{small}");
+        // Every other time by the housekeeping, as if they were days old, and at
+        // different moments of the save.
+        let remove = async {
+            if n % 2 == 0 {
+                w.app.db.run(|tx| Ok(tx.execute("UPDATE uploads SET created_at = 0", ())?)).await.unwrap();
+            }
+            tokio::time::sleep(std::time::Duration::from_micros(n * 100)).await;
+            if n % 2 == 0 { w.app.tidy().await.unwrap() } else { _ = other.raw("DELETE", &cancel, &[], "").await }
+        };
+        let (package, file, ()) = tokio::join!(ann.call("POST", "/api/packages", package), ann.call("POST", &commit, file), remove);
+        for (done, path) in [(package, format!("/parts/{small}")), (file, "/content".into())] {
+            if done.status != 200 {
+                assert!([410, 503].contains(&done.status), "{} {}", done.status, done.json());
+                refused += 1;
+                continue;
+            }
+            saved += 1;
+            let id = done.json()["item"]["id"].as_str().unwrap().to_owned();
+            assert_eq!(ann.get(&format!("/api/items/{id}{path}")).await.status, 200, "saved, but gone");
+        }
+    }
+    assert!(saved > 0 && refused > 0, "{saved} saved, {refused} refused: no race");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn uploads_are_checked_and_can_be_resumed() {
     let w = World::new().await;
@@ -471,7 +512,7 @@ async fn uploads_are_checked_and_can_be_resumed() {
     ann.raw("PUT", &part(0), &[], data[..CHUNK as usize].to_vec()).await.ok();
     assert_eq!(ann.raw("PUT", &part(1), &[], vec![0; 11]).await.status, 400, "too long");
     assert_eq!(ann.raw("PUT", &part(2), &[], vec![0; 1]).await.status, 400, "past the end");
-    assert_eq!(bob.raw("PUT", &part(1), &[], vec![0; 10]).await.status, 404, "someone else's");
+    assert_eq!(bob.raw("PUT", &part(1), &[], vec![0; 10]).await.status, 410, "someone else's");
     assert_eq!(commit().await.status, 400, "incomplete");
     assert_eq!(ann.get(&format!("/api/uploads/{id}")).await.ok()["received"], json!([0]));
     ann.raw("PUT", &part(1), &[], data[CHUNK as usize..].to_vec()).await.ok();

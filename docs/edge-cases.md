@@ -1,8 +1,36 @@
 # Edge cases of file sync
 
-A study from 22 December 2026, at commit `af6206a`. No product code was changed.
+A study from 22 December 2026, at commit `af6206a`, and what was done about it since.
 
-## The main points
+## What was fixed
+
+Everything below this section describes Filgruvan **before** the fixes; links to its code point at lines that have moved since. Packages follow [design B](#packages-recommended-design).
+
+**Still not tested in a live Finder location.** The tests run Filgruvan's real extension code against a development server, called the way macOS should call it. Whether macOS does call it that way, and accepts a folder as a download, is [still open](#open-questions).
+
+| Gap | Now | What remains |
+|---|---|---|
+| 1 Packages stored empty | One item, saved and opened whole or not at all | Empty folders from before stay; the Mac that has the contents must send them again |
+| 2 Half old, half new | Fixed for what macOS hands over as a package | `.framework` and unknown endings still go file by file |
+| 3 Deleting a folder takes others' work | Goes to the Trash on the web for 30 days. Nobody deletes for good what someone else threw away | Things less than ten minutes old, and empty folders, go at once. Someone who empties the Trash deletes what others had put in that folder too |
+| 4 Saving something trashed | Comes back, to the nearest folder that still exists | |
+| 5 Same size and date | Compared by SHA-256 | When macOS builds its records again, tags and permissions are the server's, also if they were just changed on this Mac |
+| 6 Lost answer | The same answer is given again | |
+| 7 Resource forks | Kept | Not in `.zip` downloads |
+| 8 Details lost in copies and versions | Kept with each version | Restoring a folder still leaves what was added since |
+| 9 Save and rename at once | Decided together | |
+| 10 Symbolic links | Kept as links, never followed | |
+| 11 Live databases | Known libraries and virtual machines stay on the Mac, and Finder says so | Other databases and git repositories aren't recognised; the README warns |
+| 12 Trash in shared spaces | Everyone sees it on the web, and who deleted it | In Finder, each sees only their own |
+| 13 Moves that form a cycle | The Mac puts the folder back where it really is | |
+| 14, 15 Long names, `ß` and `SS` | As on the Mac | |
+| 16 Read-only | Kept | "Locked" isn't possible |
+| 17 Slow comparing | Names are looked up directly | |
+| 18 Mass deletes | From 500 files on, the Mac asks *afterwards* and can put them back | |
+| 19 Ignore list | Office and LibreOffice lock files, `.nosync`, `.DS_Store`, temporary save folders | Not adjustable |
+| 20 Aliases | Come back as aliases | |
+
+## The main points of the study
 
 1. **Packages probably don't reach the server at all.** macOS hands over a document that is really a folder (`.rtfd`, some Pages and Keynote files, `.app`) as *one* item. Filgruvan's Mac extension then makes an empty folder on the server and reports success. The Mac believes the package is synced, so "Remove Download" or signing out may discard the only copy. [Details](#1-packages-are-stored-as-empty-folders)
 2. **Packages that do arrive file by file are never all or nothing.** Other Macs see half a save, and two people's edits end up mixed in one package.

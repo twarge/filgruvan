@@ -231,7 +231,13 @@ struct Server: Sendable {
     func downloadFork(of id: String, into file: URL) async throws -> Int64 {
         let temporary = file.appendingPathExtension("fork")
         defer { try? FileManager.default.removeItem(at: temporary) }
-        let answer = try await download("/api/items/\(id)/fork", small: false, to: temporary)
+        let answer: HTTPURLResponse
+        do {
+            answer = try await download("/api/items/\(id)/fork", small: false, to: temporary)
+        } catch let problem as Problem where problem.code == "not_found" {
+            // The file is there, but someone just saved it without one.
+            throw URLError(.badServerResponse)
+        }
         try Disk.setFork(of: file, from: temporary)
         return try Self.revision(answer)
     }

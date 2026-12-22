@@ -111,7 +111,7 @@ private func item(_ change: (inout Item) -> Void = { _ in }) -> Item {
         func file(_ path: String) -> Entry { Entry(path: path, kind: .file, object: "o") }
         let (folder, link) = (Entry(path: "a", kind: .folder), Entry(path: "a", kind: .link, target: "/etc"))
         #expect(Package.isSafe([folder, file("a/b")]))
-        for bad in [[file("../b")], [file("/b")], [folder, file("a/../b")], [file("a/b")], [link, file("a/b")], [folder, file("a/")], [file("")]] {
+        for bad in [[file("../b")], [file("../\u{301}b")], [file("/\u{301}b")], [file("/b")], [folder, file("a/../b")], [file("a/b")], [link, file("a/b")], [folder, file("a/")], [file("")]] {
             #expect(!Package.isSafe(bad), "\(bad.map(\.path))")
         }
     }

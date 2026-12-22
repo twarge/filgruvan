@@ -492,7 +492,7 @@ mod tests {
         assert_eq!(w.back(&w.own, middle, &[&file]).unwrap().missing, 1);
         assert_eq!(w.ann(|db, a| item(db, a, &file.id)).unwrap().size, 15);
         // Nor is there anything left of what was deleted for good.
-        w.ann(|db, a| delete(db, a, &file.id, None, true)).unwrap();
+        w.ann(|db, a| delete(db, a, &file.id, None, None, true)).unwrap();
         assert!(w.then(&w.own, middle).is_empty());
     }
 

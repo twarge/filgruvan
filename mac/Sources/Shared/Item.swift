@@ -108,6 +108,8 @@ struct Commit: Encodable, Sendable {
     var attributes: String?
     /// The upload with the resource fork.
     var fork: String?
+    /// What to do if a new item's name is taken: "rename", or fail.
+    var onConflict: String?
 }
 
 struct Committed: Decodable, Sendable {

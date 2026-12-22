@@ -109,14 +109,16 @@ enum Package {
     /// Whether what the server lists stays inside the package. The server
     /// checks this too, but this Mac is the one that would be written to.
     static func isSafe(_ entries: [Entry]) -> Bool {
-        var folders: Set = [""]
+        // Byte by byte, as the disk does: to Swift, a slash with an accent on
+        // it is another character than a slash.
+        var folders: Set<[UInt8]> = [[]]
         for entry in entries {
-            let slash = entry.path.lastIndex(of: "/")
-            let name = slash.map { entry.path[entry.path.index(after: $0)...] } ?? entry.path[...]
-            guard folders.contains(slash.map { String(entry.path[..<$0]) } ?? ""), slash != entry.path.startIndex else { return false }
-            guard !["", ".", ".."].contains(name), !name.contains("\0") else { return false }
+            let path = Array(entry.path.utf8), slash = path.lastIndex(of: UInt8(ascii: "/"))
+            let name = Array(slash.map { path[($0 + 1)...] } ?? path[...])
+            guard folders.contains(slash.map { Array(path[..<$0]) } ?? []), slash != 0 else { return false }
+            guard !["", ".", ".."].map({ Array($0.utf8) }).contains(name), !name.contains(0) else { return false }
             switch entry.kind {
-            case .folder: folders.insert(entry.path)
+            case .folder: folders.insert(path)
             case .file: if entry.object == nil { return false }
             case .link: if entry.target == nil { return false }
             case .space, .package: return false
@@ -251,12 +253,21 @@ extension Server {
     }
 
     private func fetch(_ entry: Entry, of id: String, to place: URL, _ old: URL?) async throws {
-        if let old, let status = try? Disk.status(old), status.st_mode & S_IFMT == S_IFREG, status.st_size == entry.size,
-            let hash = entry.hash, (try? Disk.hash(old)) == hash, Disk.fork(of: old) == nil, entry.fork == nil
+        if let old, let hash = entry.hash, entry.fork == nil, let status = try? Disk.status(old), status.st_mode & S_IFMT == S_IFREG,
+            status.st_size == entry.size, Disk.fork(of: old) == nil
         {
-            // Takes no time and no space on APFS.
-            try FileManager.default.copyItem(at: old, to: place)
-        } else {
+            // Takes no space on APFS. It is checked when all has been done to
+            // it, so that what is handed over is known to be right.
+            do {
+                try FileManager.default.copyItem(at: old, to: place)
+                try Disk.apply(entry, to: place)
+                if try Disk.hash(place) == hash, Disk.fork(of: place) == nil { return }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {}
+            try? FileManager.default.removeItem(at: place)
+        }
+        do {
             try await fetch("/api/items/\(id)/parts/\(entry.object!)", entry.size, entry.hash, to: place)
             if let fork = entry.fork {
                 let file = place.deletingLastPathComponent().appending(path: ".\(UUID().uuidString)")
@@ -330,6 +341,7 @@ enum Disk {
     /// The names of those that belong with a file wherever it goes.
     private static func extended(_ url: URL) throws -> [String] {
         let length = listxattr(url.path, nil, 0, XATTR_NOFOLLOW)
+        guard length >= 0 else { throw failure() }
         guard length > 0 else { return [] }
         var names = [CChar](repeating: 0, count: length)
         let read = listxattr(url.path, &names, length, XATTR_NOFOLLOW)
@@ -342,7 +354,9 @@ enum Disk {
     static func attributes(_ url: URL, _ status: stat) throws -> String? {
         var attributes = Attributes(), values: [String: Data] = [:]
         for name in try extended(url) {
-            var value = Data(count: max(getxattr(url.path, name, nil, 0, 0, XATTR_NOFOLLOW), 0))
+            let size = getxattr(url.path, name, nil, 0, 0, XATTR_NOFOLLOW)
+            guard size >= 0 else { throw failure() }
+            var value = Data(count: size)
             let read = value.withUnsafeMutableBytes { getxattr(url.path, name, $0.baseAddress, $0.count, 0, XATTR_NOFOLLOW) }
             guard read >= 0 else { throw failure() }
             values[name] = value.prefix(read)
@@ -356,13 +370,19 @@ enum Disk {
     /// Gives a new file or folder all but its contents.
     static func apply(_ entry: Entry, to url: URL) throws {
         let attributes = Attributes(entry.attributes), values = attributes.extended ?? [:]
+        // A copy of an older one may be read-only or locked. Other flags must
+        // stay: without the one that says so, a compressed file is empty.
+        let flags = try status(url).st_flags, open = flags & ~UInt32(UF_IMMUTABLE | UF_APPEND)
+        if open != flags, chflags(url.path, open) != 0 { throw failure() }
+        guard chmod(url.path, entry.kind == .folder ? 0o700 : 0o600) == 0 else { throw failure() }
         for name in try extended(url) where values[name] == nil { removexattr(url.path, name, XATTR_NOFOLLOW) }
         for (name, value) in values {
             let set = value.withUnsafeBytes { setxattr(url.path, name, $0.baseAddress, $0.count, 0, XATTR_NOFOLLOW) }
             // Some are the system's alone to set.
             guard set == 0 || [EPERM, EACCES, ENOTSUP].contains(errno) else { throw failure() }
         }
-        guard chflags(url.path, attributes.hidden == true ? UInt32(UF_HIDDEN) : 0) == 0 else { throw failure() }
+        let wanted = attributes.hidden == true ? open | UInt32(UF_HIDDEN) : open & ~UInt32(UF_HIDDEN)
+        if wanted != open, chflags(url.path, wanted) != 0 { throw failure() }
         let dates = [(FileAttributeKey.creationDate, entry.created), (.modificationDate, entry.modified)]
         let known = dates.compactMap { key, time in time.map { (key, Date(milliseconds: $0)) } }
         try FileManager.default.setAttributes(Dictionary(uniqueKeysWithValues: known), ofItemAtPath: url.path)

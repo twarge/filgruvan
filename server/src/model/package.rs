@@ -143,7 +143,7 @@ pub fn hash(entries: &[Entry]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{World, at, over};
+    use super::super::tests::{World, at, over, trashed, uploaded};
     use super::*;
 
     fn entry(path: &str, kind: Kind, object: Option<&str>) -> Entry {
@@ -161,11 +161,9 @@ mod tests {
     impl World {
         /// As after `POST /api/uploads/{id}/finish`. Its hash is that of its name.
         fn upload(&self, user: &User, name: &str, size: u64) -> String {
-            let (id, hash) = (new_id(), content_hash([name.as_bytes()]));
-            let row = (id.clone(), user.id.clone(), size, hash);
-            let sql = "INSERT INTO uploads (id, user, size, created_at, hash, state) VALUES (?1, ?2, ?3, 0, ?4, 1)";
-            self.db.run_blocking(|tx| Ok(tx.execute(sql, row)?)).unwrap();
-            id
+            let new = NewObject { id: new_id(), size, hash: Some(content_hash([name.as_bytes()])) };
+            self.db.run_blocking(|tx| uploaded(tx, user, &new)).unwrap();
+            new.id
         }
 
         fn save(&self, user: &User, mut entries: Vec<Entry>, to: Commit) -> Result<Committed> {
@@ -175,6 +173,7 @@ mod tests {
                 let mut contents = gather(db, &access, to.item.as_deref(), &mut entries)?;
                 let manifest = NewObject { id: new_id(), size: 1, hash: hash(&entries) };
                 contents.object = manifest.id.clone();
+                uploaded(db, user, &manifest)?;
                 contents.new.push(manifest);
                 commit(db, &access, user, &new_id(), &contents, &to, 2)
             })
@@ -226,7 +225,8 @@ mod tests {
         let back = w.ann(|db, a| restore_version(db, a, &w.ann, &one.id, &old_version, 2)).unwrap();
         assert_eq!((back.size, back.hash), (520, two.hash));
         assert!(w.ann(|db, a| part(db, a, &one.id, &new)).is_ok());
-        w.ann(|db, a| delete(db, a, &one.id, None, true)).unwrap();
+        w.ann(|db, a| update(db, a, &one.id, &trashed(true))).unwrap();
+        w.ann(|db, a| delete(db, a, &one.id, None, None, true)).unwrap();
         assert_eq!(used(), 0);
         assert_eq!(w.db.run_blocking(|tx| Ok(tx.query_row("SELECT count(*) FROM objects WHERE dropped_at IS NULL", (), |r| r.get::<_, i64>(0))?)).unwrap(), 0);
     }
@@ -259,7 +259,8 @@ mod tests {
         assert_eq!((copy.kind, copy.size, other.item.size), (Kind::Package, 2, 1));
         assert!(copy.name.starts_with("d (Bob’s") && copy.name.ends_with(".rtfd"), "{}", copy.name);
         // It has its own hold on them.
-        w.ann(|db, a| delete(db, a, &first.id, None, true)).unwrap();
+        w.ann(|db, a| update(db, a, &first.id, &trashed(true))).unwrap();
+        w.ann(|db, a| delete(db, a, &first.id, None, None, true)).unwrap();
         assert!(w.bob(|db, a| part(db, a, &copy.id, &ids[1])).is_ok());
         // A file can't take a package's place, nor the other way around.
         assert!(matches!(w.put(&w.ann, 1, over(&copy, copy.content_rev)), Err(Error::Invalid(_))));

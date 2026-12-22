@@ -178,12 +178,21 @@ impl Inner {
             self.db.run(move |tx| Ok(tx.execute("DELETE FROM objects WHERE id = ?1", [id])?)).await?;
         }
         for id in abandoned {
-            let object = id.clone();
-            self.io(move |store| store.remove(&object)).await?;
-            self.forget_upload_lock(&id);
-            self.db.run(move |tx| Ok(tx.execute("DELETE FROM uploads WHERE id = ?1", [id])?)).await?;
+            let lock = self.upload_lock(&id);
+            let _alone = lock.write().await;
+            self.remove_upload(&id).await?;
         }
         self.hash_old_objects().await
+    }
+
+    /// Removes an upload whose state is 2, which no save can take any more.
+    /// Whoever calls this has its lock.
+    pub async fn remove_upload(&self, id: &str) -> Result<()> {
+        let (id, object) = (id.to_owned(), id.to_owned());
+        self.io(move |store| store.remove(&object)).await?;
+        self.forget_upload_lock(&id);
+        self.db.run(move |tx| Ok(tx.execute("DELETE FROM uploads WHERE id = ?1 AND state = 2", [id])?)).await?;
+        Ok(())
     }
 
     /// Works out the hashes of files from before the server kept them, a few

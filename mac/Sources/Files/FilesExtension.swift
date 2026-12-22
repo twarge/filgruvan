@@ -130,7 +130,11 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
     ) -> Progress {
         let (template, contents) = (Handed(template), contents)
         return run(.file(.uploading)) { progress in
-            try await self.create(self.server(), template.value, fields, contents, options, progress)
+            do {
+                return try await self.create(self.server(), template.value, fields, contents, options, progress)
+            } catch let problem as Problem where problem.code == "not_found" {
+                throw Self.missing(template.value.parentItemIdentifier.rawValue)
+            }
         } then: { result in
             switch result {
             case .success(let made): completionHandler(made.item, made.pending, made.fetch, nil)
@@ -260,12 +264,52 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         }
     }
 
+    /// Has the system find out what became of a folder that something was to go into.
+    private static func missing(_ folder: String) -> any Error { NSError.fileProviderErrorForNonExistentItem(withIdentifier: .init(folder)) }
+
+    /// The system deletes from the disk what is said not to exist, also if it
+    /// was just changed there. So new contents get a new place on the server,
+    /// if theirs is gone; and if there is none, they stay on this Mac, and
+    /// Finder says that they aren't synced.
+    private func save(
+        anew item: NSFileProviderItem, _ server: Server, _ contents: URL?, _ progress: Progress
+    ) async throws -> Outcome {
+        let parent = item.parentItemIdentifier
+        // Thrown away here as well.
+        if parent == .trashContainer { throw NSFileProviderError(.noSuchItem) }
+        guard let contents, let kind = Self.kind(of: item.contentType ?? .data, contents), kind == .file || kind == .package else {
+            throw NSFileProviderError(.cannotSynchronize)
+        }
+        let all: NSFileProviderItemFields = [.tagData, .extendedAttributes, .typeAndCreator, .fileSystemFlags]
+        let commit = Commit(
+            parent: parent.rawValue, name: item.filename, executable: kind == .file && item.fileSystemFlags?.contains(.userExecutable) ?? false,
+            created: item.creationDate??.milliseconds, modified: item.contentModificationDate??.milliseconds,
+            attributes: Attributes().updated(from: item, all).text, onConflict: "rename")
+        do {
+            return Outcome(item: FileItem(try await send(server, kind, contents, commit, progress).item))
+        } catch let problem as Problem where problem.code == "not_found" {
+            throw NSFileProviderError(.cannotSynchronize)
+        }
+    }
+
     private func modify(
         _ server: Server, _ item: NSFileProviderItem, _ version: NSFileProviderItemVersion, _ fields: NSFileProviderItemFields,
         _ contents: URL?, _ options: NSFileProviderModifyItemOptions, _ progress: Progress
     ) async throws -> Outcome {
         let id = item.itemIdentifier.rawValue
-        var current = try await server.item(id)
+        var current: Item
+        do {
+            current = try await server.item(id)
+        } catch let problem as Problem where problem.code == "not_found" && fields.contains(.contents) {
+            return try await save(anew: item, server, contents, progress)
+        }
+        if fields.contains(.contents) {
+            // Something of another kind has come in its place, or the system
+            // didn't say what is in it. Neither may pass for saved.
+            let isFolder = (try? contents?.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            let fits = current.kind == .link ? (item.symlinkTargetPath ?? nil) != nil : contents != nil && isFolder == (current.kind == .package)
+            guard fits else { throw NSFileProviderError(.cannotSynchronize) }
+        }
         if fields.contains(.filename), item.filename != current.name, Exceptions.stayHere(item.filename) {
             throw NSFileProviderError(.excludedFromSync)
         }
@@ -283,6 +327,8 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
                 // inside each other. The answer says where this one stays.
                 patch.parent = nil
                 if patch != Patch() { current = try await server.change(id, patch) }
+            } catch let problem as Problem where problem.code == "not_found" {
+                throw try await missing(id, patch.parent, server, problem)
             }
             return Outcome(item: FileItem(current), pending: pending)
         }
@@ -299,8 +345,24 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             item: id, base: base, parent: patch.parent, name: patch.name, trashed: item.parentItemIdentifier == .trashContainer,
             executable: patch.executable, created: patch.created, modified: item.contentModificationDate??.milliseconds,
             attributes: patch.attributes)
-        let done = try await send(server, current.kind, contents, commit, progress)
+        let done: Committed
+        do {
+            done = try await send(server, current.kind, contents, commit, progress)
+        } catch let problem as Problem where problem.code == "not_found" {
+            // If it's the item that has gone meanwhile, the next try saves it anew.
+            throw try await missing(id, patch.parent, server, URLError(.badServerResponse))
+        }
         return Outcome(item: FileItem(done.item), pending: pending, fetch: done.conflictCopy != nil)
+    }
+
+    /// Whether it is the folder something was to go into that is gone, or `otherwise`.
+    private func missing(_ id: String, _ parent: String?, _ server: Server, _ otherwise: any Error) async throws -> any Error {
+        do {
+            _ = try await server.item(id)
+        } catch let problem as Problem where problem.code == "not_found" {
+            return otherwise
+        }
+        return parent.map(Self.missing) ?? otherwise
     }
 
     /// What the server has to change for `item` to be as it is on the Mac.
@@ -342,7 +404,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         options: NSFileProviderDeleteItemOptions, request: NSFileProviderRequest,
         completionHandler: @escaping ((any Error)?) -> Void
     ) -> Progress {
-        let base = FileItem.revision(of: version)
+        let base = FileItem.revision(of: version), seen = FileItem.metaRevision(of: version)
         return run { _ in
             let server = try self.server(), id = identifier.rawValue
             do {
@@ -355,8 +417,11 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
                 // unseen. What is new inside a folder goes with it, into a
                 // trash on the web: nothing outside of a trash is ever deleted
                 // for good from here.
-                let query = item.kind.isFolder ? nil : base.map { ["base": "\($0)"] }
-                try await server.call("DELETE", "/api/items/\(id)", query: query ?? [:])
+                var query: [String: String] = [:]
+                if !item.kind.isFolder, let base { query["base"] = "\(base)" }
+                // Only what this Mac knew to be in the trash goes for good.
+                if let seen { query["seen"] = "\(seen)" }
+                try await server.call("DELETE", "/api/items/\(id)", query: query)
             } catch let problem as Problem where problem.code == "not_found" {
                 // Gone already, which is what was wanted.
             } catch let problem as Problem where ["forbidden", "changed"].contains(problem.code) {

@@ -22,6 +22,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::ops::Range;
@@ -146,6 +147,8 @@ async fn update(
 struct DeleteQuery {
     /// Only if it still has the contents of this revision.
     base: Option<i64>,
+    /// The `meta_rev` it had when the client last looked.
+    seen: Option<i64>,
     /// Even if it wasn't in the trash.
     #[serde(default)]
     for_good: bool,
@@ -156,7 +159,7 @@ async fn delete(
 ) -> Result<Json<Value>> {
     let user = session.user.id.clone();
     with_access(&app, &session, move |db, a| {
-        let (item, how) = model::delete(db, a, &id, q.base, q.for_good)?;
+        let (item, how) = model::delete(db, a, &id, q.base, q.seen, q.for_good)?;
         match how {
             Deleted::ForGood => db::audit(db, Some(&user), "delete", &item.name, &client.0),
             Deleted::Quietly => db::audit(db, Some(&user), "trash", &item.name, &client.0),
@@ -188,7 +191,7 @@ async fn empty_trash(State(app): State<App>, session: Session, client: Client) -
         let mut count = 0;
         for trashed in model::all_trash(db, a)?.into_iter().filter(|t| t.mine) {
             // One may have been inside another, or have someone else's around it.
-            match model::delete(db, a, &trashed.item.id, None, true) {
+            match model::delete(db, a, &trashed.item.id, None, None, true) {
                 Ok(_) => count += 1,
                 Err(Error::NotFound | Error::Forbidden(_)) => {}
                 Err(e) => return Err(e),
@@ -342,7 +345,7 @@ async fn create_upload(State(app): State<App>, session: Session, Json(q): Json<N
 async fn upload_size(app: &App, session: &Session, id: &str) -> Result<u64> {
     let (id, user) = (id.to_owned(), session.user.id.clone());
     let query = "SELECT size FROM uploads WHERE id = ?1 AND user = ?2 AND state < 2";
-    app.db.run(move |tx| Ok(tx.query_row(query, (id, user), |r| r.get(0))?)).await
+    app.db.run(move |tx| tx.query_row(query, (id, user), |r| r.get(0)).optional()?.ok_or(Error::UploadGone)).await
 }
 
 /// Puts a complete upload in its place on the NAS. Doing so twice is fine.
@@ -370,9 +373,11 @@ async fn finish(app: &App, session: &Session, id: &str) -> Result<NewObject> {
         })
         .await?;
         let row = (id.to_owned(), hash.clone(), now());
-        app.db
-            .run(move |tx| Ok(tx.execute("UPDATE uploads SET state = 1, hash = ?2, created_at = ?3 WHERE id = ?1", row)?))
-            .await?;
+        let sql = "UPDATE uploads SET state = 1, hash = ?2, created_at = ?3 WHERE id = ?1 AND state < 2";
+        // It may have become too old just now, and is about to be removed.
+        if app.db.run(move |tx| Ok(tx.execute(sql, row)?)).await? == 0 {
+            return Err(Error::UploadGone);
+        }
     }
     Ok(NewObject { id: id.to_owned(), size, hash })
 }
@@ -560,11 +565,14 @@ async fn commit_package(State(app): State<App>, session: Session, Json(q): Json<
 async fn cancel_upload(State(app): State<App>, session: Session, Path(id): Path<String>) -> Result<Json<Value>> {
     let lock = app.upload_lock(&id);
     let _alone = lock.write().await;
-    upload_size(&app, &session, &id).await?;
-    let object = id.clone();
-    app.io(move |store| store.remove(&object)).await?;
-    app.forget_upload_lock(&id);
-    app.db.run(move |tx| Ok(tx.execute("DELETE FROM uploads WHERE id = ?1", [id])?)).await?;
+    // First of all no save may take it any more. If this is cut off after
+    // that, `tidy` finishes it.
+    let row = (id.clone(), session.user.id.clone());
+    let sql = "UPDATE uploads SET state = 2 WHERE id = ?1 AND user = ?2 AND state < 2";
+    if app.db.run(move |tx| Ok(tx.execute(sql, row)?)).await? == 0 {
+        return Err(Error::UploadGone);
+    }
+    app.remove_upload(&id).await?;
     Ok(Json(json!({})))
 }
 

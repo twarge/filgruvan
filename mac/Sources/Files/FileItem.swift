@@ -62,6 +62,10 @@ final class FileItem: NSObject, NSFileProviderItem, Sendable {
         Int64(String(decoding: version.contentVersion, as: UTF8.self))
     }
 
+    static func metaRevision(of version: NSFileProviderItemVersion) -> Int64? {
+        String(decoding: version.metadataVersion, as: UTF8.self).split(separator: ".").first.flatMap { Int64($0) }
+    }
+
     var documentSize: NSNumber? { [.file, .package].contains(item.kind) ? NSNumber(value: item.size) : nil }
     var creationDate: Date? { Date(milliseconds: item.created) }
     var contentModificationDate: Date? { Date(milliseconds: item.modified) }

@@ -206,7 +206,9 @@ final class Sync {
 @MainActor
 final class Deletions {
     static let many = 500
-    private var since = Date.now.milliseconds
+    /// By the server's clock, as this Mac's may be wrong.
+    private var since: Int64?
+    private let start = ContinuousClock.now
     private var looking: Task<Void, Never>?
 
     /// Waits for things to be quiet, to ask once and about all of it.
@@ -216,17 +218,21 @@ final class Deletions {
             defer { looking = nil }
             do {
                 var last = 0
+                if since == nil {
+                    since = try await server.deletions(since: 1 << 52).now - Int64((ContinuousClock.now - start) / .milliseconds(1))
+                }
+                let since = since!
                 while true {
                     try await Task.sleep(for: .seconds(last == 0 ? 2 : 10))
                     let gone = try await server.deletions(since: since)
                     // What is few stays few: next time counts from here.
                     if gone.files < Self.many {
-                        if gone.now - since > 600_000 { since = gone.now - 60_000 }
+                        if gone.now - since > 600_000 { self.since = gone.now - 60_000 }
                         return
                     }
                     if gone.files > last { last = gone.files; continue }
                     if ask(gone.files) { try await server.undoDeletions(since: since) }
-                    since = gone.now
+                    self.since = gone.now
                     return
                 }
             } catch {}
