@@ -1,0 +1,142 @@
+# Sharing folders
+
+How sharing works, and why. The choices marked **[choice]** are the user's to confirm; what is built follows the recommendation.
+
+## In short
+
+- Anyone can share a folder of their own with people and groups, to view, or to view and change. It covers everything in it.
+- For the others, it shows beside *My Files*, in Finder and on the web.
+- A share belongs to the folder itself, not to its name or place. Renaming or moving it keeps the share, and sends no file again.
+- Administrators see who shares what, can end any share, and manage people and groups. Sharing doesn't let them see files.
+
+## Words
+
+| Word | Meaning |
+|---|---|
+| Space | *My Files* of one person, or a shared space that an administrator made |
+| Grant | One row: this folder, this person or group, this role, since when, by whom |
+| Shared folder | A folder with at least one grant |
+| Zone | All that has the same access: a space or a shared folder, without the shared folders further down |
+
+## The model
+
+Until now every item knew its space, and access was a list of the spaces someone may see. Now every item also knows its **zone**: the nearest shared folder at or above it, else its space. Access is a list of zones. So there still is one place that decides, `Access`, and one condition in each query.
+
+- `nodes.zone` decides who sees an item. `nodes.space` stays where it lives, and whose storage limit it counts for.
+- `grants` replaces `members`, for spaces and folders alike.
+- Sharing a folder gives what is in it a new zone. Ending its last grant gives it back that of the folder above. That touches each item in the database once, and no file.
+
+**Several ways in add up.** Someone's role in a zone is the best of all grants to them and their groups, on the folder or on any above it. A share further down can add to that but not take away: whoever may see a folder sees all in it.
+
+**What was in the trash before a folder was shared** isn't shown to the new people. It keeps the zone it had until someone puts it back.
+
+## Where a shared folder shows
+
+At the top, beside *My Files* and the shared spaces. Someone who can see the folder it is in finds it only there, in its true place.
+
+If the top already has something of that name, the shared folder shows as *Plans (Ann Berg)*, with the name of the person or shared space it comes from. This is only how it is shown to that person. Spaces go first, then what was shared first.
+
+The path of an item ends, for each person, at the topmost folder they may see. Nothing above it is named, in no answer.
+
+## Renaming
+
+The folder has one name, for everyone. **[choice]** Whoever may change what is in a shared folder may also rename the folder itself. Whoever may only view it can't.
+
+| What happens | Result |
+|---|---|
+| The owner or someone else renames the shared folder, or something in it | Everyone sees the new name. Same item, same share, nothing is sent again |
+| Two people rename it at once, or one was offline | The last one to reach the server counts |
+| Someone changes a file in it at the same time | Both hold: a change of name and one of contents don't get in each other's way |
+| The new name is taken where the owner keeps it, and the one who renames can't see that | It becomes *Budget 2*. The other item isn't shown to them |
+| The new name is taken where they can see it | Refused, as with any folder |
+| The new name is taken at the top, for someone it is shared with | They see *Budget (Ann Berg)* |
+
+## Moving and deleting
+
+| What | Who may | What happens |
+|---|---|---|
+| Move something into a shared folder | Who may change both places | The people of the share see it. It counts for the owner of the folder |
+| Move something out | The same | It is gone for whoever can't see the new place |
+| Move it from one share to another | The same | Both of the above |
+| Move the shared folder itself, also into another space | Who may change the folder it is in | The share goes with it. In another space, it counts for that space |
+| Put something in the trash | Who may change it | As in shared spaces: gone for all, and on the web everyone sees who did it. Only that person can delete it for good; after 30 days it goes by itself |
+| Put the shared folder itself in the trash, or a folder above it | Who may change the folder it is in | It vanishes for the others. Put back, it returns to them with its shares |
+| Delete the shared folder for good | The same | The shares end with it |
+
+Someone who only has the share can't move or delete the shared folder itself. They can leave it, if it was shared with them by name.
+
+When something is put back and its folder is gone, it goes to the shared folder it was in, so that putting it back doesn't end who sees it.
+
+## Losing access
+
+A share is ended, someone leaves a group, or is taken off the server. Then:
+
+1. The server refuses them at once. There is nothing to wait for on the Mac.
+2. Their Mac hears that everything in the folder is gone, the contents first, and removes it. If they can still see parts of it in another way, those stay.
+3. **Changes that weren't sent yet are kept.** The Mac puts them in *Recovered* in *My Files* when it finds that their place is gone, or that they may no longer change it.
+
+Someone who left a group in Pocket ID is noticed within the hour, as with shared spaces. Someone removed from Filgruvan altogether has no session, so their Mac removes nothing until it signs out; it can't get anything new.
+
+When a person is removed, *My Files* goes, with all shares of folders in it.
+
+## Who may share
+
+Whoever may change things in the **space** the folder lives in: the owner of *My Files*, or those with change access to a shared space. Someone who only has a share can't pass it on, whatever their role. So the owner always knows who has access.
+
+- Only folders can be shared. Not single files, not packages (a package is one document), and not *My Files* as a whole.
+- They see everyone who has access, also through a folder above or the space.
+- Someone who only has the share sees who it comes from, and their own access.
+- To pick from, everyone signed in can look up the names, email addresses and groups of people on this server.
+
+## People and groups
+
+**[choice]** Groups come from Pocket ID, through sign-in, as before. Administrators can make extra ones in Filgruvan, and choose who is in them.
+
+Pocket ID tells Filgruvan a person's groups at sign-in and every hour, as a list of names. So **a person or a Pocket ID group can be chosen only once someone has signed in**, and a group renamed there is a new group here.
+
+The alternatives:
+
+| Way | Gives | Costs |
+|---|---|---|
+| An API key of Pocket ID stored here | All people and groups at once, and changing them from here | A key belongs to an administrator of Pocket ID, and always expires. One that can only read shows everyone's details. One that can write groups lets whoever steals it join any group, also the administrators' of every other app. A full one is Pocket ID itself |
+| Pocket ID pushes them here (SCIM) | The same, but only to look at. Filgruvan holds no key to Pocket ID | More to build. It names groups by their display name, sign-in by another name, so the two must be equal for each group |
+
+SCIM is the better one to add later. An API key isn't worth its risk.
+
+## Administrators
+
+- See all shares: folder, owner, with whom, role, since when, and end any of them.
+- See people with their groups, set limits, remove people. Make, rename and delete Filgruvan's own groups, and choose who is in them.
+- **[choice]** They see the names of shared folders, but can't open them. They could put themselves in a group that has access. The activity list then says so.
+
+## The rest
+
+| | |
+|---|---|
+| Storage limit | Counts for the space the folder lives in, whoever adds to it |
+| History and versions | Whoever sees something sees its past too, also from before it was shared. What isn't in the share now is left out |
+| Search | Finds what is in shared folders, and the shared folders themselves |
+| Conflict copies | Beside the original, with the name of who saved, as in shared spaces |
+| Packages | One item, as everywhere |
+| Activity list | Sharing, changed roles, ended shares, leaving, groups and who is in them |
+
+## What the Mac hears
+
+What someone sees can change without any item changing. The server keeps for each cursor what its holder could see, and tells the difference:
+
+| Difference | What is sent |
+|---|---|
+| A new zone | Its shared folder. The rest is listed when someone opens it |
+| Another role in a zone | All of it once more, without files |
+| Only the shared folder's own place or shown name | Only that folder |
+| A lost zone | All that was in it as deleted, the contents before their folders, except what is visible in another way |
+
+## Older versions of the app
+
+A shared folder at the top is sent to Macs as a space, which every version knows. An older app shows it, and syncs it. It can't rename it, has no *Share with…*, and doesn't keep changes that weren't sent when access ends.
+
+## Limits
+
+- Sharing a very large folder keeps the server busy for a moment, as moving one between spaces does.
+- No sharing with people who have never signed in, no public links, no end dates.
+- Nobody is told by email that something was shared with them.
