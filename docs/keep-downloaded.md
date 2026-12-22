@@ -225,7 +225,7 @@ Viewers may use it, as it changes nothing for others.
 - Adds the choice to the [version of the item's details](../mac/Sources/Files/FileItem.swift#L55), or macOS may not see that it changed. Only where one is set, so that nothing else looks changed after the update.
 - Gets the two commands. Which one shows can depend on the choice of a folder above, which macOS passes down (*tested*).
 - Hides Finder's *Remove Download* with [`NSExtensionFileProviderAllowsUserControlledEviction`](https://developer.apple.com/documentation/bundleresources/information-property-list/nsextension/nsextensionattributes). macOS can still make room.
-- Its own *Remove Download*: end the keeping on the server if there is one, report the item, then remove it, trying again for up to 15 seconds. macOS stops at the first thing in a folder that it can't remove, so what is unsent or open has to be skipped and named.
+- Its own *Remove Download*: end the keeping on the server if there is one, report the item, then remove it, trying again for up to 30 seconds. macOS stops at the first thing in a folder that it can't remove, so what is unsent or open has to be skipped and named.
 - Shows a small badge on kept folders.
 
 **The app:**
@@ -282,7 +282,7 @@ Each step can go out alone, in this order. After step 3 folders are kept, but re
 **Needs a test:**
 
 1. **Finder's right-click menu**: that hiding *Remove Download* works, what becomes of the cloud button, and that the two commands show on the right items. This needs someone at the Mac for five minutes.
-2. **Whether the extension itself can remove a download.** Only the app did, in the test.
+2. **Whether the extension itself can remove a download.** *Tested since: yes.* For a kept folder with files, it took 6 seconds and five tries after the keeping ended.
 3. **macOS 15 and 26.** The policy exists there, but how deep and how fast it works was only tested on 27.2.1.
 4. **A full disk.** The attempt with a small volume failed, as the test app couldn't make a location there.
 5. **Low Power Mode and metered networks.**
