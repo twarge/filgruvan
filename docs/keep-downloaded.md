@@ -290,5 +290,6 @@ Each step can go out alone, in this order. After step 3 folders are kept, but re
 ## Limits of this study
 
 - One Mac, one version of macOS, small files, and no real network: the test app made its files itself.
+- macOS's File Provider service crashed twice during the tests, set off by another test on the same Mac, and restarted by itself. The first time was seconds after signing in again, so that test's timing may be off. That the files came back without a click still holds, and the one-minute rounds were also measured later, without a crash. The second changed nothing measurable.
 - No other product was run. Most web pages were read through a tool that returns extracts.
 - Google's, Synology's, Resilio's and Tresorit's own pages say too little, or couldn't be read.
