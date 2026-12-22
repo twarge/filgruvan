@@ -11,10 +11,10 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
     private let startOver: @Sendable () async -> Void
 
     required convenience init(domain: NSFileProviderDomain) {
-        let (user, manager) = (domain.identifier.rawValue, Handed(NSFileProviderManager(for: domain)))
+        let (place, manager) = (domain.identifier.rawValue, Handed(NSFileProviderManager(for: domain)))
         self.init {
             // Read each time, as signing in again changes it while this runs.
-            Account.load().flatMap { $0.user.id == user ? $0 : nil }
+            Keychain().account(of: place)
         } temporaryFolder: {
             guard let manager = manager.value else { throw NSFileProviderError(.providerNotFound) }
             return try manager.temporaryDirectoryURL()
@@ -395,7 +395,7 @@ extension FilesExtension: NSFileProviderCustomAction {
             guard let item = items.first else { return }
             var url = try self.server().url(item == .rootContainer ? "/" : "/open/\(item.rawValue)")
             if identifier.rawValue == "com.twarge.filgruvan.history" {
-                url = URL(string: "filgruvan://history/\(item == .rootContainer ? "all" : item.rawValue)")!
+                url = HistoryLink(item: item == .rootContainer ? nil : item.rawValue, server: self.account()?.id).url
             }
             await MainActor.run {
                 if identifier.rawValue == "com.twarge.filgruvan.link" {

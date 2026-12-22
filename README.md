@@ -146,6 +146,19 @@ Build the app with `make app`, move it to Applications and open it. Type the
 server's address, sign in, and click *Enable* when Finder asks. Leave *Open at
 login* on: the app is what hears that something changed elsewhere.
 
+**Several servers.** One Mac can be signed in to any number at once, say one for
+work and one at home. Choose *Account…* from the menu bar icon, then *Add
+Server…*, and click *Enable* in Finder once more. Each server has a place of its
+own in Finder, named after its address, and they know nothing of each other: one
+that is away or signs you out doesn't hold up the rest. The icon warns if any of
+them needs you, and the menu says which. *Sign Out…* takes only that server's
+files off the Mac.
+
+Signing in again as the same person on the same server keeps the files and any
+changes still waiting. Someone else on the same server is another account, with
+a place beside the first and their name in it. The browser remembers who signed
+in last, so sign out of Pocket ID there first.
+
 ## Going back in time
 
 Right-click something of Filgruvan's in Finder and choose *Browse History…*, or
@@ -191,5 +204,7 @@ player skips to.
 
 `make dev` runs everything on this Mac at <http://localhost:8443> with a
 stand-in for Pocket ID, `make test` runs all tests, and `make` alone builds.
+For a second server beside it, name a folder and a port, of which it also takes
+the next: `cargo run --example dev -- target/dev-second 8453` in `server`.
 On a Mac, `cargo test --features openssl` tests the Linux code. The server is
 in `server`, its web pages in `server/web`, and the app and driver in `mac`.

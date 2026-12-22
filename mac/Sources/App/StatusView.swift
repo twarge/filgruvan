@@ -2,22 +2,51 @@ import SwiftUI
 
 /// The window that tells what is being synced, and what can't be.
 struct StatusView: View {
-    @Environment(Sync.self) private var sync
+    @Environment(Servers.self) private var servers
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Form {
+            if servers.all.isEmpty {
+                Section {
+                    HStack(spacing: 12) {
+                        Image(systemName: "person.crop.circle").font(.title).foregroundStyle(.secondary).frame(width: 32)
+                        Text(servers.words).font(.headline)
+                        Spacer()
+                        Button("Sign In…") { show("account", openWindow) }
+                    }
+                }
+            }
+            ForEach(servers.all) { ServerStatus(isOnly: servers.all.count == 1).environment($0) }
+        }
+        .formStyle(.grouped)
+        .frame(minWidth: 380, idealWidth: 460, minHeight: 200, idealHeight: 380)
+        // The system tells of changes, but not always at once.
+        .task {
+            while !Task.isCancelled {
+                for sync in servers.all { Task { await sync.lookAtPending() } }
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+}
+
+private struct ServerStatus: View {
+    let isOnly: Bool
+    @Environment(Sync.self) private var sync
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Group {
             Section {
                 HStack(spacing: 12) {
                     Image(systemName: symbol).font(.title).foregroundStyle(tint).frame(width: 32)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(sync.words).font(.headline)
-                        if let host = sync.account?.address.host() {
-                            Text(host).font(.callout).foregroundStyle(.secondary)
-                        }
+                        Text(isOnly ? sync.account.address.host() ?? "" : sync.account.user.name).font(.callout).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if sync.account == nil {
+                    if sync.state == .ended {
                         Button("Sign In…") { show("account", openWindow) }
                     } else if canTryAgain {
                         Button("Try Again") { Task { await sync.tryAgain() } }
@@ -26,21 +55,14 @@ struct StatusView: View {
                 if sync.state == .disabled { EnableHint() }
                 if let up = sync.uploads, let fraction = up.fraction { Bar(title: "Uploading", words: up.words, fraction: fraction) }
                 if let down = sync.downloads, let fraction = down.fraction { Bar(title: "Downloading", words: down.words, fraction: fraction) }
+            } header: {
+                if !isOnly { Text(sync.account.name) }
             }
             if let problem = sync.pendingProblem {
                 Section { Text("macOS couldn’t say what is still to be synced: \(problem)").foregroundStyle(.orange) }
             }
-            Items(title: "Not Synced", items: sync.pending.filter(\.isStuck))
-            Items(title: "Waiting", items: sync.pending.filter { !$0.isStuck })
-        }
-        .formStyle(.grouped)
-        .frame(minWidth: 380, idealWidth: 460, minHeight: 200, idealHeight: 380)
-        // The system tells of changes, but not always at once.
-        .task {
-            while !Task.isCancelled {
-                await sync.lookAtPending()
-                try? await Task.sleep(for: .seconds(3))
-            }
+            Items(title: isOnly ? "Not Synced" : "Not Synced on \(sync.account.name)", items: sync.pending.filter(\.isStuck))
+            Items(title: isOnly ? "Waiting" : "Waiting on \(sync.account.name)", items: sync.pending.filter { !$0.isStuck })
         }
     }
 

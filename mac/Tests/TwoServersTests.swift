@@ -1,0 +1,210 @@
+import FileProvider
+import Foundation
+import Network
+import Synchronization
+import Testing
+
+/// Stands between the app and a development server. It can be cut, and it
+/// remembers which tokens came by.
+final class Wire: Sendable {
+    private let listener: NWListener
+    private let target: NWEndpoint.Port
+    private let state = Mutex((isCut: false, open: [NWConnection](), seen: Set<String>()))
+    private static let queue = DispatchQueue(label: "wire")
+
+    init(to port: Int) async throws {
+        target = NWEndpoint.Port(rawValue: UInt16(port))!
+        listener = try NWListener(using: .tcp, on: .any)
+        listener.newConnectionHandler = { [weak self] in self?.accept($0) }
+        await withCheckedContinuation { done in
+            listener.stateUpdateHandler = { if case .ready = $0 { done.resume() } }
+            listener.start(queue: Self.queue)
+        }
+    }
+
+    deinit { listener.cancel() }
+
+    var address: URL { URL(string: "http://localhost:\(listener.port!.rawValue)")! }
+    var tokens: Set<String> { state.withLock { $0.seen } }
+
+    func cut() {
+        for connection in state.withLock({ state in defer { state.open = [] }; state.isCut = true; return state.open }) { connection.forceCancel() }
+    }
+
+    func mend() { state.withLock { $0.isCut = false } }
+
+    private func accept(_ client: NWConnection) {
+        let server = NWConnection(host: "127.0.0.1", port: target, using: .tcp)
+        let isOpen = state.withLock { state in
+            if !state.isCut { state.open += [client, server] }
+            return !state.isCut
+        }
+        guard isOpen else { return client.forceCancel() }
+        for connection in [client, server] { connection.start(queue: Self.queue) }
+        pass(from: client, to: server) { [weak self] data in
+            let found = String(decoding: data, as: UTF8.self).matches(of: /[Bb]earer ([^\r\n]+)/).map { String($0.1) }
+            self?.state.withLock { $0.seen.formUnion(found) }
+        }
+        pass(from: server, to: client) { _ in }
+    }
+
+    private func pass(from one: NWConnection, to other: NWConnection, _ look: @escaping @Sendable (Data) -> Void) {
+        one.receive(minimumIncompleteLength: 1, maximumLength: 1 << 16) { data, _, isDone, error in
+            if let data { look(data); other.send(content: data, completion: .idempotent) }
+            if isDone || error != nil { one.cancel(); other.cancel() } else { self.pass(from: one, to: other, look) }
+        }
+    }
+}
+
+/// The app against two servers at once. `make test-live` starts both, and says
+/// here who is signed in: Ann on the first, and on the second Ann, Ann once
+/// more, and Bob.
+@MainActor @Suite(.serialized, .enabled(if: Live.account != nil && Live.other("SECOND") != nil)) final class TwoServersTests {
+    let store = MemoryStore()
+    let finder = FakeFinder()
+    let (one, two): (Wire, Wire)
+    let (first, second): (Account, Account)
+
+    init() async throws {
+        (first, second) = (try #require(Live.account), try #require(Live.other("SECOND")))
+        one = try await Wire(to: first.address.port!)
+        two = try await Wire(to: second.address.port!)
+    }
+
+    private func by(_ wire: Wire, _ account: Account, title: String? = nil) -> Account {
+        Account(address: wire.address, token: account.token, user: account.user, title: title)
+    }
+
+    /// As the app before there could be several left it, and the second added.
+    private func both() async throws -> (Servers, Sync, Sync) {
+        struct Old: Encodable { let address: URL, token: String, user: Account.User }
+        let old = try JSONEncoder().encode(Old(address: one.address, token: first.token, user: first.user))
+        store.contents.withLock { $0.entries = [Keychain.old: old] }
+        finder.known = [KnownPlace(id: first.user.id, name: "localhost")]
+        let servers = Servers(finder: finder, store: store)
+        try await servers.use(by(two, second))
+        let (a, b) = (try #require(servers.all.first { $0.id == first.user.id }), try #require(servers.all.first { $0.id != first.user.id }))
+        try await until("both are connected") { a.state == .connected && b.state == .connected }
+        #expect(store.contents.withLock { $0.entries[Keychain.old] } == old && finder.count("remove", a.id) == 0)
+        return (servers, a, b)
+    }
+
+    private func end(_ servers: Servers) async { for sync in servers.all { await sync.stop() } }
+
+    private func driver(_ sync: Sync) -> FilesExtension {
+        let account = sync.account
+        return FilesExtension(account: { account }, temporaryFolder: { .temporaryDirectory })
+    }
+
+    private func file(_ name: String, _ text: String, on driver: FilesExtension) async throws -> Item {
+        let space = try #require(try await driver.list(.rootContainer).first).id
+        return try await driver.create(Live.item("\(name) \(UUID().uuidString).txt", in: space), Data(text.utf8)).item
+    }
+
+    @Test func eachHearsOnlyOfItsOwn() async throws {
+        let (servers, a, b) = try await both()
+        try await until("the first news are over") { finder.count("refresh", a.id) > 0 && finder.count("refresh", b.id) > 0 }
+        let before = finder.count("refresh", a.id)
+        let made = try await file("b", "on the second", on: driver(b))
+        let heard = finder.count("refresh", b.id)
+        try await until("the second hears") { finder.count("refresh", b.id) > heard || heard > 1 }
+        #expect(finder.count("refresh", a.id) == before)
+        #expect(try await driver(b).fetch(made.id).0 == Data("on the second".utf8))
+        await #expect(throws: NSFileProviderError(.noSuchItem)) { try await driver(a).fetch(made.id) }
+        #expect(one.tokens == [first.token] && two.tokens == [second.token], "a token is for its own server alone")
+        await end(servers)
+    }
+
+    @Test func oneFailsAndTheOtherGoesOn() async throws {
+        let (servers, a, b) = try await both()
+        finder.pending = [b.id: [Pending(id: "x", name: "x", isFolder: false)]]
+        #expect(!servers.symbol.contains("badge"))
+        let retried = finder.count("retry", b.id)
+        one.cut()
+        try await until("the first is offline") { if case .offline = a.state { true } else { false } }
+        #expect(b.state == .connected && servers.symbol.contains("badge"))
+        #expect(servers.words == "localhost: The server can’t be reached")
+        let heard = finder.count("refresh", b.id)
+        let made = try await file("still", "works", on: driver(b))
+        try await until("the second still hears") { finder.count("refresh", b.id) > heard }
+        #expect(try await driver(b).fetch(made.id).0 == Data("works".utf8))
+        await b.lookAtPending()
+        #expect(b.pending.count == 1 && a.pending.isEmpty)
+        #expect(finder.count("remove", a.id) == 0 && store.names.count == 2)
+
+        one.mend()
+        await a.tryAgain()
+        try await until("the first is back") { a.state == .connected }
+        #expect(finder.count("retry", b.id) == retried && b.state == .connected, "which is no matter to the second")
+        #expect(!servers.symbol.contains("badge"))
+        await end(servers)
+    }
+
+    @Test func oneSessionEndsAndTheOtherGoesOn() async throws {
+        let (servers, a, b) = try await both()
+        // The same person again: another session, the same place.
+        let again = try #require(Live.other("AGAIN"))
+        #expect(try await servers.use(by(two, again)) == false)
+        #expect(servers.all.count == 2 && b.account.token == again.token && finder.count("remove", b.id) == 0)
+        try await until("it goes on") { b.state == .connected }
+        #expect(store.entry(b.id)?.token == again.token)
+
+        // Ended from elsewhere.
+        try await again.server.call("POST", "/auth/logout")
+        two.cut()
+        two.mend()
+        try await until("the second is over") { b.state == .ended && b.isGone }
+        #expect(finder.known.map(\.id) == [a.id] && store.names == [Keychain.old])
+        #expect(a.state == .connected && a.account.token == first.token && servers.symbol.contains("badge"))
+        #expect(servers.active.map(\.id) == [a.id])
+        _ = try await file("still", "works", on: driver(a))
+
+        // And back, to where it was.
+        #expect(try await servers.use(by(two, second)))
+        try await until("it is back") { b.state == .connected }
+        #expect(finder.known.contains { $0.id == b.id } && store.entry(b.id)?.token == second.token && servers.all.count == 2)
+        #expect(one.tokens == [first.token] && two.tokens == [second.token, again.token])
+        await end(servers)
+    }
+
+    @Test func twoPeopleOnOneServer() async throws {
+        let (servers, a, b) = try await both()
+        let bob = try #require(Live.other("OTHER"))
+        #expect(try await servers.use(by(two, bob)))
+        let c = try #require(servers.all.first { $0.account.user.id == bob.user.id })
+        #expect(c.account.name == b.account.name + " (Bob Lind)")
+        try await until("all are connected") { servers.all.allSatisfy { $0.state == .connected } }
+        let made = try await file("mine", "Ann's", on: driver(b))
+        await #expect(throws: NSFileProviderError(.noSuchItem)) { try await driver(c).fetch(made.id) }
+
+        try await servers.signOut(c)
+        #expect(Set(servers.all.map(\.id)) == [a.id, b.id] && store.entry(c.id) == nil && finder.count("remove", b.id) == 0)
+        #expect(try await driver(b).fetch(made.id).0 == Data("Ann's".utf8))
+        await end(servers)
+    }
+
+    @Test func linksFindTheRightServer() async throws {
+        let (servers, a, b) = try await both()
+        for (sync, text) in [(a, "one"), (b, "two")] {
+            let item = try await file("linked", text, on: driver(sync)).id
+            servers.open(HistoryLink(item: item, server: sync.id).url)
+            #expect(servers.shown === sync && servers.past?.item == item)
+            // From before there could be several.
+            let turn = servers.past!.turn
+            servers.open(URL(string: "filgruvan://history/\(item)")!)
+            try await until("its server is found") { servers.past!.turn > turn }
+            #expect(servers.shown === sync && servers.past?.item == item)
+            let history = History(server: sync.account.server)
+            await history.open(item)
+            #expect(history.problem == nil && history.selection == [item])
+        }
+        #expect(one.tokens == [first.token] && two.tokens == [second.token])
+        await end(servers)
+    }
+}
+
+extension Live {
+    static func other(_ name: String) -> Account? {
+        ProcessInfo.processInfo.environment["FILGRUVAN_\(name)"].flatMap { try? JSONDecoder().decode(Account.self, from: Data($0.utf8)) }
+    }
+}

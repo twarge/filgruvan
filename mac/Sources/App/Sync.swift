@@ -4,9 +4,10 @@ import Observation
 import OSLog
 import ServiceManagement
 
-/// The account and the connection to its server.
+/// One account and the connection to its server. `Servers` has them all; what
+/// happens to one is no matter to the others.
 @MainActor @Observable
-final class Sync {
+final class Sync: Identifiable {
     enum State: Equatable {
         case signedOut
         /// The server ended the session.
@@ -45,90 +46,107 @@ final class Sync {
         }
     }
 
-    private(set) var state = State.signedOut
-    private(set) var account: Account?
+    private(set) var state = State.connecting
+    private(set) var account: Account
     /// What the system is moving right now, for all files together.
     private(set) var uploads: Transfer?
     private(set) var downloads: Transfer?
     /// What isn't synced yet, and why if the system can't.
     private(set) var pending: [Pending] = []
     private(set) var pendingProblem: String?
-    /// What the history window should show: an item, or everything. The number
-    /// tells one wish from the next, even for the same item.
-    private(set) var past: (id: String?, turn: Int)?
+    /// Whether nothing of the account is left on this Mac.
+    private(set) var isGone = false
+    private let place: any Place
+    private let finder: any Finder
+    private let store: any AccountStore
     private var listening: Task<Void, Never>?
-    private var manager: NSFileProviderManager?
     private static let log = Logger(subsystem: "com.twarge.filgruvan", category: "sync")
 
-    init() {
-        Task { await watchDomains() }
-        Task { await watchPending() }
-        #if DEBUG
-        // For tests that can't click through a browser.
-        if let text = ProcessInfo.processInfo.environment["FILGRUVAN_ACCOUNT"],
-            let account = try? JSONDecoder().decode(Account.self, from: Data(text.utf8))
-        {
-            Task {
-                do { try await use(account) } catch { Self.log.error("Not signed in: \(error)") }
-            }
-            return
-        }
-        #endif
-        guard let account = Account.load() else { return }
-        self.account = account
-        listening = Task { await follow(account) }
+    nonisolated let id: String
+
+    init(_ account: Account, finder: any Finder, store: any AccountStore) {
+        (self.account, self.finder, self.store) = (account, finder, store)
+        (id, place) = (account.id, finder.place(for: account))
     }
 
     // MARK: Signing in and out
 
-    /// Takes a new session into use. Signing in again as the same person
-    /// keeps the files that are on this Mac, and any changes still waiting.
-    func use(_ new: Account) async throws {
+    func start() {
         listening?.cancel()
-        if let old = account, old.user.id != new.user.id { try await removeFiles(of: old) }
-        try new.save()
+        listening = Task { await follow() }
+    }
+
+    /// Returns once nothing more happens by itself.
+    func stop() async {
+        listening?.cancel()
+        await listening?.value
+        listening = nil
+    }
+
+    /// The first time: without a place in Finder, the account is of no use.
+    func begin() async throws {
+        try store.save(account)
         do {
-            try await NSFileProviderManager.add(new.domain)
+            try await place.add()
         } catch {
-            Account.forget()
+            try? store.forget(account)
             throw error
         }
-        account = new
-        listening = Task { await follow(new) }
+        start()
+    }
+
+    /// Goes on with a new session of the same person. The files that are on
+    /// this Mac stay, and so do any changes still waiting.
+    func renew(_ new: Account) async throws {
+        // If the server is just ending the old session, that comes first.
+        await stop()
+        do {
+            try store.save(new)
+            if isGone { try await place.add() }
+        } catch {
+            if isGone { try? store.forget(new) } else if state != .ended { start() }
+            throw error
+        }
+        (account, isGone, state) = (new, false, .connecting)
+        start()
     }
 
     func signOut() async throws {
-        guard let account else { return }
-        // First the files: once signed out, nothing more could be sent.
-        try await removeFiles(of: account)
-        listening?.cancel()
+        guard !isGone else { return }
+        await stop()
+        do {
+            // First the files: once signed out, nothing more could be sent.
+            try await removeFiles()
+            try store.forget(account)
+        } catch {
+            // Still signed in, then, and the place comes back if it is gone.
+            if state != .ended { start() }
+            throw error
+        }
+        clear()
         // Without a connection, the session ends when it expires, or when
         // someone ends it on the web.
-        _ = try? await account.server.call("POST", "/auth/logout")
-        Account.forget()
-        clear(.signedOut)
+        let server = account.server
+        Task { try? await server.call("POST", "/auth/logout") }
     }
 
     /// Takes the account's files off this Mac. Changes that never reached the
     /// server are kept, in a folder that is then shown.
-    private func removeFiles(of account: Account) async throws {
-        let kept = try await NSFileProviderManager.remove(account.domain, mode: .preserveDirtyUserData)
-        if let kept { NSWorkspace.shared.activateFileViewerSelecting([kept]) }
+    private func removeFiles() async throws {
+        if let kept = try await place.remove() { NSWorkspace.shared.activateFileViewerSelecting([kept]) }
     }
 
     // MARK: Following the server
 
-    private func follow(_ account: Account) async {
-        guard let manager = NSFileProviderManager(for: account.domain) else { return }
+    private func follow() async {
         do {
             // Also brings a place back that was removed behind the app's back.
-            try await NSFileProviderManager.add(account.domain)
+            try await place.add()
         } catch {
             Self.log.error("The place in Finder couldn't be made: \(error)")
         }
-        self.manager = manager
-        uploads = Transfer(manager.globalProgress(for: .uploading))
-        downloads = Transfer(manager.globalProgress(for: .downloading))
+        uploads = place.progress(.uploading).map(Transfer.init)
+        downloads = place.progress(.downloading).map(Transfer.init)
         var wait = 1
         state = .connecting
         while !Task.isCancelled {
@@ -136,7 +154,7 @@ final class Sync {
             do {
                 try await account.server.listen { [weak self] in await self?.heard() }
             } catch where Problem.isSignedOut(error) {
-                return await end(account)
+                return await end()
             } catch {
                 if Task.isCancelled { return }
                 if started.timeIntervalSinceNow < -60 { wait = 1 }
@@ -149,49 +167,50 @@ final class Sync {
 
     /// Connected, or something changed: have the system ask what.
     private func heard() async {
-        guard let manager else { return }
-        guard await isEnabled() else { return state = .disabled }
+        let isEnabled = await isEnabled()
+        // Removing a place is a change to it, too.
+        guard state != .ended else { return }
+        guard isEnabled else { return state = .disabled }
         if state != .connected {
             state = .connected
             // What waited for the server can be tried again at once.
-            await retry(manager)
+            await place.retry()
         }
         do {
-            try await manager.signalEnumerator(for: .workingSet)
+            try await place.refresh()
         } catch {
             Self.log.error("The system wasn't told of a change: \(error)")
         }
         await lookAtPending()
     }
 
-    /// Whether the user lets the system show these files. A new place has to
-    /// be turned on once, and can be turned off at any time.
+    /// Whether the user lets the system show these files.
     private func isEnabled() async -> Bool {
-        let domains = (try? await NSFileProviderManager.domains()) ?? []
-        return domains.first { $0.identifier.rawValue == account?.user.id }?.userEnabled ?? false
+        let places = (try? await finder.places()) ?? []
+        return places.first { $0.id == id }?.isEnabled ?? false
     }
 
     /// Looks again when the system says that a place was turned on or off.
-    private func watchDomains() async {
-        for await _ in NotificationCenter.default.notifications(named: .fileProviderDomainDidChange).map({ _ in () }) {
-            if [.disabled, .connected].contains(state) { await heard() }
-        }
+    func placesChanged() async {
+        if [.disabled, .connected].contains(state) { await heard() }
     }
 
     /// Someone signed this Mac out from elsewhere, perhaps because it is
     /// lost. Its copies of the files go with the session.
-    private func end(_ account: Account) async {
+    private func end() async {
+        state = .ended
         do {
-            try await removeFiles(of: account)
+            try await removeFiles()
+            try store.forget(account)
+            clear()
         } catch {
+            // The account stays, so that this is tried again next time.
             Self.log.error("The files couldn't be removed: \(error)")
         }
-        Account.forget()
-        clear(.ended)
     }
 
-    private func clear(_ state: State) {
-        (account, self.state, manager) = (nil, state, nil)
+    private func clear() {
+        (state, isGone) = (.ended, true)
         (uploads, downloads, pending, pendingProblem) = (nil, nil, [], nil)
     }
 
@@ -203,65 +222,38 @@ final class Sync {
         state == .connected && pending.contains(where: \.isStuck) ? State.disabled.symbol : state.symbol
     }
 
-    private func watchPending() async {
-        for await _ in NotificationCenter.default.notifications(named: .fileProviderPendingSetDidChange).map({ _ in () }) {
-            await lookAtPending()
-        }
-    }
+    /// Whether it takes someone to look at it.
+    var needsAttention: Bool { symbol == State.disabled.symbol }
 
     func lookAtPending() async {
-        guard let manager, state != .disabled else { return (pending, pendingProblem) = ([], nil) }
+        guard ![.disabled, .ended].contains(state) else { return (pending, pendingProblem) = ([], nil) }
         do {
-            let found = try await Pending.all(of: manager)
+            let found = try await place.pending()
             // Signed out while the system was looking.
-            guard self.manager === manager else { return }
+            guard state != .ended else { return }
             if found != pending { pending = found }
             pendingProblem = nil
         } catch {
-            guard self.manager === manager else { return }
+            guard state != .ended else { return }
             pendingProblem = error.localizedDescription
         }
     }
 
     /// Has the system try everything again, and the app the server.
     func tryAgain() async {
-        guard let account, let manager else { return }
-        if case .offline = state {
-            listening?.cancel()
-            listening = Task { await follow(account) }
-        } else {
-            await retry(manager)
-        }
+        if case .offline = state { start() } else { await place.retry() }
         await lookAtPending()
-    }
-
-    private func retry(_ manager: NSFileProviderManager) async {
-        for code in [NSFileProviderError.serverUnreachable, .notAuthenticated, .insufficientQuota, .cannotSynchronize] {
-            try? await manager.signalErrorResolved(NSFileProviderError(code))
-        }
     }
 
     // MARK: Showing
 
-    /// Finder's menu asks with an address like `filgruvan://history/<id>`.
-    /// Any program could, so all it can do is show something.
-    func open(_ url: URL) {
-        guard url.scheme == "filgruvan", url.host() == "history" else { return }
-        let id = url.lastPathComponent
-        showHistory(of: id.count == 32 && id.allSatisfy(\.isHexDigit) ? id : nil)
-    }
-
-    func showHistory(of id: String?) { past = (id, (past?.turn ?? 0) + 1) }
-
     func showInFinder(_ id: String) async {
-        guard let manager, let url = try? await manager.getUserVisibleURL(for: .init(id)) else { return }
+        guard let url = await place.url(of: .init(id)) else { return }
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     func openInFinder() async {
-        guard let account, let manager = NSFileProviderManager(for: account.domain),
-            let url = try? await manager.getUserVisibleURL(for: .rootContainer)
-        else { return }
+        guard let url = await place.url(of: .rootContainer) else { return }
         NSWorkspace.shared.open(url)
     }
 }

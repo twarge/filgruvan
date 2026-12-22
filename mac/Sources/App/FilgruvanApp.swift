@@ -6,18 +6,18 @@ import SwiftUI
 @main
 struct FilgruvanApp: App {
     @NSApplicationDelegateAdaptor private var delegate: Delegate
-    private var sync: Sync { delegate.sync }
+    private var servers: Servers { delegate.servers }
 
     var body: some Scene {
         MenuBarExtra {
-            AppMenu().environment(sync)
+            AppMenu().environment(servers)
         } label: {
-            MenuBarLabel().environment(sync)
+            MenuBarLabel().environment(servers)
         }
         .menuBarExtraStyle(.menu)
 
         Window("Filgruvan", id: "account") {
-            AccountView().environment(sync)
+            AccountView().environment(servers)
         }
         .windowResizability(.contentSize)
         .defaultLaunchBehavior(.suppressed)
@@ -25,7 +25,7 @@ struct FilgruvanApp: App {
         .handlesExternalEvents(matching: [])
 
         Window("Sync Status", id: "status") {
-            StatusView().environment(sync)
+            StatusView().environment(servers)
         }
         .defaultSize(width: 460, height: 380)
         .defaultLaunchBehavior(.suppressed)
@@ -33,7 +33,7 @@ struct FilgruvanApp: App {
         .handlesExternalEvents(matching: [])
 
         Window("Filgruvan History", id: "history") {
-            HistoryView().environment(sync)
+            HistoryView().environment(servers)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1000, height: 680)
@@ -46,33 +46,26 @@ struct FilgruvanApp: App {
 /// Addresses come here, whether or not a window is open.
 @MainActor
 final class Delegate: NSObject, NSApplicationDelegate {
-    let sync = Sync()
+    let servers = Servers()
 
-    func application(_ application: NSApplication, open urls: [URL]) { urls.forEach(sync.open) }
+    func application(_ application: NSApplication, open urls: [URL]) { urls.forEach(servers.open) }
 }
 
 /// Always there, so it is also what opens the window on the first launch.
 private struct MenuBarLabel: View {
-    @Environment(Sync.self) private var sync
+    @Environment(Servers.self) private var servers
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Image(systemName: sync.symbol)
-            .accessibilityLabel("Filgruvan, \(sync.words)")
+        Image(systemName: servers.symbol)
+            .accessibilityLabel("Filgruvan, \(servers.words)")
             .task {
-                if sync.account == nil { show("account", openWindow) }
+                if servers.all.isEmpty, servers.problem == nil { show("account", openWindow) }
             }
-            .onChange(of: sync.past?.turn, initial: true) {
-                guard sync.past != nil else { return }
+            .onChange(of: servers.past?.turn, initial: true) {
+                guard servers.past != nil else { return }
                 openWindow(id: "history")
                 NSApp.activate()
             }
     }
-}
-
-/// An app without a Dock icon has to step forward by itself.
-@MainActor
-func show(_ window: String, _ openWindow: OpenWindowAction) {
-    openWindow(id: window)
-    NSApp.activate()
 }

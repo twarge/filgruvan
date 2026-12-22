@@ -88,7 +88,13 @@ targets:
   Tests:
     type: bundle.unit-test
     platform: macOS
-    sources: [Tests, Sources/Shared, Sources/Files, Sources/App/History.swift, Sources/App/HistoryView.swift, Sources/App/Pending.swift, Sources/App/Sync.swift]
+    sources:
+      - Tests
+      - Sources/Shared
+      - Sources/Files
+      # All but the app itself, which would start.
+      - path: Sources/App
+        excludes: [FilgruvanApp.swift]
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

@@ -70,6 +70,8 @@ final class History {
 
     private var folder = ""
     private var turn = 0
+    /// Two servers may have the same IDs for different contents.
+    private let previews = History.previews.appending(path: UUID().uuidString, directoryHint: .isDirectory)
 
     init(server: Server) { self.server = server }
 
@@ -178,7 +180,7 @@ final class History {
         }
         var file: URL?
         await work {
-            let folder = Self.previews.appending(path: version, directoryHint: .isDirectory)
+            let folder = previews.appending(path: version, directoryHint: .isDirectory)
             let place = folder.appending(path: past.name.replacing("/", with: ":"), directoryHint: .notDirectory)
             if !FileManager.default.fileExists(atPath: place.path) {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

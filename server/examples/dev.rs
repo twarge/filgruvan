@@ -1,6 +1,7 @@
 //! A whole Filgruvan to try on this machine, with a stand-in for Pocket ID
 //! that lets you be anyone: `cargo run --example dev`. Its files are in
 //! `target/dev`, or in a folder named after `--`; delete it to start over.
+//! A port after that is for a second one beside it. The stand-in gets the next.
 
 #[path = "../tests/support/idp.rs"]
 #[allow(dead_code)]
@@ -13,14 +14,15 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 async fn main() -> Result<(), String> {
     tracing_subscriber::fmt().with_env_filter("info").with_target(false).init();
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(std::env::args().nth(1).unwrap_or("target/dev".into()));
+    let port: u16 = std::env::args().nth(2).map_or(Ok(8443), |p| p.parse()).map_err(|_| "That isn’t a port.")?;
     let people: &[(&str, &[&str])] =
         &[("Ann Berg", &["filgruvan-users", "filgruvan-admins"]), ("Bob Lind", &["filgruvan-users", "design"]), ("Eve Strand", &["family"])];
-    let idp = idp::Idp::start(8444, people).await;
+    let idp = idp::Idp::start(port + 1, people).await;
     fs::create_dir_all(dir.join("nas")).map_err(|e| e.to_string())?;
     fs::write(dir.join("secret"), idp::SECRET).map_err(|e| e.to_string())?;
     fs::set_permissions(dir.join("secret"), fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
     let settings = format!(
-        "public_url = \"http://localhost:8443\"\nlisten = \"127.0.0.1:8443\"\ndata = \"data\"\nstorage = \"nas\"\n\
+        "public_url = \"http://localhost:{port}\"\nlisten = \"127.0.0.1:{port}\"\ndata = \"data\"\nstorage = \"nas\"\n\
          master_key = \"master.key\"\nrequire_fips = false\n[sign_in]\nissuer = \"{}\"\nclient_id = \"{}\"\n\
          client_secret_file = \"secret\"\nuser_group = \"filgruvan-users\"\nadmin_group = \"filgruvan-admins\"\n",
         idp.issuer,
@@ -34,6 +36,6 @@ async fn main() -> Result<(), String> {
         let store = Store::init(&config.storage).map_err(|e| e.to_string())?;
         Db::open(&config.database(), Some(&store))?;
     }
-    println!("Open http://localhost:8443");
+    println!("Open http://localhost:{port}");
     serve::serve(app::start(config, lock)?, async { _ = tokio::signal::ctrl_c().await }).await
 }

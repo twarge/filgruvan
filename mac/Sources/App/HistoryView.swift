@@ -4,31 +4,53 @@ import SwiftUI
 /// The past of a folder: the front window shows it at one moment, with
 /// earlier ones waiting behind it and all of them along the edge.
 struct HistoryView: View {
-    @Environment(Sync.self) private var sync
+    @Environment(Servers.self) private var servers
     @State private var history: History?
 
     var body: some View {
         ZStack {
             LinearGradient(colors: [Color(white: 0.17), Color(white: 0.05)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
             if let history {
-                HistoryBrowser(history: history)
-            } else if sync.account == nil {
+                VStack(spacing: 0) {
+                    if servers.active.count > 1 { ServerPicker().padding(.top, 8) }
+                    HistoryBrowser(history: history)
+                }
+            } else if servers.shown == nil, !servers.active.isEmpty {
+                ContentUnavailableView("Not Signed In There", systemImage: "clock.arrow.circlepath", description: Text("This Mac isn’t signed in to the server that this link is for."))
+            } else if servers.shown == nil {
                 ContentUnavailableView("Not Signed In", systemImage: "clock.arrow.circlepath", description: Text("Sign in to Filgruvan to see earlier versions of your files."))
             }
+        }
+        .overlay(alignment: .top) {
+            if servers.shown == nil, !servers.active.isEmpty { ServerPicker().padding(.top, 8) }
         }
         .frame(minWidth: 820, minHeight: 540)
         .preferredColorScheme(.dark)
         // Again when a different folder is asked for, or someone else signs in.
-        .task(id: [sync.account?.token, sync.past.map { "\($0.turn)" }]) {
-            guard let server = sync.account?.server else { return history = nil }
+        .task(id: [servers.shown?.id, servers.shown?.account.token, servers.past.map { "\($0.turn)" }]) {
+            guard let server = servers.shown?.account.server else { return history = nil }
             let new = History(server: server)
             history = new
-            await new.open(sync.past?.id)
+            await new.open(servers.past?.item)
         }
         .onDisappear {
             history = nil
             History.forgetPreviews()
         }
+    }
+}
+
+/// Whose past it is.
+private struct ServerPicker: View {
+    @Environment(Servers.self) private var servers
+
+    var body: some View {
+        Picker("Server", selection: Binding(get: { servers.shown?.id }, set: { servers.showHistory(of: nil, on: $0) })) {
+            if servers.shown == nil { Text("Choose a Server").tag(String?.none) }
+            ForEach(servers.active) { Text($0.account.name).tag(Optional($0.id)) }
+        }
+        .labelsHidden()
+        .fixedSize()
     }
 }
 

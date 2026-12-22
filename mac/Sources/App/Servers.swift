@@ -1,0 +1,187 @@
+import FileProvider
+import Observation
+import OSLog
+
+/// Everyone this Mac is signed in as, on one server or several.
+@MainActor @Observable
+final class Servers {
+    /// Sorted by name. One that ended its session stays until someone signs in
+    /// again or dismisses it.
+    private(set) var all: [Sync] = []
+    /// Why the accounts can't be read, if they can't. They are not gone.
+    private(set) var problem: String?
+    /// What the history window should show: an item, or everything, of one
+    /// server or whichever comes first. The number tells one wish from the
+    /// next, even for the same item.
+    private(set) var past: (server: String?, item: String?, turn: Int)?
+    private let finder: any Finder
+    private let store: any AccountStore
+    private static let log = Logger(subsystem: "com.twarge.filgruvan", category: "servers")
+
+    init(finder: any Finder = SystemFinder(), store: any AccountStore = Keychain()) {
+        (self.finder, self.store) = (finder, store)
+        load()
+        Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: .fileProviderDomainDidChange).map({ _ in () }) {
+                self?.each { await $0.placesChanged() }
+            }
+        }
+        Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: .fileProviderPendingSetDidChange).map({ _ in () }) {
+                self?.each { await $0.lookAtPending() }
+            }
+        }
+        #if DEBUG
+        // For tests that can't click through a browser.
+        if let text = ProcessInfo.processInfo.environment["FILGRUVAN_ACCOUNT"], store is Keychain,
+            let account = try? JSONDecoder().decode(Account.self, from: Data(text.utf8))
+        {
+            Task {
+                do { try await use(account) } catch { Self.log.error("Not signed in: \(error)") }
+            }
+        }
+        #endif
+    }
+
+    /// Those that this Mac is signed in to.
+    var active: [Sync] { all.filter { $0.state != .ended } }
+
+    /// Each at its own pace: none waits for another.
+    private func each(_ work: @escaping @MainActor (Sync) async -> Void) {
+        for sync in all { Task { await work(sync) } }
+    }
+
+    private func load() {
+        do {
+            let known = Set(all.map(\.id))
+            let new = try store.all().filter { !known.contains($0.id) }.map { Sync($0, finder: finder, store: store) }
+            problem = nil
+            insert(new)
+            new.forEach { $0.start() }
+        } catch {
+            Self.log.error("The accounts couldn't be read: \(error)")
+            problem = "The keychain can’t be read"
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(10))
+                if let self, self.problem != nil { self.load() }
+            }
+        }
+    }
+
+    private func insert(_ new: [Sync]) {
+        all = (all + new).sorted {
+            let order = $0.account.name.localizedStandardCompare($1.account.name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
+    }
+
+    // MARK: Signing in and out
+
+    /// Takes a new session into use, and says whether the account is new here
+    /// as well. The same person on the same server goes on where they were.
+    /// Anyone else, also on the same server, gets a place beside the others.
+    @discardableResult
+    func use(_ new: Account) async throws -> Bool {
+        do {
+            // One that can't be read now must not be taken for a new one.
+            if problem != nil {
+                _ = try store.all()
+                load()
+            }
+            if let known = all.first(where: { $0.account.isSame(as: new) }) {
+                let wasGone = known.state == .ended
+                try await known.renew(new.at(known.account.place, named: known.account.title))
+                return wasGone
+            }
+            let places = try await finder.places()
+            let account = new.settled(among: all.map(\.account), places)
+            let sync = Sync(account, finder: finder, store: store)
+            try await sync.begin()
+            insert([sync])
+            return true
+        } catch {
+            // Nobody has this session's token now.
+            Task { try? await new.server.call("POST", "/auth/logout") }
+            throw error
+        }
+    }
+
+    func signOut(_ sync: Sync) async throws {
+        try await sync.signOut()
+        all.removeAll { $0 === sync }
+    }
+
+    // MARK: All together
+
+    var words: String {
+        if let problem { return problem }
+        if all.count < 2 { return all.first?.words ?? Sync.State.signedOut.words }
+        let odd = all.filter(\.needsAttention)
+        return (odd.isEmpty ? all : odd).map { "\($0.account.name): \($0.words)" }.joined(separator: ", ")
+    }
+
+    /// Warns if there is anything to warn of anywhere.
+    var symbol: String {
+        if problem != nil || all.isEmpty { return Sync.State.signedOut.symbol }
+        return (all.first(where: \.needsAttention) ?? all[0]).symbol
+    }
+
+    // MARK: History
+
+    /// The one whose past to show. None if that isn't signed in here.
+    var shown: Sync? {
+        guard let server = past?.server else { return active.first }
+        return active.first { $0.id == server }
+    }
+
+    func showHistory(of item: String?, on server: String?) { past = (server, item, (past?.turn ?? 0) + 1) }
+
+    /// Any program can ask with a `HistoryLink`, so all this can do is show
+    /// something.
+    func open(_ url: URL) {
+        guard let link = HistoryLink(url) else { return }
+        if link.server == nil, let item = link.item, active.count > 1 {
+            // It is on the one that knows it.
+            Task { showHistory(of: item, on: await owner(of: item)?.id) }
+        } else {
+            showHistory(of: link.item, on: link.server)
+        }
+    }
+
+    /// The server that has this item, if one says so soon enough.
+    private func owner(of item: String) async -> Sync? {
+        let id = await withTaskGroup(of: String?.self) { group in
+            for (id, server) in active.map({ ($0.id, $0.account.server) }) {
+                group.addTask { (try? await server.call("GET", "/api/items/\(item)", as: Item.self)).map { _ in id } }
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(5))
+                return "too late"
+            }
+            defer { group.cancelAll() }
+            var left = active.count
+            for await answer in group {
+                if let answer { return Optional(answer) }
+                left -= 1
+                if left == 0 { break }
+            }
+            return nil
+        }
+        return active.first { $0.id == id }
+    }
+}
+
+extension Account {
+    func at(_ place: String?, named title: String?) -> Account {
+        Account(address: address, token: token, user: user, place: place, title: title)
+    }
+
+    /// The same, with a place that is no one else's.
+    func settled(among accounts: [Account], _ places: [KnownPlace]) -> Account {
+        // A place that the keychain forgot may hold changes that were never
+        // sent. The user's ID could be from another server, but not the name too.
+        let old = places.first { $0.id == user.id && $0.name == name && !accounts.map(\.id).contains($0.id) }
+        if let there = old ?? places.first(where: { $0.id == ownPlace }) { return at(there.id, named: there.name) }
+        return at(ownPlace, named: ownName(besides: accounts.map(\.name) + places.map(\.name)))
+    }
+}

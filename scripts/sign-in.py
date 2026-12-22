@@ -2,11 +2,11 @@
 """Signs a test Mac in to the development server, as the app would with a
 browser, and prints the account the way the app keeps it.
 
-    scripts/sign-in.py "ann berg"
+    scripts/sign-in.py "ann berg" [http://localhost:8443]
 """
 import base64, hashlib, http.cookiejar, json, secrets, sys, urllib.error, urllib.parse, urllib.request
 
-SERVER = "http://localhost:8443"
+SERVER = sys.argv[2] if len(sys.argv) > 2 else "http://localhost:8443"
 
 
 class StayHere(urllib.request.HTTPRedirectHandler):

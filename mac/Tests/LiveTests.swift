@@ -14,7 +14,7 @@ import UniformTypeIdentifiers
     @Test func theServerIsToldFromAnother() async throws {
         #expect(try await server.isThere())
         // The development server's stand-in for Pocket ID.
-        #expect(try await !Server(address: URL(string: "http://localhost:8444")!).isThere())
+        #expect(try await !Server(address: URL(string: "http://localhost:\(server.address.port! + 1)")!).isThere())
     }
 
     @Test func filesGoThereAndBack() async throws {

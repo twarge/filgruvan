@@ -2,28 +2,60 @@ import SwiftUI
 
 /// What the menu bar icon shows: a menu like any other, drawn by the system.
 struct AppMenu: View {
-    @Environment(Sync.self) private var sync
+    @Environment(Servers.self) private var servers
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.openURL) private var openURL
 
     var body: some View {
-        if let account = sync.account {
-            Text("\(account.user.name): \(sync.words)")
-            if let up = sync.uploads, up.fraction != nil { Text("Uploading \(up.words)") }
-            if let down = sync.downloads, down.fraction != nil { Text("Downloading \(down.words)") }
-            Divider()
-            Button("Open in Finder") { Task { await sync.openInFinder() } }
-            Button("Browse History") { sync.showHistory(of: nil) }
-            Button("Open on the Web") { openURL(account.address) }
+        if let sync = servers.all.first, servers.all.count == 1, sync.state != .ended {
+            Text("\(sync.account.user.name): \(sync.words)")
+            Commands(sync: sync)
             Divider()
             Button("Sync Status…") { show("status", openWindow) }
             Button("Account…") { show("account", openWindow) }
+        } else if servers.all.count > 1 {
+            // Each with its state in sight, and what to do with it one step in.
+            ForEach(servers.all) { sync in
+                Menu("\(sync.account.name): \(sync.words)") {
+                    if sync.state == .ended {
+                        Button("Sign In Again…") { show("account", openWindow) }
+                    } else {
+                        Text(sync.account.user.name)
+                        Commands(sync: sync)
+                    }
+                }
+            }
+            Divider()
+            Button("Sync Status…") { show("status", openWindow) }
+            Button("Accounts…") { show("account", openWindow) }
         } else {
-            Text(sync.words)
+            Text(servers.words)
             Divider()
             Button("Sign In…") { show("account", openWindow) }
         }
         Divider()
         Button("Quit Filgruvan") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
+}
+
+/// What there is to do with one server.
+private struct Commands: View {
+    let sync: Sync
+    @Environment(Servers.self) private var servers
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        if let up = sync.uploads, up.fraction != nil { Text("Uploading \(up.words)") }
+        if let down = sync.downloads, down.fraction != nil { Text("Downloading \(down.words)") }
+        Divider()
+        Button("Open in Finder") { Task { await sync.openInFinder() } }
+        Button("Browse History") { servers.showHistory(of: nil, on: sync.id) }
+        Button("Open on the Web") { openURL(sync.account.address) }
+    }
+}
+
+/// An app without a Dock icon has to step forward by itself.
+@MainActor
+func show(_ window: String, _ openWindow: OpenWindowAction) {
+    openWindow(id: window)
+    NSApp.activate()
 }
