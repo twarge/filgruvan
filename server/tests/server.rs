@@ -704,7 +704,9 @@ async fn each_route_asks_who_may() {
         for (who, status) in [&admin, &outsider, &viewer, &editor].into_iter().zip(expected) {
             let answer = if method == "GET" { who.get(&path).await } else { who.call(method, &path, body.clone()).await };
             assert_eq!(answer.status, status, "{method} {path} {body}: {:?}", String::from_utf8_lossy(&answer.body));
-            assert!(status == 200 || !String::from_utf8_lossy(&answer.body).contains("ecret"), "{method} {path} says too much");
+            let text = String::from_utf8_lossy(&answer.body).to_lowercase();
+            let told = ["secret", "plans", "budget", "private"].iter().any(|word| text.contains(word));
+            assert!(status == 200 || !told, "{method} {path} says too much: {text}");
         }
         assert_eq!(w.raw(method, &path).await, 401, "{method} {path}");
     }
@@ -726,6 +728,16 @@ async fn each_route_asks_who_may() {
     }
     covered.extend(["/api/packages", "/api/uploads/{id}/commit"].map(str::to_owned));
 
+    // Moving, in and out.
+    for (who, status) in [(&admin, 404), (&outsider, 404), (&viewer, 403), (&editor, 200)] {
+        let theirs = who.space("My Files").await;
+        let brought = who.put(&theirs, "brought.txt", b"x").await;
+        for (what, to) in [(&brought, &plans), (&into, &theirs)] {
+            let answer = who.call("PATCH", &format!("/api/items/{what}"), json!({ "parent": to })).await;
+            assert_eq!(answer.status, status, "{:?}", String::from_utf8_lossy(&answer.body));
+        }
+    }
+
     // Another's upload doesn't exist either.
     let upload = owner.call("POST", "/api/uploads", json!({ "size": 1 })).await.ok()["id"].as_str().unwrap().to_owned();
     for (method, route) in [("GET", ""), ("DELETE", ""), ("PUT", "/parts/0"), ("POST", "/finish")] {
@@ -739,7 +751,7 @@ async fn each_route_asks_who_may() {
     covered.extend(["/api/uploads/{id}", "/api/uploads/{id}/parts/{part}", "/api/uploads/{id}/finish"].map(str::to_owned));
 
     // Lists only have what one may see.
-    for path in ["/api/spaces", "/api/trash", "/api/trash?all=true", "/api/search?q=secret", "/api/search?q=budget", "/api/changes?since="] {
+    for path in ["/api/spaces", "/api/trash", "/api/trash?all=true", "/api/search?q=secret", "/api/search?q=budget", "/api/changes?since=", "/api/deletions?since=0"] {
         for who in [&admin, &outsider] {
             let answer = who.get(path).await;
             let text = String::from_utf8_lossy(&answer.body).to_lowercase();
@@ -754,9 +766,55 @@ async fn each_route_asks_who_may() {
         covered.insert(path.split('?').next().unwrap().to_owned());
     }
     // These are only about oneself, or make something of one's own.
-    covered.extend(["/api/deletions", "/api/people", "/api/uploads", "/api/uploads/small"].map(str::to_owned));
-    let all = routes(&[include_str!("../src/api/files.rs"), include_str!("../src/api/sharing.rs")]);
+    covered.extend(["/api/people", "/api/uploads", "/api/uploads/small", "/api/me", "/api/sessions"].map(str::to_owned));
+    let session = owner.get("/api/me").await.ok()["session"].as_str().unwrap().to_owned();
+    assert!(!String::from_utf8_lossy(&editor.get("/api/sessions").await.body).contains(&session));
+    assert_eq!(editor.call("DELETE", &format!("/api/sessions/{session}"), none()).await.status, 404);
+    covered.insert("/api/sessions/{id}".into());
+    // `events_arrive_when_something_visible_changes` has this one.
+    covered.extend(["/api/events", "/api/{*unknown}"].map(str::to_owned));
+    let all = [include_str!("../src/api/mod.rs"), include_str!("../src/api/files.rs"), include_str!("../src/api/sharing.rs")];
+    let all = routes(&all);
     assert_eq!(all.difference(&covered).collect::<Vec<_>>(), Vec::<&String>::new(), "routes without a check here");
+}
+
+/// What counts is what someone may do when all of a request has arrived.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_request_gains_nothing() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let w = World::new().await;
+    let (ann, cat) = (w.mac("ann").await, w.mac("cat").await);
+    let own = cat.space("My Files").await;
+    let slow = async |who: &Person<'_>, path: &str, body: Value, meanwhile: &'static str| {
+        let body = body.to_string();
+        let mut stream = tokio::net::TcpStream::connect(w.app.config.listen).await.unwrap();
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nhost: x\r\nauthorization: {}\r\ncontent-type: application/json\r\n\
+             content-length: {}\r\nconnection: close\r\n\r\n",
+            who.credential.1,
+            body.len()
+        );
+        stream.write_all((head + &body[..5]).as_bytes()).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        w.app.db.run(move |tx| Ok(tx.execute_batch(meanwhile)?)).await.unwrap();
+        stream.write_all(&body.as_bytes()[5..]).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer.split(' ').nth(1).unwrap().parse::<u16>().unwrap()
+    };
+    let shared = ann.call("POST", "/api/admin/spaces", json!({
+        "name": "Design", "members": [{ "kind": "group", "principal": "design", "role": "editor" }]
+    }));
+    let shared = shared.await.ok()["id"].as_str().unwrap().to_owned();
+    let folder = |parent: &str| json!({ "parent": parent, "name": "New" });
+    assert_eq!(slow(&cat, "/api/folders", folder(&shared), "").await, 200);
+    let left = "UPDATE users SET groups = '[]' WHERE name = 'Cat'";
+    assert_eq!(slow(&cat, "/api/folders", folder(&shared), left).await, 404);
+    let ended = "DELETE FROM sessions WHERE user = (SELECT id FROM users WHERE name = 'Cat')";
+    assert_eq!(slow(&cat, "/api/folders", folder(&own), ended).await, 401);
+    let group = json!({ "name": "Late", "members": [] });
+    let demoted = "UPDATE users SET is_admin = 0 WHERE name = 'Ann'";
+    assert_eq!(slow(&ann, "/api/admin/groups", group, demoted).await, 403);
 }
 
 #[tokio::test(flavor = "multi_thread")]

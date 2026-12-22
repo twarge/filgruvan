@@ -4,7 +4,7 @@
 use super::{Admin, list_sessions};
 use crate::{
     app::App,
-    auth::Client,
+    auth::{Client, Session},
     db,
     error::{Error, Result},
     model::{
@@ -221,6 +221,7 @@ async fn create_space(
     let id = app
         .db
         .run(move |tx| {
+            Session::admin(tx, &session.id)?;
             let id = model::create_space(tx, &q.name, None, q.quota)?;
             save_members(tx, &id, &q.members, &session.user.id)?;
             db::audit(tx, Some(&session.user.id), "create_space", &q.name, &client.0)?;
@@ -244,6 +245,7 @@ async fn set_members(
 ) -> Result<Json<Value>> {
     app.db
         .run(move |tx| {
+            Session::admin(tx, &session.id)?;
             let query = "SELECT n.name FROM spaces s JOIN nodes n ON n.id = s.id WHERE s.id = ?1 AND s.owner IS NULL";
             let name: String = tx.query_row(query, [&id], |r| r.get(0))?;
             save_members(tx, &id, &new, &session.user.id)?;
@@ -274,6 +276,7 @@ async fn update_space(
 ) -> Result<Json<Value>> {
     app.db
         .run(move |tx| {
+            Session::admin(tx, &session.id)?;
             let query = "SELECT s.owner, coalesce(u.name, n.name) FROM spaces s JOIN nodes n ON n.id = s.id
                          LEFT JOIN users u ON u.id = s.owner WHERE s.id = ?1";
             let (owner, name): (Option<String>, String) =
@@ -345,17 +348,18 @@ async fn groups(State(app): State<App>, _: Admin) -> Result<Json<Value>> {
 async fn create_group(
     State(app): State<App>, Admin(session): Admin, client: Client, Json(new): Json<NewGroup>,
 ) -> Result<Json<Value>> {
-    save_group(app, session.user.id, client, None, new).await
+    save_group(app, session, client, None, new).await
 }
 
 async fn update_group(
     State(app): State<App>, Admin(session): Admin, client: Client, Path(id): Path<String>, Json(new): Json<NewGroup>,
 ) -> Result<Json<Value>> {
-    save_group(app, session.user.id, client, Some(id), new).await
+    save_group(app, session, client, Some(id), new).await
 }
 
-async fn save_group(app: App, by: String, client: Client, id: Option<String>, new: NewGroup) -> Result<Json<Value>> {
+async fn save_group(app: App, by: Session, client: Client, id: Option<String>, new: NewGroup) -> Result<Json<Value>> {
     let save = move |tx: &rusqlite::Transaction| {
+        Session::admin(tx, &by.id)?;
         let saved = sharing::save_team(tx, id.as_deref(), &new.name, &new.members)?;
         // With the names, as an administrator can let themselves in this way.
         let mut query = tx.prepare(
@@ -363,7 +367,7 @@ async fn save_group(app: App, by: String, client: Client, id: Option<String>, ne
         )?;
         let members = query.query_map([&saved], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
         let detail = format!("{}: {}", new.name.trim(), if members.is_empty() { "nobody".into() } else { members.join(", ") });
-        db::audit(tx, Some(&by), if id.is_some() { "change_group" } else { "create_group" }, &detail, &client.0)?;
+        db::audit(tx, Some(&by.user.id), if id.is_some() { "change_group" } else { "create_group" }, &detail, &client.0)?;
         Ok(json!({ "id": saved }))
     };
     app.db.run(save).await.map(Json)

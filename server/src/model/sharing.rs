@@ -106,7 +106,8 @@ pub fn share(db: &Connection, access: &Access, id: &str, to: &Principal, role: O
     }
     // Anyone may leave.
     let leaving = role.is_none() && to.kind == "user" && to.principal == access.user.id;
-    if !folder.can_share && !leaving {
+    let may = if role.is_some() { folder.can_share } else { access.may_share(&folder.zone) };
+    if !may && !leaving {
         return Err(Error::Forbidden("Only those who can change the space this folder is in can share it."));
     }
     let Some(role) = role else { return end(db, id, to) };
@@ -159,11 +160,18 @@ pub fn grant(db: &Connection, folder: &str, to: &Principal, role: Role, by: &str
     if zone != folder {
         // It becomes a zone of its own, but for what is in the trash there: that
         // was thrown away before anyone new could see it.
-        let mut query = db.prepare_cached(
-            "WITH RECURSIVE down(id) AS (
-                 SELECT ?1 UNION ALL SELECT n.id FROM nodes n JOIN down ON n.parent = down.id WHERE n.trashed_at IS NULL)
-             SELECT n.id, n.zone FROM down CROSS JOIN nodes n ON n.id = down.id WHERE n.zone = ?2",
-        )?;
+        const KEPT: &str = "WITH RECURSIVE down(id) AS (
+            SELECT ?1 UNION ALL SELECT n.id FROM nodes n JOIN down ON n.parent = down.id WHERE n.trashed_at IS NULL) ";
+        // A shared folder in the trash belongs to the zone of the folder it is in.
+        let mut query = db.prepare_cached(&format!(
+            "{KEPT} SELECT n.id FROM nodes n JOIN down ON n.parent = down.id JOIN nodes up ON up.id = n.parent
+             WHERE n.trashed_at IS NOT NULL AND n.zone = n.id AND up.zone = ?2"
+        ))?;
+        let trashed = query.query_map((folder, &zone), |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        trashed.iter().try_for_each(|id| leave_above(db, id, folder, &zone))?;
+        let mut query = db.prepare_cached(&format!(
+            "{KEPT} SELECT n.id, n.zone FROM down CROSS JOIN nodes n ON n.id = down.id WHERE n.zone = ?2"
+        ))?;
         let nodes = query.query_map((folder, zone), |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         change_zone(db, nodes, folder)?;
     }
@@ -305,7 +313,9 @@ pub fn save_team(db: &Connection, id: Option<&str>, name: &str, members: &[Strin
     // Two of the same name would make it unclear whom something is shared with.
     let key = name_key(name);
     let other = db.query_row("SELECT id FROM teams WHERE name_key = ?1", [&key], |r| r.get::<_, String>(0)).optional()?;
-    if other.is_some_and(|other| Some(&*other) != id) || provider_groups(db)?.iter().any(|group| name_key(group) == key) {
+    // Pocket ID may have got one of its name later. It can keep that.
+    let kept = other.is_some() && other.as_deref() == id;
+    if !kept && (other.is_some() || provider_groups(db)?.iter().any(|group| name_key(group) == key)) {
         return Err(Error::Invalid("There already is a group of that name.".into()));
     }
     let id = match id {
@@ -388,7 +398,11 @@ mod tests {
             let wrong = "SELECT count(*) FROM nodes n LEFT JOIN nodes up ON up.id = n.parent WHERE n.trashed_at IS NULL
                 AND n.zone != iif(n.id IN (SELECT folder FROM grants) OR up.id IS NULL, n.id, up.zone)";
             let far = "SELECT count(*) FROM nodes n JOIN nodes up ON up.id = n.parent WHERE n.space != up.space";
-            for query in [wrong, far] {
+            // Something in the trash may keep the zone it had, but that is above it.
+            let lost = "WITH RECURSIVE up(id, at, zone) AS (SELECT id, id, zone FROM nodes UNION ALL
+                SELECT up.id, n.parent, up.zone FROM up JOIN nodes n ON n.id = up.at WHERE n.parent IS NOT NULL)
+                SELECT count(*) FROM nodes n WHERE NOT EXISTS (SELECT 1 FROM up WHERE up.id = n.id AND up.at = n.zone)";
+            for query in [wrong, far, lost] {
                 assert_eq!(self.db.run_blocking(|tx| Ok(tx.query_row(query, (), |r| r.get::<_, i64>(0))?)).unwrap(), 0);
             }
         }
@@ -684,6 +698,178 @@ mod tests {
         w.check_zones();
     }
 
+    fn trash_of(w: &World, user: &User) -> Vec<String> {
+        w.as_user(user, all_trash).unwrap().into_iter().map(|trashed| trashed.item.name).collect()
+    }
+
+    fn own_of(w: &World, user: &User) -> String {
+        w.as_user(user, |db, a| Ok(spaces(db, a)?.remove(0).id)).unwrap()
+    }
+
+    #[test]
+    fn what_was_thrown_away_before_stays_private() {
+        // Bob takes the folder it was in, or deletes that for good.
+        for deletes in [false, true] {
+            let w = World::new();
+            let plans = w.folder(&w.own, "Plans");
+            let inner = w.folder(&plans.id, "inner");
+            let (old, open) = (w.file(&inner.id, "old"), w.file(&inner.id, "open"));
+            w.changed(&w.ann, &old, trashed(true)).unwrap();
+            w.share(&plans, "bob", Role::Editor);
+            if deletes {
+                w.changed(&w.bob, &inner, trashed(true)).unwrap();
+                w.bob(|db, a| delete(db, a, &inner.id, None, None, true)).unwrap();
+            } else {
+                w.changed(&w.bob, &inner, into(&own_of(&w, &w.bob))).unwrap();
+                assert!(w.seen(&w.bob, &open.id).is_ok() && not_found(w.seen(&w.ann, &open.id)));
+            }
+            assert!(trash_of(&w, &w.bob).is_empty() && not_found(w.seen(&w.bob, &old.id)));
+            assert_eq!(trash_of(&w, &w.ann), ["old"]);
+            w.check_zones();
+            // It comes back where it was private.
+            assert_eq!(w.changed(&w.ann, &old, trashed(false)).unwrap().parent.as_ref(), Some(&w.own));
+        }
+        // Ann moves a private folder to where Bob is, or puts it back there.
+        let w = World::new();
+        let plans = w.folder(&w.own, "Plans");
+        let (moved, back) = (w.folder(&w.own, "moved"), w.folder(&plans.id, "back"));
+        for folder in [&moved, &back] {
+            let inner = w.folder(&folder.id, "inner");
+            let deep = w.file(&inner.id, "deep");
+            w.changed(&w.ann, &deep, trashed(true)).unwrap();
+            w.changed(&w.ann, &inner, trashed(true)).unwrap();
+        }
+        w.changed(&w.ann, &back, trashed(true)).unwrap();
+        w.share(&plans, "bob", Role::Editor);
+        w.changed(&w.ann, &moved, into(&plans.id)).unwrap();
+        w.changed(&w.ann, &back, trashed(false)).unwrap();
+        assert!(w.seen(&w.bob, &moved.id).is_ok() && w.seen(&w.bob, &back.id).is_ok());
+        assert!(trash_of(&w, &w.bob).is_empty());
+        assert_eq!(trash_of(&w, &w.ann).len(), 4);
+        w.check_zones();
+    }
+
+    #[test]
+    fn a_shared_folder_in_the_trash_stays_out_of_a_new_share() {
+        let w = World::new();
+        let eve = w.eve();
+        let outer = w.folder(&w.own, "Outer");
+        let plans = w.folder(&outer.id, "Plans");
+        let file = w.file(&plans.id, "f");
+        w.share(&plans, "eve", Role::Viewer);
+        w.changed(&w.ann, &plans, trashed(true)).unwrap();
+        w.share(&outer, "bob", Role::Editor);
+        w.check_zones();
+        assert!(trash_of(&w, &w.bob).is_empty() && not_found(w.seen(&w.bob, &file.id)));
+        // Ending that share while it is in there doesn't show it either.
+        w.unshare(&plans, "eve");
+        w.check_zones();
+        assert!(trash_of(&w, &w.bob).is_empty() && not_found(w.seen(&w.bob, &file.id)));
+        w.changed(&w.ann, &plans, trashed(false)).unwrap();
+        assert!(not_found(w.seen(&w.bob, &file.id)) && not_found(w.seen(&eve, &file.id)));
+    }
+
+    #[test]
+    fn an_editor_cant_bring_in_other_people() {
+        let w = World::new();
+        let eve = w.eve();
+        let plans = w.folder(&w.own, "Plans");
+        let inner = w.folder(&plans.id, "inner");
+        let deep = w.folder(&inner.id, "deep");
+        w.share(&plans, "bob", Role::Editor);
+        let give = |folder: &Item, role| w.bob(|db, a| share(db, a, &folder.id, &to("user", "eve"), role));
+        assert!(forbidden(give(&deep, Some(Role::Editor))));
+        // It is his in his own space, so there he may share it, but not take that along.
+        w.changed(&w.bob, &inner, into(&own_of(&w, &w.bob))).unwrap();
+        give(&deep, Some(Role::Editor)).unwrap();
+        assert!(forbidden(w.changed(&w.bob, &inner, into(&plans.id))));
+        w.changed(&w.bob, &inner, trashed(true)).unwrap();
+        assert!(forbidden(w.changed(&w.bob, &inner, into(&plans.id))));
+        w.changed(&w.bob, &inner, trashed(false)).unwrap();
+        give(&deep, None).unwrap();
+        w.changed(&w.bob, &inner, into(&plans.id)).unwrap();
+        assert!(not_found(w.seen(&eve, &deep.id)));
+        // Within what Ann shares he may move her shared folders, and she may anywhere.
+        w.share(&deep, "eve", Role::Viewer);
+        w.changed(&w.bob, &deep, into(&plans.id)).unwrap();
+        w.changed(&w.ann, &deep, into(&w.own)).unwrap();
+        w.changed(&w.ann, &deep, into(&plans.id)).unwrap();
+        assert!(w.seen(&eve, &deep.id).is_ok());
+        w.check_zones();
+    }
+
+    /// Who could see an item but for the trash, worked out without zones above it.
+    fn audience(db: &Connection, id: &str) -> BTreeSet<String> {
+        let mut all = BTreeSet::new();
+        let line = line_of(db, id).unwrap();
+        let zone = &line.last().unwrap().zone;
+        // Its own zone, then that of the folder each shared folder is in.
+        let mut next = line.iter().find(|step| step.id == *zone);
+        while let Some(root) = next {
+            let owner = home(db, &root.id).ok().and_then(|home| home.owner);
+            all.extend(owner);
+            for grant in grants(db, &root.id).unwrap() {
+                all.extend(match grant.to.kind.as_str() {
+                    "user" => vec![grant.to.principal],
+                    _ => vec!["ann".into(), "bob".into()],
+                });
+            }
+            let above = line.iter().take_while(|step| step.id != root.id).last();
+            next = above.map(|up| line.iter().find(|step| step.id == up.zone).expect("a zone that isn’t above it"));
+        }
+        all
+    }
+
+    /// Three people move, share, delete and put back at random. Nobody may get
+    /// to see what was in the trash before, unless it is shared with them.
+    #[test]
+    fn random_work_shows_nobody_older_trash() {
+        for seed in 1..=60_u64 {
+            let w = World::new();
+            let users = [w.ann.clone(), w.bob.clone(), w.eve()];
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut pick = |n: usize| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 11) as usize % n
+            };
+            let mut ids = vec![w.own.clone(), w.team.clone(), own_of(&w, &users[1]), own_of(&w, &users[2])];
+            for step in 0..150 {
+                let (user, id, other) = (&users[pick(3)], ids[pick(ids.len())].clone(), ids[pick(ids.len())].clone());
+                let with = [to("user", "bob"), to("user", "eve"), to("user", "ann"), to("group", "team")][pick(4)].clone();
+                let role = [Some(Role::Viewer), Some(Role::Editor), None][pick(3)];
+                let what = pick(10);
+                let made = w.db.run_blocking(|tx| {
+                    let gone = |id: &String| is_gone(tx, id).unwrap_or(false);
+                    let before: Vec<_> = ids.iter().filter(|id| gone(id)).map(|id| (id.clone(), audience(tx, id))).collect();
+                    let was_shared = !grants(tx, &id)?.is_empty();
+                    let access = Access::of(tx, user)?;
+                    let patch = |patch: Patch| update(tx, &access, &id, &patch).map(|_| None);
+                    let done = match what {
+                        0..3 => create_folder(tx, &access, &id, &format!("n{step}"), &Details::default()).map(|i| Some(i.id)),
+                        3 | 4 => patch(into(&other)),
+                        5 => patch(trashed(true)),
+                        6 => patch(trashed(false)),
+                        7 => delete(tx, &access, &id, None, None, true).map(|_| None),
+                        _ => share(tx, &access, &id, &with, role).map(|_| None),
+                    };
+                    if let Err(Error::Internal(why)) = &done {
+                        panic!("seed {seed}, step {step}: {why}");
+                    }
+                    for (item, could) in before.iter().filter(|(id, _)| gone(id)) {
+                        let can = audience(tx, item);
+                        let shared = what >= 8 && was_shared;
+                        assert!(shared || can.is_subset(could), "seed {seed}, step {step}, {what}: {could:?} to {can:?}");
+                    }
+                    Ok(done.ok().flatten())
+                });
+                ids.extend(made.unwrap());
+                w.check_zones();
+            }
+        }
+    }
+
     #[test]
     fn history_ends_where_the_share_does() {
         let w = World::new();
@@ -761,6 +947,10 @@ mod tests {
             assert!(matches!(save(None, name, &[]), Err(Error::Invalid(_))), "{name}");
         }
         assert!(save(None, "Others", &["zoe"]).is_err());
+        // Pocket ID gets one of that name later: this one can still be changed.
+        w.db.run_blocking(|tx| Ok(tx.execute("UPDATE users SET groups = '[\"family\"]' WHERE id = 'eve'", ())?)).unwrap();
+        save(Some(&id), "Family", &["eve"]).unwrap();
+        w.db.run_blocking(|tx| Ok(tx.execute("UPDATE users SET groups = '[]' WHERE id = 'eve'", ())?)).unwrap();
         w.ann(|db, a| share(db, a, &plans.id, &to("local", &id), Some(Role::Viewer))).unwrap();
         assert!(w.seen(&eve, &plans.id).is_ok() && not_found(w.seen(&w.bob, &plans.id)));
         // Out of the group: her Mac hears it.

@@ -298,6 +298,11 @@ impl Access {
         self.zones.contains_key(zone)
     }
 
+    /// Whether they decide with whom the folders there are shared.
+    fn may_share(&self, zone: &str) -> bool {
+        self.zones.get(zone).is_some_and(|seen| seen.role == Role::Editor && !seen.received)
+    }
+
     fn item(&self, row: &Row) -> rusqlite::Result<Option<Item>> {
         let (id, zone): (String, String) = (row.get("id")?, row.get("zone")?);
         let Some(seen) = self.zones.get(&zone) else { return Ok(None) };
@@ -317,7 +322,7 @@ impl Access {
         };
         Ok(Some(Item {
             space: self.tops[&zone].clone(),
-            can_share: kind == Kind::Folder && trashed.is_none() && seen.role == Role::Editor && !seen.received,
+            can_share: kind == Kind::Folder && trashed.is_none() && self.may_share(&zone),
             kind,
             parent,
             name: root.name.map_or_else(|| row.get("name"), Ok)?,
@@ -931,6 +936,7 @@ impl Patch {
 }
 
 const FIXED: &str = "Only those who can change the folder this is in can move or delete it.";
+const SHARED: &str = "This is shared with others, or something in it is. Only those who may share things there can move it there.";
 
 /// The zone of the folder that something is in.
 fn zone_around(db: &Connection, item: &Item) -> Result<String> {
@@ -964,10 +970,14 @@ pub fn update(db: &Connection, access: &Access, id: &str, patch: &Patch) -> Resu
         Some(parent) => destination(db, access, parent)?.place(),
         // Its folder may be gone too.
         None if restoring => destination(db, access, was_in).or_else(|_| top_of(db, access, &old))?.place(),
-        None => Place { folder: was_in.clone(), zone: around, space: old.home.clone() },
+        None => Place { folder: was_in.clone(), zone: around.clone(), space: old.home.clone() },
     };
     if line_of(db, &parent.folder)?.iter().any(|step| step.id == id) {
         return Err(Error::Cycle);
+    }
+    // Or an editor could share a folder elsewhere and then bring it back.
+    if around != parent.zone && !access.may_share(&parent.zone) && holds_share(db, id)? {
+        return Err(Error::Forbidden(SHARED));
     }
     let target = patch.target.as_deref().map(clean_target).transpose()?;
     if target.is_some() && old.kind != Kind::Link {
@@ -1035,8 +1045,9 @@ fn subtree(db: &Connection, id: &str) -> Result<Vec<String>> {
     Ok(query.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
 }
 
-/// An item and everything below it that has been moved takes on the zone and
-/// space of where it goes. Shared folders in it, or itself, stay zones.
+/// An item and everything below it that is moved takes on the zone and space of
+/// where it goes. Shared folders in it, or itself, stay zones. What was thrown
+/// away in it before stays behind: others may see things where it goes.
 fn move_into(db: &Connection, id: &str, to: &Place) -> Result<()> {
     let (space, zone, above): (String, String, String) = db.query_row(
         "SELECT n.space, n.zone, up.zone FROM nodes n JOIN nodes up ON up.id = n.parent WHERE n.id = ?1",
@@ -1044,6 +1055,9 @@ fn move_into(db: &Connection, id: &str, to: &Place) -> Result<()> {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let around = if zone == id { above } else { zone };
+    if around != to.zone {
+        leave_trash(db, id, &around, None)?;
+    }
     if space != to.space {
         check_quota(db, &to.space, subtree_size(db, id)?)?;
         for node in subtree(db, id)? {
@@ -1143,7 +1157,8 @@ pub fn delete(
         return Ok((old, Deleted::Before));
     }
     if shared {
-        save_from(db, access, &old)?;
+        // It is still theirs to put back.
+        leave_trash(db, id, &zone_around(db, &old)?, Some(&access.user.id))?;
     }
     delete_tree(db, id)?;
     Ok((old, Deleted::ForGood))
@@ -1153,23 +1168,39 @@ fn holds_share(db: &Connection, id: &str) -> Result<bool> {
     Ok(db.prepare_cached(&format!("{SUBTREE} SELECT 1 FROM down JOIN grants g ON g.folder = down.id"))?.exists([id])?)
 }
 
-/// Moves what others threw away earlier out of a folder that is to be deleted
-/// for good. It is still theirs to put back.
-fn save_from(db: &Connection, access: &Access, folder: &Item) -> Result<()> {
+/// Takes what was thrown away in a folder out of it, except by `user`, without
+/// showing it to anyone who couldn't see it. `around` is the zone the folder is in.
+fn leave_trash(db: &Connection, folder: &str, around: &str, user: Option<&str>) -> Result<()> {
+    let within: HashSet<String> = subtree(db, folder)?.into_iter().collect();
     let mut query = db.prepare_cached(
         "WITH RECURSIVE down(id, theirs) AS (
              SELECT ?1, 0
-             UNION ALL SELECT n.id, n.trashed_at IS NOT NULL AND n.trashed_by IS NOT ?2
+             UNION ALL SELECT n.id, n.trashed_at IS NOT NULL AND (?2 IS NULL OR n.trashed_by IS NOT ?2)
                  FROM nodes n JOIN down ON n.parent = down.id WHERE NOT down.theirs)
-         SELECT id FROM down WHERE theirs",
+         SELECT n.id, iif(n.zone = n.id, up.zone, n.zone) FROM down JOIN nodes n ON n.id = down.id
+         JOIN nodes up ON up.id = n.parent WHERE theirs",
     )?;
-    let theirs = query.query_map((&folder.id, &access.user.id), |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
-    let Some(within) = folder.within.clone() else { return Ok(()) };
-    let to = Place { zone: zone_around(db, folder)?, space: folder.home.clone(), folder: within };
-    for id in theirs {
-        move_into(db, &id, &to)?;
-        db.execute("UPDATE nodes SET parent = ?2, meta_rev = ?3, seq = ?3 WHERE id = ?1", (id, &to.folder, next_seq(db)?))?;
+    // What moves out can leave things behind in the folder in turn.
+    loop {
+        let theirs = query.query_map((folder, user), |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let theirs: Vec<(String, String)> = theirs.collect::<rusqlite::Result<_>>()?;
+        if theirs.is_empty() {
+            return Ok(());
+        }
+        for (id, zone) in theirs {
+            leave_above(db, &id, folder, if within.contains(&zone) { around } else { &zone })?;
+        }
     }
+}
+
+/// Moves something in the trash to the nearest folder above `folder` that is in this zone.
+fn leave_above(db: &Connection, id: &str, folder: &str, zone: &str) -> Result<()> {
+    let line = line_of(db, folder)?;
+    let to = line.iter().rev().skip(1).find(|step| step.zone == zone);
+    let to = &to.ok_or_else(|| Error::Internal(format!("{folder} is not in zone {zone}")))?.id;
+    let space = db.query_row("SELECT space FROM nodes WHERE id = ?1", [to], |r| r.get(0))?;
+    move_into(db, id, &Place { folder: to.clone(), zone: zone.into(), space })?;
+    db.execute("UPDATE nodes SET parent = ?2, meta_rev = ?3, seq = ?3 WHERE id = ?1", (id, to, next_seq(db)?))?;
     Ok(())
 }
 
