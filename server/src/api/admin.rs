@@ -53,7 +53,7 @@ async fn overview(State(app): State<App>, _: Admin) -> Result<Json<Value>> {
             let one = |sql: &str| tx.query_row(sql, (), |r| r.get::<_, i64>(0));
             Ok(json!({
                 "users": one("SELECT count(*) FROM users")?,
-                "files": one("SELECT count(*) FROM nodes WHERE is_folder = 0")?,
+                "files": one("SELECT count(*) FROM nodes WHERE kind != 'folder'")?,
                 "stored": one("SELECT coalesce(sum(size), 0) FROM objects")?,
                 "macs": one("SELECT count(*) FROM sessions WHERE kind = 'device'")?,
                 "backed_up": db::meta(tx, "backed_up_at")?.and_then(|t| t.parse::<i64>().ok()),

@@ -17,7 +17,7 @@ pub struct Past {
     /// Its name at the time.
     pub name: String,
     pub kind: Kind,
-    /// Of a file: what it held. None if that version is no longer kept.
+    /// Of a file or package: what it held. None if that version is no longer kept.
     pub version: Option<String>,
     pub size: u64,
     /// When it got those contents.
@@ -63,7 +63,7 @@ fn is_gone(db: &Connection, id: &str) -> Result<bool> {
 
 fn folder(db: &Connection, access: &Access, id: &str) -> Result<Item> {
     let folder = item(db, access, id)?;
-    if folder.kind == Kind::File { Err(Error::Invalid("That isn’t a folder.".into())) } else { Ok(folder) }
+    if folder.kind.is_folder() { Ok(folder) } else { Err(Error::Invalid("That isn’t a folder.".into())) }
 }
 
 pub fn moment(db: &Connection, access: &Access, id: &str, at: i64) -> Result<Moment> {
@@ -92,13 +92,13 @@ fn path_then(db: &Connection, access: &Access, folder: &Item, at: i64) -> Result
 fn contents_of(db: &Connection, access: &Access, folder: &Item, at: i64) -> Result<Vec<Past>> {
     let folder_gone = is_gone(db, &folder.id)?;
     let mut query = db.prepare_cached(&format!(
-        "SELECT n.*, 0 AS size, p.name AS old_name, v.id AS old_version, o.size AS old_size, v.created_at AS old_modified,
+        "SELECT n.*, 0 AS size, NULL AS hash, NULL AS fork_hash, p.name AS old_name, v.id AS old_version,
+                coalesce(v.size, 0) AS old_size, v.created_at AS old_modified,
                 n.version AS version_now
          FROM places p JOIN nodes n ON n.id = p.node
          LEFT JOIN versions v ON v.id = (SELECT id FROM versions WHERE node = n.id AND created_at <= ?2
              AND (replaced_at IS NULL OR replaced_at > ?2) ORDER BY created_at DESC, rowid DESC LIMIT 1)
-         LEFT JOIN objects o ON o.id = v.object
-         WHERE p.parent = ?1 AND {THEN} ORDER BY n.is_folder DESC, p.name"
+         WHERE p.parent = ?1 AND {THEN} ORDER BY n.kind = 'folder' DESC, p.name"
     ))?;
     let rows = query.query_map((&folder.id, at), |r| {
         let Some(item) = access.item(r)? else { return Ok(None) };
@@ -108,7 +108,7 @@ fn contents_of(db: &Connection, access: &Access, folder: &Item, at: i64) -> Resu
             id: item.id.clone(),
             name: r.get("old_name")?,
             kind: item.kind,
-            size: r.get::<_, Option<u64>>("old_size")?.unwrap_or(0),
+            size: r.get("old_size")?,
             modified: r.get("old_modified")?,
             version,
             now: if same { Now::Same } else { Now::Changed },
@@ -133,7 +133,7 @@ fn contents_of(db: &Connection, access: &Access, folder: &Item, at: i64) -> Resu
 /// first. Each is the end of a minute, an hour or a day in which something
 /// did, coarser the longer ago it was, as in Time Machine.
 pub fn moments(db: &Connection, access: &Access, id: &str) -> Result<Vec<i64>> {
-    let of_file = item(db, access, id)?.kind == Kind::File;
+    let of_file = !item(db, access, id)?.kind.is_folder();
     const DAY: i64 = 86_400_000;
     let now = now();
     let mut query = db.prepare_cached(
@@ -204,7 +204,7 @@ fn home(db: &Connection, access: &Access, folder: &Item, at: i64) -> Result<Item
 /// The folder of that name, and whether it had to be made.
 fn folder_named(db: &Connection, access: &Access, parent: &str, name: &str) -> Result<(Item, bool)> {
     match sibling(db, access, parent, name)? {
-        Some(there) if there.kind != Kind::File => Ok((there, false)),
+        Some(there) if there.kind.is_folder() => Ok((there, false)),
         _ => {
             let name = free_name(db, access, parent, name)?;
             Ok((create_folder(db, access, parent, &name, &Details::default())?, true))
@@ -235,10 +235,12 @@ impl Work<'_> {
         } else if current.parent.as_ref() != Some(&into.id) {
             return self.copy(past, &current, into);
         }
-        if past.kind != Kind::File {
+        if past.kind.is_folder() {
             self.fill(&current, &item(db, access, &past.id)?)?;
+        } else if past.kind == Kind::Link {
+            // It has no versions: where it pointed is where it points.
         } else if let Some(version) = &past.version {
-            if self.object(version)? != self.object_now(&past.id)? {
+            if self.held(version)? != self.holds_now(&past.id)? {
                 restore_version(db, access, self.user, &past.id, version, self.keep)?;
                 self.done.restored += usize::from(past.now != Now::Deleted);
             }
@@ -256,39 +258,55 @@ impl Work<'_> {
     /// For what lives elsewhere now.
     fn copy(&mut self, past: &Past, current: &Item, into: &Item) -> Result<Option<String>> {
         let (db, access) = (self.db, self.access);
-        if past.kind != Kind::File {
+        if past.kind.is_folder() {
             let (folder, made) = folder_named(db, access, &into.id, &past.name)?;
             self.done.restored += usize::from(made);
             self.fill(current, &folder)?;
             return Ok(Some(folder.id));
         }
+        let there = sibling(db, access, &into.id, &past.name)?;
+        let details = Details { created: Some(current.created), modified: past.modified, attributes: current.attributes.clone() };
+        if past.kind == Kind::Link {
+            // Restoring the same thing twice makes one copy.
+            if let Some(there) = there.filter(|there| there.target == current.target) {
+                return Ok(Some(there.id));
+            }
+            let name = free_name(db, access, &into.id, &past.name)?;
+            let target = current.target.as_deref().unwrap_or("");
+            self.done.restored += 1;
+            return Ok(Some(create_link(db, access, &into.id, &name, target, &details)?.id));
+        }
         let Some(version) = &past.version else {
             self.done.missing += 1;
             return Ok(None);
         };
-        let object = self.object(version)?;
-        // Restoring the same thing twice makes one copy.
-        if let Some(there) = sibling(db, access, &into.id, &past.name)?
-            && self.object_now(&there.id)? == object
+        let held = self.held(version)?;
+        if let Some(there) = there
+            && self.holds_now(&there.id)? == held
         {
             return Ok(Some(there.id));
         }
+        let query = "SELECT executable, attributes FROM versions WHERE id = ?1";
+        let (executable, attributes): (Option<bool>, Option<String>) =
+            db.query_row(query, [version], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let details = if executable.is_some() { Details { attributes, ..details } } else { details };
         check_quota(db, &into.space, past.size)?;
-        let details = Details { created: Some(current.created), modified: past.modified, attributes: current.attributes.clone() };
         let name = free_name(db, access, &into.id, &past.name)?;
-        let id = insert(db, into, &name, false, current.executable, &details)?;
-        add_version(db, &id, &object.unwrap(), self.user)?;
+        let id = insert(db, into, &name, past.kind, executable.unwrap_or(current.executable), &details)?;
+        put_version(db, &id, &contents_of_version(db, &past.id, version)?, self.user, past.modified)?;
         self.done.restored += 1;
         Ok(Some(id))
     }
 
-    fn object(&self, version: &str) -> Result<Option<String>> {
-        Ok(self.db.query_row("SELECT object FROM versions WHERE id = ?1", [version], |r| r.get(0)).optional()?)
+    /// The objects of a version, which say all about its contents.
+    fn held(&self, version: &str) -> Result<Option<(String, Option<String>)>> {
+        let query = "SELECT object, fork FROM versions WHERE id = ?1";
+        Ok(self.db.query_row(query, [version], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
     }
 
-    fn object_now(&self, id: &str) -> Result<Option<String>> {
-        let query = "SELECT v.object FROM nodes n JOIN versions v ON v.id = n.version WHERE n.id = ?1";
-        Ok(self.db.query_row(query, [id], |r| r.get(0)).optional()?)
+    fn holds_now(&self, id: &str) -> Result<Option<(String, Option<String>)>> {
+        let query = "SELECT v.object, v.fork FROM nodes n JOIN versions v ON v.id = n.version WHERE n.id = ?1";
+        Ok(self.db.query_row(query, [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
     }
 }
 
@@ -338,7 +356,7 @@ mod tests {
         let (a, b) = (w.file(&w.own, "a"), w.file(&w.own, "b"));
         let c = w.file(&w.own, "c");
         let first = w.tick();
-        w.put(&w.ann, 20, over(&a, 1)).unwrap();
+        w.put(&w.ann, 20, over(&a, a.content_rev)).unwrap();
         w.change(&b, into(&d.id));
         w.change(&c, trashed(true));
         let second = w.tick();
@@ -369,7 +387,7 @@ mod tests {
         let (kept, gone, moved, deep) =
             (w.file(&d.id, "kept"), w.file(&d.id, "gone"), w.file(&d.id, "moved"), w.file(&sub.id, "deep"));
         let then = w.tick();
-        w.put(&w.ann, 20, over(&kept, 1)).unwrap();
+        w.put(&w.ann, 20, over(&kept, kept.content_rev)).unwrap();
         w.change(&gone, trashed(true));
         w.change(&moved, into(&w.own));
         w.change(&sub, trashed(true));
@@ -386,6 +404,20 @@ mod tests {
         // Again changes nothing more.
         assert_eq!(w.back(&w.own, then, &[&d]).unwrap().restored, 0);
         assert_eq!(w.ann(|db, a| item(db, a, &deep.id)).unwrap().size, 10);
+    }
+
+    #[test]
+    fn links_come_back_as_links() {
+        let w = World::new();
+        let d = w.folder(&w.own, "d");
+        let link = w.ann(|db, a| create_link(db, a, &d.id, "l", "there", &Details::default())).unwrap();
+        let then = w.tick();
+        w.change(&link, into(&w.own));
+        for _ in 0..2 {
+            w.back(&d.id, then, &[&link]).unwrap();
+        }
+        let copy = w.ann(|db, a| sibling(db, a, &d.id, "l")).unwrap().unwrap();
+        assert_eq!((copy.kind, copy.target.as_deref(), w.names(&d.id).len()), (Kind::Link, Some("there"), 1));
     }
 
     #[test]
@@ -449,7 +481,8 @@ mod tests {
         let file = w.file(&w.own, "f");
         let mut middle = 0;
         for rev in 1..6 {
-            w.put(&w.ann, 10 + rev, over(&file, rev as i64)).unwrap(); // Keeps three.
+            let now = w.ann(|db, a| item(db, a, &file.id)).unwrap();
+            w.put(&w.ann, 10 + rev, over(&now, now.content_rev)).unwrap(); // Keeps three.
             if rev == 1 {
                 middle = w.tick();
             }
@@ -459,7 +492,7 @@ mod tests {
         assert_eq!(w.back(&w.own, middle, &[&file]).unwrap().missing, 1);
         assert_eq!(w.ann(|db, a| item(db, a, &file.id)).unwrap().size, 15);
         // Nor is there anything left of what was deleted for good.
-        w.ann(|db, a| delete(db, a, &file.id)).unwrap();
+        w.ann(|db, a| delete(db, a, &file.id, None, true)).unwrap();
         assert!(w.then(&w.own, middle).is_empty());
     }
 
@@ -476,7 +509,7 @@ mod tests {
         set("UPDATE places SET since = ?1 WHERE node = ?2", ago(50), &other.id);
         let count = |id: &str| w.ann(|db, a| moments(db, a, id)).unwrap().len();
         assert_eq!((count(&w.own), count(&d.id), count(&file.id), count(&other.id)), (3, 1, 1, 0));
-        w.put(&w.ann, 11, over(&file, 1)).unwrap();
+        w.put(&w.ann, 11, over(&file, file.content_rev)).unwrap();
         w.change(&file, trashed(true));
         assert_eq!((count(&w.own), count(&d.id), count(&other.id)), (4, 2, 0), "a minute's changes are one moment");
         let all = w.ann(|db, a| moments(db, a, &w.own)).unwrap();
@@ -503,11 +536,16 @@ mod tests {
         db::make_old(
             &path,
             "INSERT INTO users VALUES ('ann', 'ann', 'Ann', '', '[]', 0, 0, 0);
-             INSERT INTO spaces VALUES ('s', 'ann', NULL, 100);
+             INSERT INTO spaces VALUES ('s', 'ann', NULL, 100), ('o', NULL, NULL, 100);
+             INSERT INTO members VALUES ('o', 'user', 'ann', 'editor');
              INSERT INTO objects VALUES ('o1', 1, 0, NULL), ('o2', 2, 0, NULL);
              INSERT INTO nodes (id, space, parent, name, name_key, is_folder, version, seq, created_at, modified_at, trashed_at)
              VALUES ('s', 's', NULL, 'Ann', 'ann', 1, NULL, 1, 5, 5, NULL), ('d', 's', 's', 'd', 'd', 1, NULL, 2, 5, 5, NULL),
-                    ('f', 's', 'd', 'f', 'f', 0, 'v2', 3, 5, 5, NULL), ('t', 's', 's', 't', 't', 1, NULL, 4, 5, 5, 400);
+                    ('f', 's', 'd', 'f', 'f', 0, 'v2', 3, 5, 5, NULL), ('t', 's', 's', 't', 't', 1, NULL, 4, 5, 5, 400),
+                    ('x', 'o', NULL, 'Other', 'other', 1, NULL, 5, 500, 500, NULL),
+                    ('y', 'o', 'x', 'Straße.txt', 'straße.txt', 0, NULL, 6, 500, 500, NULL),
+                    ('z', 'o', 'x', 'STRASSE.txt', 'strasse.txt', 0, NULL, 7, 500, 500, NULL);
+             UPDATE meta SET value = 7 WHERE key = 'seq';
              INSERT INTO versions VALUES ('v1', 'f', 'o1', 200, 'ann'), ('v2', 'f', 'o2', 300, 'ann');",
         );
         let db = db::Db::open(&path, None).unwrap();
@@ -521,6 +559,11 @@ mod tests {
         assert_eq!(see("s", 150), [("d".to_owned(), 0), ("t".to_owned(), 0)]);
         assert_eq!(see("s", 450), [("d".to_owned(), 0)]);
         assert!(see("d", 150).is_empty());
+        // Two names that only version 3 knows to be the same.
+        let names = db.run_blocking(|tx| Ok(children(tx, &Access::of(tx, &ann)?, "x", None, 9)?.items)).unwrap();
+        let mut names: Vec<_> = names.into_iter().map(|i| (i.name, i.kind)).collect();
+        names.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(names, [("STRASSE 2.txt".to_owned(), Kind::File), ("Straße.txt".to_owned(), Kind::File)]);
         assert_eq!((see("d", 250), see("d", 350)), (vec![("f".to_owned(), 1)], vec![("f".to_owned(), 2)]));
     }
 }

@@ -14,12 +14,14 @@ use crate::{
     db::{self, meta, next_seq, now},
     error::{Error, Result},
 };
+use caseless::Caseless;
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use unicode_normalization::UnicodeNormalization;
 
 pub mod history;
+pub mod package;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct User {
@@ -37,12 +39,32 @@ pub enum Role {
     Editor,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Space,
     Folder,
     File,
+    /// A symbolic link. It is kept as text and never followed here.
+    Link,
+    /// A folder that is one document to a Mac. It changes as a whole.
+    Package,
+}
+
+impl Kind {
+    /// Whether other items can be in it.
+    pub fn is_folder(self) -> bool {
+        matches!(self, Self::Space | Self::Folder)
+    }
+
+    fn in_db(self) -> &'static str {
+        match self {
+            Self::Space | Self::Folder => "folder",
+            Self::File => "file",
+            Self::Link => "link",
+            Self::Package => "package",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -65,6 +87,26 @@ pub struct Item {
     pub shared: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attributes: Option<String>,
+    /// Tells its contents from others, once worked out: see `content_hash`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+    /// The hash of a file's resource fork, if it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fork: Option<String>,
+    /// Where a link points.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// In the trash, but not in this person's Trash in Finder. That shouldn't
+    /// empty what others threw away, nor show what was to be gone at once.
+    /// The web shows it, see `all_trash`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+}
+
+/// The hash of some contents, from those of its `CHUNK`-long parts. Parts
+/// arrive in any order, so nothing has to be read twice for it.
+pub fn content_hash<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
+    hex(&sha256(&parts.into_iter().collect::<Vec<_>>().concat()))
 }
 
 /// By a space's id: what someone may do there, and whether others see it.
@@ -111,13 +153,17 @@ impl Access {
         let space: String = row.get("space")?;
         let Some(&(role, shared)) = self.spaces.get(&space) else { return Ok(None) };
         let parent: Option<String> = row.get("parent")?;
-        let is_folder: bool = row.get("is_folder")?;
+        let trashed: Option<i64> = row.get("trashed_at")?;
+        let by: Option<String> = row.get("trashed_by")?;
+        let quietly: bool = row.get("trashed_quietly")?;
         Ok(Some(Item {
             id: row.get("id")?,
             space,
-            kind: match (&parent, is_folder) {
+            kind: match (&parent, row.get_ref("kind")?.as_str()?) {
                 (None, _) => Kind::Space,
-                (_, true) => Kind::Folder,
+                (_, "folder") => Kind::Folder,
+                (_, "link") => Kind::Link,
+                (_, "package") => Kind::Package,
                 _ => Kind::File,
             },
             parent,
@@ -128,17 +174,15 @@ impl Access {
             meta_rev: row.get("meta_rev")?,
             created: row.get("created_at")?,
             modified: row.get("modified_at")?,
-            trashed: row.get("trashed_at")?,
+            trashed,
+            hidden: trashed.is_some() && (quietly || shared && by.as_ref() != Some(&self.user)),
             role,
             shared,
             attributes: row.get("attributes")?,
+            hash: row.get("hash")?,
+            fork: row.get("fork_hash")?,
+            target: row.get("target")?,
         }))
-    }
-
-    /// Something in the trash shows only to whoever put it there, or to the
-    /// owner of the space it was in.
-    fn shows_trashed(&self, item: &Item, trashed_by: Option<&str>) -> bool {
-        item.trashed.is_none() || !item.shared || trashed_by == Some(&self.user)
     }
 
     fn cursor(&self, seq: i64) -> String {
@@ -146,8 +190,13 @@ impl Access {
     }
 }
 
-const ITEM: &str = "SELECT n.*, coalesce((SELECT o.size FROM versions v JOIN objects o ON o.id = v.object
-                    WHERE v.id = n.version), 0) AS size FROM nodes n ";
+const ITEM: &str = "SELECT n.*, coalesce(v.size, 0) AS size, o.hash AS hash, f.hash AS fork_hash FROM nodes n
+                    LEFT JOIN versions v ON v.id = n.version LEFT JOIN objects o ON o.id = v.object
+                    LEFT JOIN objects f ON f.id = v.fork ";
+
+fn shown(access: &Access, row: &Row) -> rusqlite::Result<Option<Item>> {
+    Ok(access.item(row)?.filter(|item| !item.hidden))
+}
 
 /// One item this person can see. Anything else doesn't exist, as far as the
 /// answer tells.
@@ -166,7 +215,7 @@ fn editable(db: &Connection, access: &Access, id: &str) -> Result<Item> {
 /// A folder that new things can go into.
 fn destination(db: &Connection, access: &Access, id: &str) -> Result<Item> {
     let folder = editable(db, access, id)?;
-    if folder.kind == Kind::File {
+    if !folder.kind.is_folder() {
         return Err(Error::Invalid("That isn’t a folder.".into()));
     }
     if path(db, &folder.id)?.iter().any(|step| step.trashed) {
@@ -214,7 +263,7 @@ pub fn spaces(db: &Connection, access: &Access) -> Result<Vec<Item>> {
 
 pub fn children(db: &Connection, access: &Access, id: &str, after: Option<&str>, limit: usize) -> Result<Page> {
     let folder = item(db, access, id)?;
-    if folder.kind == Kind::File {
+    if !folder.kind.is_folder() {
         return Err(Error::Invalid("That isn’t a folder.".into()));
     }
     // A name is unique among its siblings, so it can mark a place in the list
@@ -228,18 +277,44 @@ pub fn children(db: &Connection, access: &Access, id: &str, after: Option<&str>,
     Ok(Page { items, next })
 }
 
+/// The one of this name, if there is one.
+pub fn child(db: &Connection, access: &Access, id: &str, name: &str) -> Result<Page> {
+    item(db, access, id)?;
+    Ok(Page { items: sibling(db, access, id, name)?.into_iter().collect(), next: None })
+}
+
+#[derive(Debug, Serialize)]
+pub struct Trashed {
+    #[serde(flatten)]
+    pub item: Item,
+    pub by: Option<String>,
+    /// Whether it's this person's to throw away for good.
+    pub mine: bool,
+}
+
+/// All that was deleted in the spaces someone can see, by anyone and in any way.
+pub fn all_trash(db: &Connection, access: &Access) -> Result<Vec<Trashed>> {
+    let mut query = db.prepare_cached(&format!(
+        "SELECT i.*, u.name AS by_name FROM ({ITEM} WHERE n.trashed_at IS NOT NULL
+             AND n.space IN (SELECT value FROM json_each(?1))) i LEFT JOIN users u ON u.id = i.trashed_by
+         ORDER BY i.trashed_at DESC"
+    ))?;
+    let rows = query.query_map([access.ids()], |r| {
+        let Some(item) = access.item(r)? else { return Ok(None) };
+        let mine = !item.shared || r.get::<_, Option<String>>("trashed_by")?.as_ref() == Some(&access.user);
+        Ok(Some(Trashed { mine: mine && item.role == Role::Editor, by: r.get("by_name")?, item }))
+    })?;
+    Ok(rows.filter_map(|i| i.transpose()).collect::<rusqlite::Result<_>>()?)
+}
+
+/// What the Trash in Finder holds.
 pub fn trash(db: &Connection, access: &Access) -> Result<Vec<Item>> {
     let mut query = db.prepare_cached(&format!(
         "{ITEM} WHERE n.trashed_at IS NOT NULL AND n.space IN (SELECT value FROM json_each(?1))
          ORDER BY n.trashed_at DESC"
     ))?;
-    let rows = query.query_map([access.ids()], |r| Ok((access.item(r)?, r.get::<_, Option<String>>("trashed_by")?)))?;
-    let mut items = vec![];
-    for row in rows {
-        let (item, by) = row?;
-        items.extend(item.filter(|i| access.shows_trashed(i, by.as_deref())));
-    }
-    Ok(items)
+    let rows = query.query_map([access.ids()], |r| shown(access, r))?;
+    Ok(rows.filter_map(|i| i.transpose()).collect::<rusqlite::Result<_>>()?)
 }
 
 #[derive(Serialize)]
@@ -325,13 +400,11 @@ pub fn changes(db: &Connection, access: &Access, since: &str, limit: usize) -> R
         "{ITEM} WHERE n.space IN (SELECT value FROM json_each(?1)) AND n.seq > ?2 ORDER BY n.seq LIMIT ?3"
     ))?;
     let rows = query.query_map((&ids, since, limit as i64 + 1), |r| {
-        Ok((r.get::<_, i64>("seq")?, access.item(r)?, r.get::<_, Option<String>>("trashed_by")?))
+        Ok((r.get::<_, i64>("seq")?, shown(access, r)?, r.get::<_, String>("id")?))
     })?;
     for row in rows {
-        let (seq, item, by) = row?;
-        let Some(item) = item else { continue };
-        let shows = access.shows_trashed(&item, by.as_deref());
-        events.push((seq, if shows { Ok(item) } else { Err(item.id) }));
+        let (seq, item, id) = row?;
+        events.push((seq, item.ok_or(id)));
     }
     // Something moved between two visible spaces left one but isn't gone.
     let mut query = db.prepare_cached(
@@ -376,13 +449,13 @@ fn changes_of_view(
         "{ITEM} WHERE n.space IN (SELECT value FROM json_each(?1)) AND n.seq > ?2 ORDER BY n.seq LIMIT ?3"
     ))?;
     let rows = query.query_map((differing, progress, limit as i64), |r| {
-        Ok((r.get::<_, i64>("seq")?, access.item(r)?, r.get::<_, Option<String>>("trashed_by")?))
+        Ok((r.get::<_, i64>("seq")?, shown(access, r)?))
     })?;
     let (mut changed, mut seen, mut last) = (vec![], 0, progress);
     for row in rows {
-        let (seq, item, by) = row?;
+        let (seq, item) = row?;
         (seen, last) = (seen + 1, seq);
-        changed.extend(item.filter(|i| access.shows_trashed(i, by.as_deref())));
+        changed.extend(item);
     }
     if seen == limit {
         let cursor = format!("{stamp}-{since}-{}-{last}", access.stamp);
@@ -409,9 +482,18 @@ fn changes_of_view(
 
 // MARK: - Changing things
 
-/// Two names are the same if a Mac's file system would say so.
+/// Two names are the same if a Mac's file system would say so. APFS folds case
+/// as Unicode defines it, in which `ß` is `SS`. This agrees with it on every
+/// character there is, as of macOS 27. (The first step knows newer scripts.)
 pub fn name_key(name: &str) -> String {
-    name.nfc().flat_map(char::to_lowercase).nfc().collect()
+    name.nfd().flat_map(char::to_lowercase).default_case_fold().nfd().collect()
+}
+
+/// What a name may be long on a Mac, in units of UTF-16.
+const LONGEST_NAME: usize = 255;
+
+fn length(name: &str) -> usize {
+    name.encode_utf16().count()
 }
 
 fn clean_name(name: &str) -> Result<String> {
@@ -419,10 +501,22 @@ fn clean_name(name: &str) -> Result<String> {
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
         return Err(Error::Invalid("That name can’t be used.".into()));
     }
-    if name.len() > 255 {
+    if length(&name) > LONGEST_NAME {
         return Err(Error::Invalid("That name is too long.".into()));
     }
     Ok(name)
+}
+
+/// The name with something added before its extension, and shortened if it
+/// would become too long.
+pub fn with_suffix(name: &str, suffix: &str) -> String {
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if dot > 0 && length(&name[dot..]) < 100 => name.split_at(dot),
+        _ => (name, ""),
+    };
+    let mut stem = stem.to_owned();
+    while length(&stem) + length(suffix) + length(extension) > LONGEST_NAME && stem.pop().is_some() {}
+    format!("{stem}{suffix}{extension}")
 }
 
 fn sibling(db: &Connection, access: &Access, parent: &str, name: &str) -> Result<Option<Item>> {
@@ -436,9 +530,8 @@ fn free_name(db: &Connection, access: &Access, parent: &str, name: &str) -> Resu
     if sibling(db, access, parent, name)?.is_none() {
         return Ok(name.to_owned());
     }
-    let (stem, extension) = split_extension(name);
     for n in 2..10_000 {
-        let candidate = format!("{stem} {n}{extension}");
+        let candidate = with_suffix(name, &format!(" {n}"));
         if sibling(db, access, parent, &candidate)?.is_none() {
             return Ok(candidate);
         }
@@ -446,15 +539,8 @@ fn free_name(db: &Connection, access: &Access, parent: &str, name: &str) -> Resu
     Err(Error::Invalid("Too many items here have that name.".into()))
 }
 
-fn split_extension(name: &str) -> (&str, &str) {
-    match name.rfind('.') {
-        Some(dot) if dot > 0 => name.split_at(dot),
-        _ => (name, ""),
-    }
-}
-
 /// What a client knows about an item besides its name and contents.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Details {
     /// Milliseconds since 1970.
     pub created: Option<i64>,
@@ -473,16 +559,16 @@ impl Details {
 }
 
 fn insert(
-    db: &Connection, parent: &Item, name: &str, is_folder: bool, executable: bool, details: &Details,
+    db: &Connection, parent: &Item, name: &str, kind: Kind, executable: bool, details: &Details,
 ) -> Result<String> {
     details.check()?;
     let (id, now) = (new_id(), now());
     db.execute(
-        "INSERT INTO nodes (id, space, parent, name, name_key, is_folder, executable, seq, created_at, modified_at,
-             attributes)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        "INSERT INTO nodes (id, space, parent, name, name_key, kind, executable, seq, content_rev, meta_rev, created_at,
+             modified_at, attributes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?8, ?9, ?10, ?11)",
         params![
-            id, parent.space, parent.id, name, name_key(name), is_folder, executable, next_seq(db)?,
+            id, parent.space, parent.id, name, name_key(name), kind.in_db(), executable, next_seq(db)?,
             details.created.unwrap_or(now), details.modified.unwrap_or(now), details.attributes
         ],
     )?;
@@ -494,7 +580,28 @@ pub fn create_folder(db: &Connection, access: &Access, parent: &str, name: &str,
     if let Some(taken) = sibling(db, access, &parent.id, &name)? {
         return Err(Error::NameTaken(taken.into()));
     }
-    let id = insert(db, &parent, &name, true, false, details)?;
+    let id = insert(db, &parent, &name, Kind::Folder, false, details)?;
+    item(db, access, &id)
+}
+
+/// A link can point anywhere, also to nothing. Where it does is up to the Mac
+/// it is on.
+fn clean_target(target: &str) -> Result<&str> {
+    if target.is_empty() || target.len() > 4096 || target.contains('\0') {
+        return Err(Error::Invalid("That link can’t be kept.".into()));
+    }
+    Ok(target)
+}
+
+pub fn create_link(
+    db: &Connection, access: &Access, parent: &str, name: &str, target: &str, details: &Details,
+) -> Result<Item> {
+    let (parent, name) = (destination(db, access, parent)?, clean_name(name)?);
+    if let Some(taken) = sibling(db, access, &parent.id, &name)? {
+        return Err(Error::NameTaken(taken.into()));
+    }
+    let id = insert(db, &parent, &name, Kind::Link, false, details)?;
+    db.execute("UPDATE nodes SET target = ?2 WHERE id = ?1", (&id, clean_target(target)?))?;
     item(db, access, &id)
 }
 
@@ -504,8 +611,18 @@ pub struct Patch {
     pub name: Option<String>,
     pub trashed: Option<bool>,
     pub executable: Option<bool>,
+    /// Of a link.
+    pub target: Option<String>,
     #[serde(flatten)]
     pub details: Details,
+}
+
+impl Patch {
+    fn only_moves_to_trash(&self) -> bool {
+        let Details { created, modified, attributes } = &self.details;
+        self.parent.is_none() && self.name.is_none() && self.executable.is_none() && self.target.is_none()
+            && created.is_none() && modified.is_none() && attributes.is_none()
+    }
 }
 
 pub fn update(db: &Connection, access: &Access, id: &str, patch: &Patch) -> Result<Item> {
@@ -514,12 +631,9 @@ pub fn update(db: &Connection, access: &Access, id: &str, patch: &Patch) -> Resu
         return Err(Error::Forbidden("Only an administrator can change a space itself."));
     }
     patch.details.check()?;
-    if patch.trashed == Some(true) && old.trashed.is_none() {
-        db.execute(
-            "UPDATE nodes SET trashed_at = ?2, trashed_by = ?3, meta_rev = meta_rev + 1, seq = ?4 WHERE id = ?1",
-            (id, now(), &access.user, next_seq(db)?),
-        )?;
-        return item(db, access, id);
+    let trash = patch.trashed == Some(true) && old.trashed.is_none();
+    if trash && patch.only_moves_to_trash() {
+        return put_in_trash(db, access, id, false);
     }
     let restoring = old.trashed.is_some() && (patch.trashed == Some(false) || patch.parent.is_some());
     let was_in = old.parent.as_deref().unwrap();
@@ -530,7 +644,11 @@ pub fn update(db: &Connection, access: &Access, id: &str, patch: &Patch) -> Resu
         None => item(db, access, was_in)?,
     };
     if path(db, &parent.id)?.iter().any(|step| step.id == id) {
-        return Err(Error::Invalid("A folder can’t go inside itself.".into()));
+        return Err(Error::Cycle);
+    }
+    let target = patch.target.as_deref().map(clean_target).transpose()?;
+    if target.is_some() && old.kind != Kind::Link {
+        return Err(Error::Invalid("Only a link points somewhere.".into()));
     }
     let mut name = clean_name(patch.name.as_deref().unwrap_or(&old.name))?;
     if old.trashed.is_none() || restoring {
@@ -546,7 +664,9 @@ pub fn update(db: &Connection, access: &Access, id: &str, patch: &Patch) -> Resu
     db.execute(
         "UPDATE nodes SET parent = ?2, name = ?3, name_key = ?4, executable = ?5, created_at = ?6, modified_at = ?7,
              trashed_at = iif(?8, NULL, trashed_at), trashed_by = iif(?8, NULL, trashed_by),
-             meta_rev = meta_rev + 1, seq = ?9, attributes = coalesce(?10, attributes) WHERE id = ?1",
+             trashed_quietly = iif(?8, 0, trashed_quietly), meta_rev = ?9, seq = ?9,
+             attributes = coalesce(?10, attributes), target = coalesce(?11, target),
+             content_rev = iif(?11 IS NULL, content_rev, ?9) WHERE id = ?1",
         params![
             id,
             parent.id,
@@ -557,8 +677,18 @@ pub fn update(db: &Connection, access: &Access, id: &str, patch: &Patch) -> Resu
             patch.details.modified.unwrap_or(old.modified),
             restoring,
             next_seq(db)?,
-            patch.details.attributes
+            patch.details.attributes,
+            target
         ],
+    )?;
+    note_details(db, id)?;
+    if trash { put_in_trash(db, access, id, false) } else { item(db, access, id) }
+}
+
+fn put_in_trash(db: &Connection, access: &Access, id: &str, quietly: bool) -> Result<Item> {
+    db.execute(
+        "UPDATE nodes SET trashed_at = ?2, trashed_by = ?3, trashed_quietly = ?4, meta_rev = ?5, seq = ?5 WHERE id = ?1",
+        (id, now(), &access.user, quietly, next_seq(db)?),
     )?;
     item(db, access, id)
 }
@@ -585,39 +715,97 @@ fn change_space(db: &Connection, id: &str, from: &str, to: &str) -> Result<()> {
 
 fn subtree_size(db: &Connection, id: &str) -> Result<u64> {
     let query = format!(
-        "{SUBTREE} SELECT coalesce(sum(o.size), 0) FROM down JOIN versions v ON v.node = down.id
-         JOIN objects o ON o.id = v.object"
+        "{SUBTREE}, held(object, node) AS (
+             SELECT v.object, v.node FROM down JOIN versions v ON v.node = down.id
+             UNION SELECT u.object, u.node FROM down JOIN uses u ON u.node = down.id)
+         SELECT coalesce(sum(o.size), 0) FROM held JOIN objects o ON o.id = held.object"
     );
     Ok(db.query_row(&query, [id], |r| r.get(0))?)
 }
 
-/// Deletes for good. The encrypted files stay on the NAS a few days more, so
-/// that a restored backup of the database still finds them.
-pub fn delete(db: &Connection, access: &Access, id: &str) -> Result<Item> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deleted {
+    ForGood,
+    /// It waits in the web's trash.
+    Quietly,
+    /// It already did.
+    Before,
+}
+
+/// Something this new, deleted without a stop in the trash, was made in
+/// passing: apps do that all the time.
+const PASSING: i64 = 10 * 60_000;
+
+/// Deletes for good what is in the trash. Anything else, which a Mac says to
+/// delete at once, goes into the web's trash and out of everyone's sight:
+/// there may be something in it that the Mac hadn't heard of, or someone may
+/// have typed `rm -r` in the wrong place. The encrypted files stay on the NAS
+/// a few days after that, so that a restored backup of the database still
+/// finds them.
+///
+/// With a `base`, it isn't deleted if it has other contents by now.
+pub fn delete(
+    db: &Connection, access: &Access, id: &str, base: Option<i64>, for_good: bool,
+) -> Result<(Item, Deleted)> {
     let old = editable(db, access, id)?;
     if old.kind == Kind::Space {
         return Err(Error::Forbidden("Only an administrator can delete a space."));
     }
+    if base.is_some_and(|base| base != old.content_rev) {
+        return Err(Error::Changed);
+    }
+    let above: Vec<String> = path(db, id)?.into_iter().filter(|step| step.trashed).map(|step| step.id).collect();
+    if !for_good && above.is_empty() && !is_passing(db, &old)? {
+        return Ok((put_in_trash(db, access, id, true)?, Deleted::Quietly));
+    }
+    let mut whose = db.prepare_cached("SELECT trashed_by, trashed_quietly FROM nodes WHERE id = ?1")?;
+    let whose = above.iter().map(|id| Ok(whose.query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?));
+    let whose: Vec<(Option<String>, bool)> = whose.collect::<Result<_>>()?;
+    if for_good && old.shared && whose.iter().any(|(by, _)| by.as_ref() != Some(&access.user)) {
+        return Err(Error::Forbidden("Only the person who deleted this can delete it for good. After a while it goes by itself."));
+    }
+    if !for_good && whose.iter().any(|(_, quietly)| *quietly) {
+        // A Mac asks again if it didn't hear the answer.
+        return Ok((old, Deleted::Before));
+    }
     delete_tree(db, id, &old.space)?;
-    Ok(old)
+    Ok((old, Deleted::ForGood))
+}
+
+fn is_passing(db: &Connection, item: &Item) -> Result<bool> {
+    if item.kind == Kind::Folder {
+        return Ok(!db.prepare_cached("SELECT 1 FROM nodes WHERE parent = ?1")?.exists([&item.id])?);
+    }
+    let made: Option<i64> = db.query_row("SELECT min(since) FROM places WHERE node = ?1", [&item.id], |r| r.get(0))?;
+    Ok(made.is_some_and(|made| made > now() - PASSING))
 }
 
 fn delete_tree(db: &Connection, id: &str, space: &str) -> Result<()> {
+    let mut objects = BTreeSet::new();
+    let mut held = db.prepare_cached(
+        "SELECT object FROM versions WHERE node = ?1 UNION SELECT object FROM uses WHERE node = ?1",
+    )?;
     // Children before their parents, as the foreign keys require.
     for node in subtree(db, id)?.iter().rev() {
+        for object in held.query_map([node], |r| r.get::<_, String>(0))? {
+            objects.insert(object?);
+        }
         db.execute("DELETE FROM nodes WHERE id = ?1", [node])?;
         db.execute("INSERT INTO tombstones VALUES (?1, ?2, ?3)", (next_seq(db)?, space, node))?;
     }
-    drop_unused_objects(db)
+    release(db, &objects)
 }
 
-/// Notes which objects nothing refers to any more.
-fn drop_unused_objects(db: &Connection) -> Result<()> {
-    db.execute(
-        "UPDATE objects SET dropped_at = ?1 WHERE dropped_at IS NULL
-         AND NOT EXISTS (SELECT 1 FROM versions WHERE object = objects.id)",
-        [now()],
+/// Notes which of these objects nothing refers to any more.
+fn release<'a>(db: &Connection, objects: impl IntoIterator<Item = &'a String>) -> Result<()> {
+    let mut query = db.prepare_cached(
+        "UPDATE objects SET dropped_at = ?2 WHERE id = ?1 AND dropped_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM versions WHERE object = ?1) AND NOT EXISTS (SELECT 1 FROM uses WHERE object = ?1)",
     )?;
+    let now = now();
+    for id in objects {
+        query.execute((id, now))?;
+    }
     Ok(())
 }
 
@@ -625,8 +813,10 @@ fn drop_unused_objects(db: &Connection) -> Result<()> {
 
 pub fn usage(db: &Connection, space: &str) -> Result<u64> {
     Ok(db.query_row(
-        "SELECT coalesce(sum(o.size), 0) FROM nodes n JOIN versions v ON v.node = n.id JOIN objects o ON o.id = v.object
-         WHERE n.space = ?1",
+        "WITH held(object, node) AS (
+             SELECT v.object, n.id FROM nodes n JOIN versions v ON v.node = n.id WHERE n.space = ?1
+             UNION SELECT u.object, n.id FROM nodes n JOIN uses u ON u.node = n.id WHERE n.space = ?1)
+         SELECT coalesce(sum(o.size), 0) FROM held JOIN objects o ON o.id = held.object",
         [space],
         |r| r.get(0),
     )?)
@@ -640,21 +830,73 @@ fn check_quota(db: &Connection, space: &str, extra: u64) -> Result<()> {
     }
 }
 
-/// Where an upload's contents go.
+/// Where new contents go, and all that comes with them. It happens together.
 #[derive(Debug, Default, Deserialize)]
 pub struct Commit {
-    /// Replace this file's contents…
+    /// Give this file or package new contents…
     pub item: Option<String>,
     /// …if it still is at this revision. If not, both versions are kept.
     pub base: Option<i64>,
-    /// Or make a new file here.
+    /// The folder of a new one, or where `item` moves.
     pub parent: Option<String>,
+    /// The name of a new one, or the new name of `item`.
     pub name: Option<String>,
+    /// Whether `item` is to be in the trash. If this doesn't say so, but it is,
+    /// then whoever saves it hasn't heard, and it comes back out.
+    #[serde(default)]
+    pub trashed: bool,
     #[serde(default)]
     pub on_conflict: OnConflict,
     pub executable: Option<bool>,
+    /// A finished upload with the file's resource fork.
+    pub fork: Option<String>,
     #[serde(flatten)]
     pub details: Details,
+}
+
+/// Something in the store that the database doesn't know yet.
+#[derive(Debug, Clone)]
+pub struct NewObject {
+    pub id: String,
+    pub size: u64,
+    pub hash: Option<String>,
+}
+
+/// What a file or package is to hold.
+#[derive(Debug, Default)]
+pub struct Contents {
+    /// The file itself, or a package's manifest.
+    pub object: String,
+    /// Of the file, or of all files in the package.
+    pub size: u64,
+    pub fork: Option<String>,
+    /// All else that is in it: the files of a package, and the fork.
+    pub parts: BTreeSet<String>,
+    pub new: Vec<NewObject>,
+    pub is_package: bool,
+}
+
+impl Contents {
+    pub fn of_file(new: NewObject) -> Self {
+        Self { object: new.id.clone(), size: new.size, new: vec![new], ..Self::default() }
+    }
+
+    pub fn with_fork(mut self, fork: Option<NewObject>) -> Self {
+        if let Some(fork) = fork {
+            self.fork = Some(fork.id.clone());
+            self.parts.insert(fork.id.clone());
+            self.new.push(fork);
+        }
+        self
+    }
+
+    fn kind(&self) -> Kind {
+        if self.is_package { Kind::Package } else { Kind::File }
+    }
+
+    fn arriving(&self) -> u64 {
+        self.new.iter().map(|o| o.size).sum()
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -673,22 +915,43 @@ pub struct Committed {
     pub conflict_copy: Option<Item>,
 }
 
-/// What an upload became, if it was already committed: the client may not have
-/// heard the answer, and asks again.
-pub fn committed(db: &Connection, access: &Access, user: &User, object: &str) -> Result<Option<Committed>> {
-    let query = "SELECT node FROM versions WHERE object = ?1 AND created_by = ?2 ORDER BY rowid LIMIT 1";
-    let node: Option<String> = db.query_row(query, (object, &user.id), |r| r.get(0)).optional()?;
-    node.map(|id| Ok(Committed { item: item(db, access, &id)?, conflict_copy: None })).transpose()
+/// What was answered to this commit before: the client may not have heard it,
+/// and asks again.
+pub fn answered(db: &Connection, access: &Access, key: &str) -> Result<Option<Committed>> {
+    let query = "SELECT item, copy FROM answers WHERE key = ?1 AND user = ?2";
+    let found: Option<(String, Option<String>)> =
+        db.query_row(query, (key, &access.user), |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    let Some((id, copy)) = found else { return Ok(None) };
+    let conflict_copy = copy.map(|copy| item(db, access, &copy)).transpose()?;
+    Ok(Some(Committed { item: item(db, access, &id)?, conflict_copy }))
 }
 
-/// Checks a commit before its object is put in place, and names nothing yet.
-pub fn check_commit(db: &Connection, access: &Access, commit: &Commit, size: u64) -> Result<()> {
+/// Someone's own upload that is complete and in its place in the store.
+pub fn finished_upload(db: &Connection, access: &Access, id: &str) -> Result<NewObject> {
+    let query = "SELECT size, hash FROM uploads WHERE id = ?1 AND user = ?2 AND state = 1";
+    let found = db.prepare_cached(query)?.query_row((id, &access.user), |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    // Another save may just have taken it. The next try sends it again.
+    let (size, hash) = found.ok_or_else(|| Error::Unavailable(format!("upload {id} is gone")))?;
+    Ok(NewObject { id: id.to_owned(), size, hash })
+}
+
+/// Checks a commit before anything is put in place, and names nothing yet.
+/// `size` is what will arrive.
+pub fn check_commit(db: &Connection, access: &Access, commit: &Commit, kind: Kind, size: u64) -> Result<()> {
+    commit.details.check()?;
     let target = match (&commit.item, &commit.parent, &commit.name) {
-        (Some(id), ..) => editable(db, access, id)?,
+        (Some(id), ..) => {
+            let target = editable(db, access, id)?;
+            if target.kind != kind {
+                return Err(Error::Invalid("That isn’t the same kind of thing any more.".into()));
+            }
+            target
+        }
         (None, Some(parent), Some(name)) => {
             let (parent, name) = (destination(db, access, parent)?, clean_name(name)?);
-            if commit.on_conflict == OnConflict::Fail
-                && let Some(taken) = sibling(db, access, &parent.id, &name)?
+            if let Some(taken) = sibling(db, access, &parent.id, &name)?
+                && (commit.on_conflict == OnConflict::Fail
+                    || commit.on_conflict == OnConflict::Replace && taken.kind != kind)
             {
                 return Err(Error::NameTaken(taken.into()));
             }
@@ -696,78 +959,215 @@ pub fn check_commit(db: &Connection, access: &Access, commit: &Commit, size: u64
         }
         _ => return Err(Error::Invalid("An upload needs an item, or a parent and a name.".into())),
     };
-    if commit.item.is_some() && target.kind != Kind::File {
-        return Err(Error::Invalid("Only a file has contents.".into()));
-    }
     check_quota(db, &target.space, size)
 }
 
-/// Gives a stored object its place. `keep` is how many versions a file has.
+/// Gives contents their place, with their name and all else about them. `key`
+/// is what the client may ask about again; `keep` is how many versions a file has.
 pub fn commit(
-    db: &Connection, access: &Access, user: &User, object: &str, size: u64, commit: &Commit, keep: usize,
+    db: &Connection, access: &Access, user: &User, key: &str, contents: &Contents, commit: &Commit, keep: usize,
 ) -> Result<Committed> {
-    check_commit(db, access, commit, size)?;
-    db.execute("INSERT INTO objects (id, size, created_at) VALUES (?1, ?2, ?3)", (object, size, now()))?;
-    let new_file = |parent: &Item, name: &str| -> Result<Item> {
-        let id = insert(db, parent, name, false, commit.executable.unwrap_or(false), &commit.details)?;
-        add_version(db, &id, object, user)?;
-        item(db, access, &id)
-    };
-
+    check_commit(db, access, commit, contents.kind(), contents.arriving())?;
+    for new in &contents.new {
+        let row = (&new.id, new.size, &new.hash, now());
+        db.execute("INSERT INTO objects (id, size, hash, created_at) VALUES (?1, ?2, ?3, ?4)", row)?;
+        db.execute("DELETE FROM uploads WHERE id = ?1", [&new.id])?;
+    }
     let existing = match (&commit.item, &commit.parent, &commit.name) {
         (Some(id), ..) => Some(editable(db, access, id)?),
-        (_, Some(parent), Some(name)) if commit.on_conflict == OnConflict::Replace => {
-            sibling(db, access, parent, name)?
-        }
+        (_, Some(parent), Some(name)) if commit.on_conflict == OnConflict::Replace => sibling(db, access, parent, name)?,
         _ => None,
     };
-    let Some(existing) = existing else {
-        let parent = destination(db, access, commit.parent.as_deref().unwrap())?;
-        let name = free_name(db, access, &parent.id, &clean_name(commit.name.as_deref().unwrap())?)?;
-        return Ok(Committed { item: new_file(&parent, &name)?, conflict_copy: None });
+    let work = Saving { db, access, user, contents, commit };
+    let done = match existing {
+        None => {
+            let parent = destination(db, access, commit.parent.as_deref().unwrap())?;
+            let name = clean_name(commit.name.as_deref().unwrap())?;
+            Committed { item: work.make(&parent, &name, &commit.details, commit.executable)?, conflict_copy: None }
+        }
+        Some(existing) => {
+            let stale = commit.base.is_some_and(|base| base != existing.content_rev);
+            let same = work.holds_the_same(&existing)?;
+            if stale && !same {
+                // Someone saved in between. Neither version may be lost.
+                let conflict_copy = Some(work.copy_beside(&existing)?);
+                Committed { item: item(db, access, &existing.id)?, conflict_copy }
+            } else {
+                work.settle(&existing)?;
+                if !same {
+                    put_version(db, &existing.id, contents, user, commit.details.modified)?;
+                    prune_versions(db, &existing.id, keep)?;
+                }
+                Committed { item: item(db, access, &existing.id)?, conflict_copy: None }
+            }
+        }
     };
-    if existing.kind != Kind::File {
-        return Err(Error::NameTaken(existing.into()));
-    }
-    if commit.base.is_some_and(|base| base != existing.content_rev) {
-        // Someone saved in between. Neither version may be lost.
-        let parent = destination(db, access, existing.parent.as_deref().unwrap())
-            .or_else(|_| destination(db, access, &existing.space))?;
-        let (stem, extension) = split_extension(&existing.name);
-        let day = jiff::Zoned::now().date();
-        let name = free_name(db, access, &parent.id, &format!("{stem} ({}’s conflicted copy {day}){extension}", user.name))?;
-        return Ok(Committed { conflict_copy: Some(new_file(&parent, &name)?), item: existing });
-    }
-    add_version(db, &existing.id, object, user)?;
-    db.execute(
-        "UPDATE nodes SET content_rev = content_rev + 1, executable = ?2, modified_at = ?3, seq = ?4 WHERE id = ?1",
-        (
-            &existing.id, commit.executable.unwrap_or(existing.executable), commit.details.modified.unwrap_or(now()),
-            next_seq(db)?,
-        ),
-    )?;
-    prune_versions(db, &existing.id, keep)?;
-    Ok(Committed { item: item(db, access, &existing.id)?, conflict_copy: None })
+    release(db, contents.new.iter().map(|new| &new.id))?;
+    let copy = done.conflict_copy.as_ref().map(|copy| &copy.id);
+    db.execute("INSERT INTO answers VALUES (?1, ?2, ?3, ?4, ?5)", (key, &access.user, &done.item.id, copy, now()))?;
+    Ok(done)
 }
 
-/// Gives a file new contents, which are then its current version.
-fn add_version(db: &Connection, node: &str, object: &str, user: &User) -> Result<()> {
-    let version = new_id();
+struct Saving<'a> {
+    db: &'a Connection,
+    access: &'a Access,
+    user: &'a User,
+    contents: &'a Contents,
+    commit: &'a Commit,
+}
+
+impl Saving<'_> {
+    fn make(&self, parent: &Item, name: &str, details: &Details, executable: Option<bool>) -> Result<Item> {
+        let (db, access) = (self.db, self.access);
+        // What it shares with another counts for each.
+        let mut size = 0;
+        for object in self.contents.parts.iter().chain([&self.contents.object]) {
+            size += db.prepare_cached("SELECT size FROM objects WHERE id = ?1")?.query_row([object], |r| r.get::<_, u64>(0))?;
+        }
+        check_quota(db, &parent.space, size)?;
+        let name = free_name(db, access, &parent.id, name)?;
+        let id = insert(db, parent, &name, self.contents.kind(), executable.unwrap_or(false), details)?;
+        put_version(db, &id, self.contents, self.user, details.modified)?;
+        item(db, access, &id)
+    }
+
+    fn holds_the_same(&self, item: &Item) -> Result<bool> {
+        let hash = |id: &String| -> Result<Option<String>> {
+            Ok(self.db.query_row("SELECT hash FROM objects WHERE id = ?1", [id], |r| r.get(0))?)
+        };
+        let mine = hash(&self.contents.object)?;
+        let fork = self.contents.fork.as_ref().map(hash).transpose()?.flatten();
+        Ok(mine.is_some() && mine == item.hash && fork == item.fork)
+    }
+
+    /// For contents based on an old version. A new name was meant for them
+    /// too, not for what someone else saved.
+    fn copy_beside(&self, item: &Item) -> Result<Item> {
+        let (db, access, commit) = (self.db, self.access, self.commit);
+        let parent = match &commit.parent {
+            Some(parent) => destination(db, access, parent)?,
+            None => destination(db, access, &living_folder(db, item)?)?,
+        };
+        let name = clean_name(commit.name.as_deref().unwrap_or(&item.name))?;
+        let day = jiff::Zoned::now().date();
+        let name = with_suffix(&name, &format!(" ({}’s conflicted copy {day})", self.user.name));
+        let details = Details {
+            created: commit.details.created.or(Some(item.created)),
+            modified: commit.details.modified,
+            attributes: commit.details.attributes.clone().or(item.attributes.clone()),
+        };
+        self.make(&parent, &name, &details, commit.executable.or(Some(item.executable)))
+    }
+
+    /// Everything about the item but its contents.
+    fn settle(&self, item: &Item) -> Result<()> {
+        let (db, access, commit) = (self.db, self.access, self.commit);
+        // `Replace` found it by its place and name.
+        let named = |value: &Option<String>| commit.item.as_ref().and(value.clone());
+        let mut patch = Patch {
+            parent: named(&commit.parent),
+            name: named(&commit.name),
+            executable: commit.executable,
+            details: commit.details.clone(),
+            ..Patch::default()
+        };
+        let gone = path(db, &item.id)?.iter().any(|step| step.trashed);
+        if commit.trashed {
+            patch.trashed = (!gone).then_some(true);
+        } else if gone {
+            let parent = patch.parent.take().map_or_else(|| living_folder(db, item), Ok)?;
+            let name = clean_name(patch.name.as_deref().unwrap_or(&item.name))?;
+            if item.parent.as_ref() != Some(&parent) || item.trashed.is_some() {
+                patch.name = Some(free_name(db, access, &parent, &name)?);
+            }
+            (patch.parent, patch.trashed) = (Some(parent), Some(false));
+        }
+        if patch.trashed.is_some() || !patch.only_moves_to_trash() {
+            update(db, access, &item.id, &patch)?;
+        }
+        Ok(())
+    }
+}
+
+/// The nearest folder above an item that isn't in the trash.
+fn living_folder(db: &Connection, item: &Item) -> Result<String> {
+    let mut above = path(db, &item.id)?;
+    above.pop();
+    let living = above.iter().position(|step| step.trashed).unwrap_or(above.len());
+    above.truncate(living);
+    Ok(above.pop().ok_or(Error::NotFound)?.id)
+}
+
+/// Gives a file or package new contents, which are then its current version.
+fn put_version(db: &Connection, node: &str, contents: &Contents, user: &User, modified: Option<i64>) -> Result<()> {
+    let (version, now, rev) = (new_id(), now(), next_seq(db)?);
+    let used: BTreeSet<String> = uses_at(db, node, None)?;
+    for gone in used.difference(&contents.parts) {
+        db.prepare_cached("UPDATE uses SET until = ?3 WHERE node = ?1 AND object = ?2 AND until IS NULL")?
+            .execute((node, gone, rev))?;
+    }
+    for new in contents.parts.difference(&used) {
+        db.prepare_cached("INSERT INTO uses VALUES (?1, ?2, ?3, NULL)")?.execute((node, new, rev))?;
+    }
     db.execute(
-        "INSERT INTO versions (id, node, object, created_at, created_by) VALUES (?1, ?2, ?3, ?4, ?5)",
-        (&version, node, object, now(), &user.id),
+        "INSERT INTO versions (id, node, object, created_at, created_by, rev, size, fork)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![version, node, contents.object, now, user.id, rev, contents.size, contents.fork],
     )?;
-    db.execute("UPDATE nodes SET version = ?2 WHERE id = ?1", (node, &version))?;
+    db.execute(
+        "UPDATE nodes SET version = ?2, content_rev = ?3, seq = ?3, modified_at = ?4 WHERE id = ?1",
+        (node, &version, rev, modified.unwrap_or(now)),
+    )?;
+    note_details(db, node)
+}
+
+/// Has the current version remember what its file is like, to bring that back
+/// with it.
+fn note_details(db: &Connection, node: &str) -> Result<()> {
+    db.execute(
+        "UPDATE versions SET (executable, attributes) = (SELECT executable, attributes FROM nodes WHERE id = ?1)
+         WHERE id = (SELECT version FROM nodes WHERE id = ?1)",
+        [node],
+    )?;
     Ok(())
 }
 
-fn prune_versions(db: &Connection, node: &str, keep: usize) -> Result<()> {
-    let removed = db.execute(
-        "DELETE FROM versions WHERE node = ?1 AND id != (SELECT version FROM nodes WHERE id = ?1)
-         AND id NOT IN (SELECT id FROM versions WHERE node = ?1 ORDER BY created_at DESC, rowid DESC LIMIT ?2)",
-        (node, keep as i64),
+/// What a node needed besides its versions' own objects, at a revision or now.
+fn uses_at(db: &Connection, node: &str, rev: Option<i64>) -> Result<BTreeSet<String>> {
+    let mut query = db.prepare_cached(
+        "SELECT object FROM uses WHERE node = ?1
+         AND iif(?2 IS NULL, until IS NULL, since <= ?2 AND (until IS NULL OR until > ?2))",
     )?;
-    if removed > 0 { drop_unused_objects(db) } else { Ok(()) }
+    Ok(query.query_map((node, rev), |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+}
+
+/// What a version held.
+fn contents_of_version(db: &Connection, node: &str, version: &str) -> Result<Contents> {
+    let query = "SELECT v.object, v.size, v.fork, v.rev, n.kind = 'package' FROM versions v JOIN nodes n ON n.id = v.node
+                 WHERE v.id = ?1 AND v.node = ?2";
+    let (object, size, fork, rev, is_package) = db
+        .query_row(query, (version, node), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+    Ok(Contents { object, size, fork, parts: uses_at(db, node, Some(rev))?, new: vec![], is_package })
+}
+
+fn prune_versions(db: &Connection, node: &str, keep: usize) -> Result<()> {
+    let mut old = db.prepare_cached(
+        "DELETE FROM versions WHERE node = ?1 AND id != (SELECT version FROM nodes WHERE id = ?1)
+         AND id NOT IN (SELECT id FROM versions WHERE node = ?1 ORDER BY created_at DESC, rowid DESC LIMIT ?2)
+         RETURNING object",
+    )?;
+    let mut objects: Vec<String> =
+        old.query_map((node, keep as i64), |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    if objects.is_empty() {
+        return Ok(());
+    }
+    let mut old = db.prepare_cached(
+        "DELETE FROM uses WHERE node = ?1 AND until <= (SELECT min(rev) FROM versions WHERE node = ?1) RETURNING object",
+    )?;
+    for object in old.query_map([node], |r| r.get(0))? {
+        objects.push(object?);
+    }
+    release(db, &objects)
 }
 
 #[derive(Serialize)]
@@ -782,8 +1182,8 @@ pub struct Version {
 pub fn versions(db: &Connection, access: &Access, id: &str) -> Result<Vec<Version>> {
     item(db, access, id)?;
     let mut query = db.prepare_cached(
-        "SELECT v.id, o.size, v.created_at, u.name, v.id = n.version FROM versions v
-         JOIN objects o ON o.id = v.object JOIN nodes n ON n.id = v.node LEFT JOIN users u ON u.id = v.created_by
+        "SELECT v.id, v.size, v.created_at, u.name, v.id = n.version FROM versions v
+         JOIN nodes n ON n.id = v.node LEFT JOIN users u ON u.id = v.created_by
          WHERE v.node = ?1 ORDER BY v.created_at DESC, v.rowid DESC",
     )?;
     let rows = query.query_map([id], |r| {
@@ -792,26 +1192,45 @@ pub fn versions(db: &Connection, access: &Access, id: &str) -> Result<Vec<Versio
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Makes an old version the current one, as a new version of its own.
+/// Makes an old version the current one, as a new version of its own. What the
+/// file was like at the time comes back too.
 pub fn restore_version(
     db: &Connection, access: &Access, user: &User, id: &str, version: &str, keep: usize,
 ) -> Result<Item> {
     editable(db, access, id)?;
-    let object: String =
-        db.query_row("SELECT object FROM versions WHERE id = ?1 AND node = ?2", (version, id), |r| r.get(0))?;
-    add_version(db, id, &object, user)?;
-    db.execute(
-        "UPDATE nodes SET content_rev = content_rev + 1, modified_at = ?2, seq = ?3 WHERE id = ?1",
-        (id, now(), next_seq(db)?),
-    )?;
+    let contents = contents_of_version(db, id, version)?;
+    // Not known of versions from before the server kept it.
+    let old: (Option<bool>, Option<String>) = db
+        .query_row("SELECT executable, attributes FROM versions WHERE id = ?1", [version], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    if let (Some(executable), attributes) = old {
+        let query = "UPDATE nodes SET executable = ?2, attributes = ?3, meta_rev = ?4 WHERE id = ?1";
+        db.execute(query, (id, executable, attributes, next_seq(db)?))?;
+    }
+    put_version(db, id, &contents, user, None)?;
     prune_versions(db, id, keep)?;
     item(db, access, id)
 }
 
-/// The object to read for a file, and its item. `version` is for an old one.
+/// The size of one of the objects in a package, or of a file's resource fork.
+pub fn part(db: &Connection, access: &Access, id: &str, object: &str) -> Result<u64> {
+    item(db, access, id)?;
+    let query = "SELECT o.size FROM uses u JOIN objects o ON o.id = u.object WHERE u.node = ?1 AND u.object = ?2 LIMIT 1";
+    Ok(db.prepare_cached(query)?.query_row((id, object), |r| r.get(0))?)
+}
+
+/// The fork of a file's current version.
+pub fn fork(db: &Connection, access: &Access, id: &str) -> Result<(Item, String)> {
+    let item = item(db, access, id)?;
+    let query = "SELECT v.fork FROM nodes n JOIN versions v ON v.id = n.version WHERE n.id = ?1";
+    let fork: Option<String> = db.query_row(query, [id], |r| r.get(0))?;
+    Ok((item, fork.ok_or(Error::NotFound)?))
+}
+
+/// The object to read for a file, or a package's manifest, and its item.
+/// `version` is for an old one.
 pub fn contents(db: &Connection, access: &Access, id: &str, version: Option<&str>) -> Result<(Item, String, u64)> {
     let item = item(db, access, id)?;
-    if item.kind != Kind::File {
+    if !matches!(item.kind, Kind::File | Kind::Package) {
         return Err(Error::Invalid("Only a file has contents.".into()));
     }
     let (object, size) = db.query_row(
@@ -830,8 +1249,8 @@ pub fn create_space(db: &Connection, name: &str, owner: Option<&str>, quota: Opt
     let (id, name, now) = (new_id(), clean_name(name)?, now());
     db.execute("INSERT INTO spaces VALUES (?1, ?2, ?3, ?4)", (&id, owner, quota, now))?;
     db.execute(
-        "INSERT INTO nodes (id, space, parent, name, name_key, is_folder, seq, created_at, modified_at)
-         VALUES (?1, ?1, NULL, ?2, ?3, 1, ?4, ?5, ?5)",
+        "INSERT INTO nodes (id, space, parent, name, name_key, kind, seq, created_at, modified_at)
+         VALUES (?1, ?1, NULL, ?2, ?3, 'folder', ?4, ?5, ?5)",
         (&id, &name, name_key(&name), next_seq(db)?, now),
     )?;
     Ok(id)
@@ -840,7 +1259,7 @@ pub fn create_space(db: &Connection, name: &str, owner: Option<&str>, quota: Opt
 pub fn rename_space(db: &Connection, id: &str, name: &str) -> Result<()> {
     let name = clean_name(name)?;
     let changed = db.execute(
-        "UPDATE nodes SET name = ?2, name_key = ?3, meta_rev = meta_rev + 1, seq = ?4 WHERE id = ?1 AND parent IS NULL",
+        "UPDATE nodes SET name = ?2, name_key = ?3, meta_rev = ?4, seq = ?4 WHERE id = ?1 AND parent IS NULL",
         (id, &name, name_key(&name), next_seq(db)?),
     )?;
     if changed == 0 { Err(Error::NotFound) } else { Ok(()) }
@@ -949,7 +1368,16 @@ mod tests {
         }
 
         pub fn put(&self, user: &User, size: u64, to: Commit) -> Result<Committed> {
-            self.as_user(user, |db, a| commit(db, a, user, &new_id(), size, &to, 3))
+            self.put_as(user, &new_id(), &format!("{size}"), size, to)
+        }
+
+        /// `what` it holds, for telling it from others.
+        pub fn put_as(&self, user: &User, key: &str, what: &str, size: u64, to: Commit) -> Result<Committed> {
+            let new = NewObject { id: new_id(), size, hash: Some(content_hash([what.as_bytes()])) };
+            self.as_user(user, |db, a| match answered(db, a, key)? {
+                Some(done) => Ok(done),
+                None => commit(db, a, user, key, &Contents::of_file(new), &to, 3),
+            })
         }
 
         pub fn file(&self, parent: &str, name: &str) -> Item {
@@ -991,9 +1419,9 @@ mod tests {
         assert!(matches!(w.bob(|db, a| contents(db, a, &file.id, None)), Err(Error::NotFound)));
         assert!(matches!(w.bob(|db, a| versions(db, a, &file.id)), Err(Error::NotFound)));
         assert!(matches!(w.bob(|db, a| update(db, a, &file.id, &trashed(true))), Err(Error::NotFound)));
-        assert!(matches!(w.bob(|db, a| delete(db, a, &file.id)), Err(Error::NotFound)));
+        assert!(matches!(w.bob(|db, a| delete(db, a, &file.id, None, true)), Err(Error::NotFound)));
         assert!(matches!(w.put(&w.bob, 1, at(&w.own, "x")), Err(Error::NotFound)));
-        assert!(matches!(w.put(&w.bob, 1, over(&file, 1)), Err(Error::NotFound)));
+        assert!(matches!(w.put(&w.bob, 1, over(&file, file.content_rev)), Err(Error::NotFound)));
         assert!(w.bob(|db, a| search(db, a, "diary", 9)).unwrap().is_empty());
         assert_eq!(w.ann(|db, a| search(db, a, "DIA txt", 9)).unwrap().len(), 1);
         // Nor can a move carry something of his into it, or hers out to him.
@@ -1008,8 +1436,8 @@ mod tests {
         w.db.run_blocking(|tx| Ok(tx.execute("UPDATE members SET role = 'viewer'", ())?)).unwrap();
         assert_eq!(w.bob(|db, a| item(db, a, &file.id)).unwrap().role, Role::Viewer);
         assert!(matches!(w.bob(|db, a| update(db, a, &file.id, &trashed(true))), Err(Error::Forbidden(_))));
-        assert!(matches!(w.bob(|db, a| delete(db, a, &file.id)), Err(Error::Forbidden(_))));
-        assert!(matches!(w.put(&w.bob, 1, over(&file, 1)), Err(Error::Forbidden(_))));
+        assert!(matches!(w.bob(|db, a| delete(db, a, &file.id, None, true)), Err(Error::Forbidden(_))));
+        assert!(matches!(w.put(&w.bob, 1, over(&file, file.content_rev)), Err(Error::Forbidden(_))));
         assert!(matches!(w.put(&w.bob, 1, at(&w.team, "x")), Err(Error::Forbidden(_))));
     }
 
@@ -1022,7 +1450,16 @@ mod tests {
         assert!(matches!(w.put(&w.ann, 1, at(&w.own, same)), Err(Error::NameTaken(_))));
         let renamed = Commit { on_conflict: OnConflict::Rename, ..at(&w.own, "Résumé.pdf") };
         assert_eq!(w.put(&w.ann, 1, renamed).unwrap().item.name, "Résumé 2.pdf");
-        for bad in ["", ".", "..", "a/b", "a\0b", &"x".repeat(256)] {
+        // As APFS does, and as `to_lowercase` alone wouldn't.
+        for (one, two) in [("Straße", "STRASSE"), ("ΟΔΟΣ", "οδος"), ("ſ", "s"), ("ﬁ", "FI"), ("ᲀ", "в")] {
+            assert_eq!(name_key(one), name_key(two), "{one} {two}");
+        }
+        assert_ne!(name_key("ı"), name_key("i"));
+        // The limit is in units of UTF-16.
+        w.file(&w.own, &"é".repeat(255));
+        let long = Commit { on_conflict: OnConflict::Rename, ..at(&w.own, &"é".repeat(255)) };
+        assert_eq!(w.put(&w.ann, 1, long).unwrap().item.name, format!("{} 2", "é".repeat(253)));
+        for bad in ["", ".", "..", "a/b", "a\0b", &"x".repeat(256), &"😀".repeat(128)] {
             assert!(matches!(w.put(&w.ann, 1, at(&w.own, bad)), Err(Error::Invalid(_))), "{bad:?}");
         }
     }
@@ -1031,13 +1468,27 @@ mod tests {
     fn a_stale_save_keeps_both_versions() {
         let w = World::new();
         let file = w.file(&w.team, "notes.txt");
-        let first = w.put(&w.ann, 20, over(&file, 1)).unwrap();
-        assert_eq!((first.item.content_rev, first.item.size), (2, 20));
-        let second = w.put(&w.bob, 30, over(&file, 1)).unwrap();
-        assert_eq!((second.item.content_rev, second.item.size), (2, 20), "Ann's stays");
+        let look = Patch { executable: Some(true), details: Details { created: Some(7), modified: None, attributes: Some("tags".into()) }, ..Patch::default() };
+        w.ann(|db, a| update(db, a, &file.id, &look)).unwrap();
+        let first = w.put(&w.ann, 20, over(&file, file.content_rev)).unwrap();
+        assert!(first.item.content_rev > file.content_rev && first.item.size == 20);
+        // He also meant to rename it: his own, that is.
+        let stale = Commit { name: Some("ideas.txt".into()), ..over(&file, file.content_rev) };
+        let key = new_id();
+        let second = w.put_as(&w.bob, &key, "30", 30, stale).unwrap();
+        assert_eq!((second.item.content_rev, second.item.size), (first.item.content_rev, 20), "Ann's stays");
+        assert_eq!(second.item.name, "notes.txt");
         let copy = second.conflict_copy.unwrap();
-        assert!(copy.name.starts_with("notes (Bob’s conflicted copy ") && copy.name.ends_with(").txt"), "{}", copy.name);
-        assert_eq!(copy.size, 30);
+        assert!(copy.name.starts_with("ideas (Bob’s conflicted copy ") && copy.name.ends_with(").txt"), "{}", copy.name);
+        assert_eq!((copy.size, copy.executable, copy.created, copy.attributes.as_deref()), (30, true, 7, Some("tags")));
+        // He didn't hear that, and asks again.
+        let again = w.put_as(&w.bob, &key, "30", 30, over(&file, file.content_rev)).unwrap();
+        assert_eq!((again.item.id, again.conflict_copy.unwrap().id), (file.id.clone(), copy.id));
+        assert_eq!(w.names(&w.team).len(), 2);
+        // Saving what is there already is no conflict.
+        let same = w.put(&w.bob, 20, over(&file, file.content_rev)).unwrap();
+        assert!(same.conflict_copy.is_none() && same.item.content_rev == first.item.content_rev);
+        assert_eq!(w.ann(|db, a| versions(db, a, &file.id)).unwrap().len(), 2);
     }
 
     #[test]
@@ -1045,7 +1496,10 @@ mod tests {
         let w = World::new();
         let file = w.file(&w.own, "f");
         for size in 11..16 {
-            w.put(&w.ann, size, over(&file, size as i64 - 10)).unwrap();
+            let now = w.ann(|db, a| item(db, a, &file.id)).unwrap();
+            w.put(&w.ann, size, over(&file, now.content_rev)).unwrap();
+            let tag = Patch { executable: Some(size == 13), details: Details { attributes: Some(format!("{size}")), ..Details::default() }, ..Patch::default() };
+            w.ann(|db, a| update(db, a, &file.id, &tag)).unwrap();
         }
         let sizes = |v: Vec<Version>| v.iter().map(|v| v.size).collect::<Vec<_>>();
         let list = w.ann(|db, a| versions(db, a, &file.id)).unwrap();
@@ -1053,7 +1507,7 @@ mod tests {
         assert_eq!(sizes(list), [15, 14, 13]);
         assert_eq!(w.db.run_blocking(|tx| dropped_objects(tx, i64::MAX)).unwrap().len(), 3);
         let restored = w.ann(|db, a| restore_version(db, a, &w.ann, &file.id, &oldest, 3)).unwrap();
-        assert_eq!((restored.size, restored.content_rev), (13, 7));
+        assert_eq!((restored.size, restored.executable, restored.attributes.as_deref()), (13, true, Some("13")));
         assert_eq!(sizes(w.ann(|db, a| versions(db, a, &file.id)).unwrap()), [13, 15, 14]);
         assert_eq!(w.db.run_blocking(|tx| dropped_objects(tx, i64::MAX)).unwrap().len(), 3, "13 is still in use");
     }
@@ -1078,16 +1532,106 @@ mod tests {
     }
 
     #[test]
-    fn trash_in_a_shared_space_is_private_to_who_trashed_it() {
+    fn trash_in_a_shared_space_shows_to_all_on_the_web() {
         let w = World::new();
         let file = w.file(&w.team, "f");
         let since = w.bob(cursor).unwrap();
         w.ann(|db, a| update(db, a, &file.id, &trashed(true))).unwrap();
         assert_eq!(w.ann(trash).unwrap().len(), 1);
         assert!(w.bob(trash).unwrap().is_empty());
-        assert_eq!(w.bob(|db, a| changes(db, a, &since, 9)).unwrap().deleted, [file.id.clone()]);
-        w.ann(|db, a| update(db, a, &file.id, &trashed(false))).unwrap();
+        assert_eq!(w.bob(|db, a| changes(db, a, &since, 9)).unwrap().deleted, std::slice::from_ref(&file.id));
+        let seen = w.bob(all_trash).unwrap();
+        assert_eq!((seen.len(), seen[0].by.as_deref(), seen[0].mine), (1, Some("Ann"), false));
+        assert!(w.ann(all_trash).unwrap()[0].mine);
+        // He can put it back, but not end it.
+        assert!(matches!(w.bob(|db, a| delete(db, a, &file.id, None, true)), Err(Error::Forbidden(_))));
+        w.bob(|db, a| update(db, a, &file.id, &trashed(false))).unwrap();
         assert_eq!(w.bob(|db, a| changes(db, a, &since, 9)).unwrap().changed.len(), 1);
+    }
+
+    #[test]
+    fn deleting_at_once_leaves_a_way_back() {
+        let w = World::new();
+        let long_ago = || _ = w.db.run_blocking(|tx| Ok(tx.execute("UPDATE places SET since = 1", ())?)).unwrap();
+        let folder = w.folder(&w.team, "d");
+        let (old, passing) = (w.file(&folder.id, "old"), w.file(&w.team, "passing"));
+        let since = w.ann(cursor).unwrap();
+        let gone = |item: &Item| w.ann(|db, a| delete(db, a, &item.id, None, false)).unwrap().1;
+        assert_eq!(gone(&passing), Deleted::ForGood);
+        // Bob adds to the folder, which Ann's Mac hasn't heard of.
+        let new = w.put(&w.bob, 1, at(&folder.id, "new")).unwrap().item;
+        assert_eq!(gone(&folder), Deleted::Quietly);
+        assert_eq!(gone(&folder), Deleted::Before, "asked again");
+        assert_eq!(gone(&new), Deleted::Before);
+        assert!(w.names(&w.team).is_empty() && w.ann(trash).unwrap().is_empty());
+        let mut deleted = w.ann(|db, a| changes(db, a, &since, 9)).unwrap().deleted;
+        deleted.sort();
+        let mut expected = [passing.id.clone(), folder.id.clone()];
+        expected.sort();
+        assert_eq!(deleted, expected);
+        assert!(w.ann(|db, a| item(db, a, &folder.id)).unwrap().hidden);
+        assert_eq!(w.bob(all_trash).unwrap().len(), 1);
+        w.bob(|db, a| update(db, a, &folder.id, &trashed(false))).unwrap();
+        assert_eq!(w.names(&folder.id), ["new", "old"]);
+        // One file of some age, and one with other contents by now.
+        long_ago();
+        w.put(&w.bob, 2, over(&new, new.content_rev)).unwrap();
+        let stale = w.ann(|db, a| delete(db, a, &new.id, Some(new.content_rev), false));
+        assert!(matches!(stale, Err(Error::Changed)));
+        assert_eq!(gone(&old), Deleted::Quietly);
+        // From the trash, it is for good.
+        w.ann(|db, a| update(db, a, &new.id, &trashed(true))).unwrap();
+        assert_eq!(gone(&new), Deleted::ForGood);
+    }
+
+    #[test]
+    fn saving_to_something_in_the_trash_brings_it_back() {
+        let w = World::new();
+        let folder = w.folder(&w.team, "d");
+        let (a, b) = (w.file(&folder.id, "a"), w.file(&w.team, "b"));
+        w.ann(|db, x| update(db, x, &folder.id, &trashed(true))).unwrap();
+        w.ann(|db, x| update(db, x, &b.id, &trashed(true))).unwrap();
+        w.file(&w.team, "b");
+        for (file, name) in [(&a, "a"), (&b, "b 2")] {
+            let saved = w.put(&w.bob, 20, over(file, file.content_rev)).unwrap().item;
+            assert_eq!((saved.parent.as_deref(), saved.name.as_str(), saved.trashed), (Some(&*w.team), name, None));
+        }
+        // Unless it is there on that Mac too.
+        w.ann(|db, x| update(db, x, &a.id, &trashed(true))).unwrap();
+        let saved = w.put(&w.ann, 30, Commit { trashed: true, ..over(&a, w.ann(|db, x| item(db, x, &a.id)).unwrap().content_rev) }).unwrap();
+        assert!(saved.item.trashed.is_some() && saved.item.size == 30);
+    }
+
+    #[test]
+    fn a_link_is_kept_as_text() {
+        let w = World::new();
+        let make = |name: &str, target: &str| w.ann(|db, a| create_link(db, a, &w.own, name, target, &Details::default()));
+        let link = make("l", "../../etc/passwd").unwrap();
+        assert_eq!((link.kind, link.target.as_deref()), (Kind::Link, Some("../../etc/passwd")));
+        assert!(matches!(make("L", "x"), Err(Error::NameTaken(_))));
+        assert!(matches!(make("m", ""), Err(Error::Invalid(_))));
+        assert!(matches!(w.ann(|db, a| contents(db, a, &link.id, None)), Err(Error::Invalid(_))));
+        let turned = Patch { target: Some("there".into()), ..Patch::default() };
+        let turned = w.ann(|db, a| update(db, a, &link.id, &turned)).unwrap();
+        assert!(turned.target.as_deref() == Some("there") && turned.content_rev > link.content_rev);
+        assert!(matches!(w.ann(|db, a| children(db, a, &link.id, None, 9)), Err(Error::Invalid(_))));
+    }
+
+    #[test]
+    fn a_resource_fork_is_part_of_the_contents() {
+        let w = World::new();
+        let save = |what: &str, fork: Option<&str>, to: Commit| {
+            let new = |what: &str| NewObject { id: new_id(), size: 10, hash: Some(content_hash([what.as_bytes()])) };
+            let contents = Contents::of_file(new(what)).with_fork(fork.map(new));
+            w.ann(|db, a| commit(db, a, &w.ann, &new_id(), &contents, &to, 2)).unwrap().item
+        };
+        let with = save("x", Some("fork"), at(&w.team, "f"));
+        assert!(with.size == 10 && with.fork.is_some() && w.ann(|db, a| fork(db, a, &with.id)).is_ok());
+        let without = save("x", None, over(&with, with.content_rev));
+        assert!(without.content_rev > with.content_rev && without.fork.is_none());
+        let first = w.ann(|db, a| versions(db, a, &with.id)).unwrap()[1].id.clone();
+        let back = w.ann(|db, a| restore_version(db, a, &w.ann, &with.id, &first, 2)).unwrap();
+        assert_eq!(back.fork, with.fork);
     }
 
     #[test]
@@ -1095,8 +1639,8 @@ mod tests {
         let w = World::new();
         let a = w.folder(&w.own, "a");
         let b = w.folder(&a.id, "b");
-        assert!(matches!(w.ann(|db, x| update(db, x, &a.id, &into(&b.id))), Err(Error::Invalid(_))));
-        assert!(matches!(w.ann(|db, x| update(db, x, &a.id, &into(&a.id))), Err(Error::Invalid(_))));
+        assert!(matches!(w.ann(|db, x| update(db, x, &a.id, &into(&b.id))), Err(Error::Cycle)));
+        assert!(matches!(w.ann(|db, x| update(db, x, &a.id, &into(&a.id))), Err(Error::Cycle)));
         assert!(matches!(w.ann(|db, x| update(db, x, &w.own, &into(&w.team))), Err(Error::Forbidden(_))));
     }
 
@@ -1148,7 +1692,7 @@ mod tests {
             assert_eq!((&changed, deleted.len()), (&ids, 0), "limit {limit}");
         }
         let since = w.bob(cursor).unwrap();
-        w.ann(|db, a| delete(db, a, &folder.id)).unwrap();
+        w.ann(|db, a| delete(db, a, &folder.id, None, true)).unwrap();
         let (_, mut deleted) = follow(&w, &w.bob, since, 4);
         deleted.sort();
         assert_eq!(deleted, ids);
@@ -1160,7 +1704,7 @@ mod tests {
         let since = w.ann(cursor).unwrap();
         for i in 0..5 {
             let file = w.file(&w.own, &format!("{i}"));
-            w.ann(|db, a| delete(db, a, &file.id)).unwrap();
+            w.ann(|db, a| delete(db, a, &file.id, None, true)).unwrap();
         }
         w.db.run_blocking(|tx| forget_tombstones(tx, 2)).unwrap();
         assert!(matches!(w.ann(|db, a| changes(db, a, &since, 9)), Err(Error::CursorExpired)), "forgotten deletions");

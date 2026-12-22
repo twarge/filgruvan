@@ -16,6 +16,10 @@ pub enum Error {
     Invalid(String),
     /// Another item already has that name.
     NameTaken(Box<Item>),
+    /// It isn't any more what it was when the client last looked.
+    Changed,
+    /// A folder was to go inside itself.
+    Cycle,
     /// The cursor is from another time: list everything again.
     CursorExpired,
     OverQuota,
@@ -35,6 +39,8 @@ impl std::fmt::Display for Error {
             Self::NotFound => f.write_str("That item isn’t here any more, or isn’t shared with you."),
             Self::Invalid(why) => f.write_str(why),
             Self::NameTaken(item) => write!(f, "“{}” already exists here.", item.name),
+            Self::Changed => f.write_str("It has changed since then."),
+            Self::Cycle => f.write_str("A folder can’t go inside itself."),
             Self::CursorExpired => f.write_str("Too much has changed since then."),
             Self::OverQuota => f.write_str("This space has reached its storage limit."),
             Self::StorageFull => f.write_str("The server’s storage is full."),
@@ -72,6 +78,8 @@ impl IntoResponse for Error {
             Self::NotFound => (S::NOT_FOUND, "not_found"),
             Self::Invalid(_) => (S::BAD_REQUEST, "invalid"),
             Self::NameTaken(_) => (S::CONFLICT, "name_taken"),
+            Self::Changed => (S::CONFLICT, "changed"),
+            Self::Cycle => (S::CONFLICT, "cycle"),
             Self::CursorExpired => (S::GONE, "cursor_expired"),
             Self::OverQuota => (S::INSUFFICIENT_STORAGE, "over_quota"),
             Self::StorageFull => (S::INSUFFICIENT_STORAGE, "storage_full"),
