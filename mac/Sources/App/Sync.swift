@@ -60,6 +60,7 @@ final class Sync: Identifiable {
     private let finder: any Finder
     private let store: any AccountStore
     private var listening: Task<Void, Never>?
+    private let deletions = Deletions()
     private static let log = Logger(subsystem: "com.twarge.filgruvan", category: "sync")
 
     nonisolated let id: String
@@ -78,6 +79,7 @@ final class Sync: Identifiable {
 
     /// Returns once nothing more happens by itself.
     func stop() async {
+        deletions.stop()
         listening?.cancel()
         await listening?.value
         listening = nil
@@ -181,6 +183,7 @@ final class Sync: Identifiable {
         } catch {
             Self.log.error("The system wasn't told of a change: \(error)")
         }
+        deletions.look(account.server, named: account.name)
         await lookAtPending()
     }
 
@@ -199,6 +202,7 @@ final class Sync: Identifiable {
     /// lost. Its copies of the files go with the session.
     private func end() async {
         state = .ended
+        deletions.stop()
         do {
             try await removeFiles()
             try store.forget(account)

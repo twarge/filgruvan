@@ -23,6 +23,7 @@ openssl = ["dep:openssl", "dep:openssl-sys", "dep:tokio-openssl", "dep:foreign-t
 axum = { version = "0.8", features = ["http2"] }
 base64 = "0.22"
 bytes = "1"
+caseless = "0.2"
 clap = { version = "4", features = ["derive"] }
 futures-util = "0.3"
 http-body-util = "0.1"

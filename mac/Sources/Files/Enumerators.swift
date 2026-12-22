@@ -37,8 +37,14 @@ final class FolderEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
         default:
             var query = ["limit": "\(min(max(limit, 1), 1000))"]
             let first = [NSFileProviderPage.initialPageSortedByName as Data, NSFileProviderPage.initialPageSortedByDate as Data]
-            if !first.contains(page.rawValue) { query["after"] = String(decoding: page.rawValue, as: UTF8.self) }
-            return try await server.call("GET", "/api/items/\(container.rawValue)/children", query: query, as: Page.self)
+            let isFirst = first.contains(page.rawValue)
+            if !isFirst { query["after"] = String(decoding: page.rawValue, as: UTF8.self) }
+            // The web also shows what is in a folder in the trash. Here, that
+            // would bring back what the system was just told is deleted.
+            async let folder = isFirst ? server.visible(container.rawValue) : nil
+            let inside = try await server.call("GET", "/api/items/\(container.rawValue)/children", query: query, as: Page.self)
+            _ = try await folder
+            return inside
         }
     }
 }

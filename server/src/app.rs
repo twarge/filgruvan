@@ -161,11 +161,13 @@ impl Inner {
             .run(move |tx| {
                 tx.execute("DELETE FROM sessions WHERE expires_at < ?1", [now()])?;
                 tx.execute("DELETE FROM audit WHERE at < ?1", [before(keep.audit_days)])?;
+                tx.execute("DELETE FROM answers WHERE at < ?1", [before(2)])?;
                 model::empty_old_trash(tx, before(keep.trash_days))?;
                 model::forget_tombstones(tx, 100_000)?;
-                let mut old = tx.prepare("SELECT id FROM uploads WHERE created_at < ?1")?;
-                let old: Vec<String> =
-                    old.query_map([before(2)], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+                // From here on, no commit may take them.
+                tx.execute("UPDATE uploads SET state = 2 WHERE created_at < ?1", [before(2)])?;
+                let mut old = tx.prepare("SELECT id FROM uploads WHERE state = 2")?;
+                let old: Vec<String> = old.query_map((), |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
                 Ok((model::dropped_objects(tx, before(keep.purge_days))?, old))
             })
             .await?;
@@ -176,11 +178,49 @@ impl Inner {
             self.db.run(move |tx| Ok(tx.execute("DELETE FROM objects WHERE id = ?1", [id])?)).await?;
         }
         for id in abandoned {
-            let object = id.clone();
-            self.io(move |store| store.remove(&object)).await?;
-            self.forget_upload_lock(&id);
-            self.db.run(move |tx| Ok(tx.execute("DELETE FROM uploads WHERE id = ?1", [id])?)).await?;
+            let lock = self.upload_lock(&id);
+            let _alone = lock.write().await;
+            self.remove_upload(&id).await?;
         }
+        self.hash_old_objects().await
+    }
+
+    /// Removes an upload whose state is 2, which no save can take any more.
+    /// Whoever calls this has its lock.
+    pub async fn remove_upload(&self, id: &str) -> Result<()> {
+        let (id, object) = (id.to_owned(), id.to_owned());
+        self.io(move |store| store.remove(&object)).await?;
+        self.forget_upload_lock(&id);
+        self.db.run(move |tx| Ok(tx.execute("DELETE FROM uploads WHERE id = ?1 AND state = 2", [id])?)).await?;
+        Ok(())
+    }
+
+    /// Works out the hashes of files from before the server kept them, a few
+    /// at a time.
+    async fn hash_old_objects(&self) -> Result<()> {
+        let old = self.db.run(|tx| {
+            let mut old = tx.prepare("SELECT id FROM objects WHERE hash IS NULL AND dropped_at IS NULL ORDER BY random() LIMIT 200")?;
+            Ok(old.query_map((), |r| r.get(0))?.collect::<std::result::Result<Vec<String>, _>>()?)
+        });
+        for id in old.await? {
+            // `verify` is what reports damage. The others still get theirs.
+            if let Err(e) = self.hash_object(&id).await {
+                tracing::warn!("no hash for {id}: {e:?}");
+            }
+        }
+        Ok(())
+    }
+
+    async fn hash_object(&self, id: &str) -> Result<()> {
+        let (id, name) = (id.to_owned(), id.to_owned());
+        let object = Arc::new(self.io(move |store| store.open(&name)).await?);
+        let mut parts = vec![];
+        for index in 0..crate::store::chunks(object.size) {
+            let object = object.clone();
+            parts.push(self.io(move |_| Ok(crate::crypto::sha256(&object.read_chunk(index)?))).await?);
+        }
+        let hash = model::content_hash(parts.iter().map(|p| &p[..]));
+        self.db.run(move |tx| Ok(tx.execute("UPDATE objects SET hash = ?2 WHERE id = ?1", (id, hash))?)).await?;
         Ok(())
     }
 }

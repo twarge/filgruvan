@@ -5,7 +5,8 @@ encrypted on a UniFi NAS by a server you run on a Mac or on Linux.
 
 - **In Finder.** A File Provider driver, the same mechanism iCloud Drive uses.
   Files download when opened, uploads show their progress, tags and the Trash
-  sync, and two people saving at once never lose either version.
+  sync, and two people saving at once never lose either version. A document that
+  is really a folder, such as an `.rtfd` or an app, syncs whole or not at all.
 - **Back in time.** Every folder can be seen as it was at an earlier moment, and
   anything brought back from there, much like in Time Machine.
 - **On the web.** Browse, upload, preview, share, restore old versions. For
@@ -191,12 +192,23 @@ This isn't a backup of its own: it is on the same NAS as the files.
 | Someone leaves | Disable them in Pocket ID. Their sessions end at once if the back-channel logout URL is set, or else within the hour. |
 
 Deleting in Finder moves a file to the Trash, on every device, for 30 days.
-Deleting it from there, or with `rm`, is for good.
+Deleting it from there is for good. What is deleted past the Trash, with `rm` or
+*Delete Immediately*, still waits 30 days in the Trash on the web, unless it was
+less than ten minutes old. There, everyone in a shared space sees what was
+deleted and by whom. After 500 files or more at once, the Mac asks whether that
+was meant, and can put them back.
 
 ## What it leaves out
 
-Symbolic links stay on the Mac they are on. There is no iPhone app, and no
-search inside documents. One server runs at a time: there is no failover.
+Photos, Final Cut and similar libraries and virtual machines stay on the Mac
+they are on: their app keeps changing them, and half a change ruins them. So do
+Office's lock files and anything ending in `.nosync`. **Keep databases and git
+repositories elsewhere, too.** Filgruvan can't recognise them, syncs them file by
+file, and that can damage them. macOS also hands over apps and Xcode projects
+file by file, so another Mac can see one half changed. A browser can't upload a
+package, and *locked* isn't kept.
+
+There is no iPhone app, and no search inside documents. One server runs at a time: there is no failover.
 The activity list notes whole downloads, not the parts of a large file that a
 player skips to.
 

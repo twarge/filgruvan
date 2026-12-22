@@ -22,15 +22,17 @@ final class FileItem: NSObject, NSFileProviderItem, Sendable {
 
     var contentType: UTType {
         let name = (item.name as NSString).pathExtension
-        switch item.kind {
-        case .file: return UTType(filenameExtension: name) ?? .data
-        case .space: return .folder
-        // Some folders are documents, to a Mac.
-        case .folder:
-            guard !name.isEmpty, let type = UTType(filenameExtension: name, conformingTo: .package), type.isDeclared else { return .folder }
-            return type
+        return switch item.kind {
+        case .file: attributes.alias == true ? .aliasFile : UTType(filenameExtension: name) ?? .data
+        case .link: .symbolicLink
+        // Folders with things of their own in them, whatever they are called.
+        case .space, .folder: .folder
+        // One document, also on a Mac that doesn't know the kind.
+        case .package: (name.isEmpty ? nil : UTType(filenameExtension: name, conformingTo: .package)) ?? .package
         }
     }
+
+    var symlinkTargetPath: String? { item.target }
 
     var capabilities: NSFileProviderItemCapabilities {
         guard item.role == .editor else { return .allowsReading }
@@ -40,7 +42,7 @@ final class FileItem: NSObject, NSFileProviderItem, Sendable {
 
     var fileSystemFlags: NSFileProviderFileSystemFlags {
         var flags: NSFileProviderFileSystemFlags = .userReadable
-        if item.role == .editor { flags.insert(.userWritable) }
+        if item.role == .editor, attributes.readOnly != true { flags.insert(.userWritable) }
         if item.kind != .file || item.executable { flags.insert(.userExecutable) }
         if attributes.hidden == true { flags.insert(.hidden) }
         if attributes.hidesExtension == true { flags.insert(.pathExtensionHidden) }
@@ -60,7 +62,11 @@ final class FileItem: NSObject, NSFileProviderItem, Sendable {
         Int64(String(decoding: version.contentVersion, as: UTF8.self))
     }
 
-    var documentSize: NSNumber? { item.kind == .file ? NSNumber(value: item.size) : nil }
+    static func metaRevision(of version: NSFileProviderItemVersion) -> Int64? {
+        String(decoding: version.metadataVersion, as: UTF8.self).split(separator: ".").first.flatMap { Int64($0) }
+    }
+
+    var documentSize: NSNumber? { [.file, .package].contains(item.kind) ? NSNumber(value: item.size) : nil }
     var creationDate: Date? { Date(milliseconds: item.created) }
     var contentModificationDate: Date? { Date(milliseconds: item.modified) }
     var lastUsedDate: Date? { nil }
@@ -122,6 +128,7 @@ extension Attributes {
         if fields.contains(.fileSystemFlags), let flags = item.fileSystemFlags {
             new.hidden = flags.contains(.hidden) ? true : nil
             new.hidesExtension = flags.contains(.pathExtensionHidden) ? true : nil
+            new.readOnly = flags.contains(.userWritable) ? nil : true
         }
         return new
     }

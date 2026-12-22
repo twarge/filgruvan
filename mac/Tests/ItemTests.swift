@@ -44,7 +44,12 @@ private func item(_ change: (inout Item) -> Void = { _ in }) -> Item {
 
     @Test func foldersAreFoldersAndPackagesAreDocuments() {
         #expect(FileItem(item { ($0.kind, $0.name) = (.folder, "Photos 2.0") }).contentType == .folder)
-        #expect(FileItem(item { ($0.kind, $0.name) = (.folder, "Text.rtfd") }).contentType == .rtfd)
+        #expect(FileItem(item { ($0.kind, $0.name) = (.folder, "Text.rtfd") }).contentType == .folder)
+        #expect(FileItem(item { ($0.kind, $0.name) = (.package, "Text.rtfd") }).contentType == .rtfd)
+        #expect(FileItem(item { ($0.kind, $0.name) = (.package, "X.unheard-of") }).contentType.conforms(to: .package))
+        #expect(FileItem(item { ($0.kind, $0.name) = (.package, "X") }).contentType == .package)
+        #expect(FileItem(item { ($0.kind, $0.name, $0.target) = (.link, "L.txt", "x") }).contentType == .symbolicLink)
+        #expect(FileItem(item { $0.attributes = #"{"alias":true}"# }).contentType == .aliasFile)
         #expect(FileItem(item()).contentType == .plainText)
     }
 
@@ -69,7 +74,24 @@ private func item(_ change: (inout Item) -> Void = { _ in }) -> Item {
         #expect(FilesExtension.patch(item(), mine, .filename) == Patch(name: "New.txt"))
         #expect(FilesExtension.patch(item(), mine, [.contentModificationDate, .fileSystemFlags]) == Patch(executable: true, modified: 9_000))
         #expect(FilesExtension.patch(item(), mine, .lastUsedDate) == Patch())
+        // Not allowed, and not a thing that anyone did.
+        var space = item()
+        (space.kind, space.parent) = (.space, nil)
+        #expect(FilesExtension.patch(space, mine, [.contentModificationDate, .creationDate, .tagData]) == Patch())
         #expect(FilesExtension.patch(item(), FileItem(item()), [.filename, .parentItemIdentifier, .tagData]) == Patch())
+    }
+
+    @Test func keepsReadOnly() {
+        let locked = FileItem(item { $0.attributes = #"{"readOnly":true}"# })
+        #expect(!locked.fileSystemFlags.contains(.userWritable))
+        #expect(Attributes(FilesExtension.patch(item(), locked, .fileSystemFlags).attributes).readOnly == true)
+        #expect(Attributes(FilesExtension.patch(locked.item, FileItem(item()), .fileSystemFlags).attributes).readOnly == nil)
+    }
+
+    @Test func leavesOutWhatIsOnlyForThisMac() {
+        for name in ["~$Plan.docx", ".~lock.Plan.odt#", "Build.nosync", "Plan.txt.sb-1a2b3c4d-Xy12Zz"] { #expect(Exceptions.stayHere(name)) }
+        for name in ["Plan.docx", "~Plan", "nosync", "a.sb-1"] { #expect(!Exceptions.stayHere(name)) }
+        #expect(Exceptions.isLibrary("Photos Library.photoslibrary") && !Exceptions.isLibrary("Photos"))
     }
 
     @Test func trashesAndPutsBack() {
@@ -77,6 +99,25 @@ private func item(_ change: (inout Item) -> Void = { _ in }) -> Item {
         #expect(FilesExtension.patch(item(), FileItem(binned), .parentItemIdentifier) == Patch(trashed: true))
         #expect(FilesExtension.patch(binned, FileItem(item()), .parentItemIdentifier) == Patch(parent: "p1", trashed: false))
         #expect(FilesExtension.patch(binned, FileItem(binned), .parentItemIdentifier) == Patch())
+    }
+}
+
+@Suite struct PackageTests {
+    @Test func hashesAsTheServerDoes() throws {
+        // Of nothing, and of one part, as `content_hash` in model.rs has them.
+        #expect(Disk.hash(Data()) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        let file = try Live.file(Live.random(Server.partSize + 1))
+        #expect(try Disk.hash(file) != Disk.hash(Data(contentsOf: file)), "of its parts, not of the whole")
+        #expect(try Disk.hash(Live.file(Data("x".utf8))) == Disk.hash(Data("x".utf8)))
+    }
+
+    @Test func neverWritesOutsideOfAPackage() {
+        func file(_ path: String) -> Entry { Entry(path: path, kind: .file, object: "o") }
+        let (folder, link) = (Entry(path: "a", kind: .folder), Entry(path: "a", kind: .link, target: "/etc"))
+        #expect(Package.isSafe([folder, file("a/b")]))
+        for bad in [[file("../b")], [file("../\u{301}b")], [file("/\u{301}b")], [file("/b")], [folder, file("a/../b")], [file("a/b")], [link, file("a/b")], [folder, file("a/")], [file("")]] {
+            #expect(!Package.isSafe(bad), "\(bad.map(\.path))")
+        }
     }
 }
 

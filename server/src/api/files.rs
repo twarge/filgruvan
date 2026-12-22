@@ -4,11 +4,15 @@ use super::with_access;
 use crate::{
     app::App,
     auth::{Client, Session},
-    crypto::new_id,
+    crypto::{new_id, sha256},
     db::{self, now},
     error::{Error, Result},
-    model::{self, Commit, Committed, Details, Found, Item, Kind, Patch, Step, Version, history},
+    model::{
+        self, Commit, Committed, Contents, Deleted, Details, Found, Item, Kind, NewObject, Patch, Step, Version, history,
+        package::{self, Entry, Manifest},
+    },
     store::{CHUNK, chunk_len, chunks},
+    zip,
 };
 use axum::{
     Json, Router,
@@ -18,29 +22,42 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::ops::Range;
 
 pub fn routes() -> Router<App> {
     let parts = put(put_part).layer(DefaultBodyLimit::max(CHUNK as usize));
+    let small = post(upload_small).layer(DefaultBodyLimit::max(CHUNK as usize));
+    let known = post(known_contents).layer(DefaultBodyLimit::max(32 << 20));
+    let packages = post(commit_package).layer(DefaultBodyLimit::max(256 << 20));
     Router::new()
         .route("/api/spaces", get(spaces))
         .route("/api/items/{id}", get(item).patch(update).delete(delete))
         .route("/api/items/{id}/children", get(children))
         .route("/api/items/{id}/content", get(content))
+        .route("/api/items/{id}/fork", get(fork))
+        .route("/api/items/{id}/manifest", get(manifest))
+        .route("/api/items/{id}/parts/{object}", get(part))
         .route("/api/items/{id}/versions", get(versions))
         .route("/api/items/{id}/versions/{version}/restore", post(restore_version))
         .route("/api/folders", post(create_folder))
+        .route("/api/links", post(create_link))
+        .route("/api/packages", packages)
         .route("/api/trash", get(trash).delete(empty_trash))
+        .route("/api/deletions", get(deletions).delete(undo_deletions))
         .route("/api/search", get(search))
         .route("/api/changes", get(changes))
         .route("/api/history/{id}", get(moment))
         .route("/api/history/{id}/moments", get(moments))
         .route("/api/history/{id}/restore", post(restore_past))
         .route("/api/uploads", post(create_upload))
+        .route("/api/uploads/small", small)
+        .route("/api/uploads/known", known)
         .route("/api/uploads/{id}", get(upload).delete(cancel_upload))
         .route("/api/uploads/{id}/parts/{part}", parts)
+        .route("/api/uploads/{id}/finish", post(finish_upload))
         .route("/api/uploads/{id}/commit", post(commit))
 }
 
@@ -54,11 +71,16 @@ struct ItemAndPath {
     #[serde(flatten)]
     item: Item,
     path: Vec<Step>,
+    /// In a folder in the trash that this person's Mac doesn't show. It has
+    /// heard of the deletion of all that is in it, and may ask if that is so.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    gone: bool,
 }
 
 async fn item(State(app): State<App>, session: Session, Path(id): Path<String>) -> Result<Json<ItemAndPath>> {
     with_access(&app, &session, move |db, a| {
-        Ok(ItemAndPath { item: model::item(db, a, &id)?, path: model::path(db, &id)? })
+        let item = model::item(db, a, &id)?;
+        Ok(ItemAndPath { gone: model::in_gone_folder(db, a, &item)?, path: model::path(db, &id)?, item })
     })
     .await
     .map(Json)
@@ -66,6 +88,8 @@ async fn item(State(app): State<App>, session: Session, Path(id): Path<String>) 
 
 #[derive(Deserialize)]
 struct ChildrenQuery {
+    /// Only the one of this name, if there is one.
+    name: Option<String>,
     after: Option<String>,
     limit: Option<usize>,
 }
@@ -74,7 +98,12 @@ async fn children(
     State(app): State<App>, session: Session, Path(id): Path<String>, Query(q): Query<ChildrenQuery>,
 ) -> Result<Json<model::Page>> {
     let limit = q.limit.unwrap_or(500).clamp(1, 2000);
-    with_access(&app, &session, move |db, a| model::children(db, a, &id, q.after.as_deref(), limit)).await.map(Json)
+    with_access(&app, &session, move |db, a| match q.name {
+        Some(name) => model::child(db, a, &id, &name),
+        None => model::children(db, a, &id, q.after.as_deref(), limit),
+    })
+    .await
+    .map(Json)
 }
 
 #[derive(Deserialize)]
@@ -87,6 +116,21 @@ struct NewFolder {
 
 async fn create_folder(State(app): State<App>, session: Session, Json(q): Json<NewFolder>) -> Result<Json<Item>> {
     with_access(&app, &session, move |db, a| model::create_folder(db, a, &q.parent, &q.name, &q.details)).await.map(Json)
+}
+
+#[derive(Deserialize)]
+struct NewLink {
+    parent: String,
+    name: String,
+    target: String,
+    #[serde(flatten)]
+    details: Details,
+}
+
+async fn create_link(State(app): State<App>, session: Session, Json(q): Json<NewLink>) -> Result<Json<Item>> {
+    with_access(&app, &session, move |db, a| model::create_link(db, a, &q.parent, &q.name, &q.target, &q.details))
+        .await
+        .map(Json)
 }
 
 async fn update(
@@ -104,29 +148,55 @@ async fn update(
     .map(Json)
 }
 
+#[derive(Deserialize)]
+struct DeleteQuery {
+    /// Only if it still has the contents of this revision.
+    base: Option<i64>,
+    /// The `meta_rev` it had when the client last looked.
+    seen: Option<i64>,
+    /// Even if it wasn't in the trash.
+    #[serde(default)]
+    for_good: bool,
+}
+
 async fn delete(
-    State(app): State<App>, session: Session, client: Client, Path(id): Path<String>,
+    State(app): State<App>, session: Session, client: Client, Path(id): Path<String>, Query(q): Query<DeleteQuery>,
 ) -> Result<Json<Value>> {
     let user = session.user.id.clone();
     with_access(&app, &session, move |db, a| {
-        let item = model::delete(db, a, &id)?;
-        db::audit(db, Some(&user), "delete", &item.name, &client.0)
+        let (item, how) = model::delete(db, a, &id, q.base, q.seen, q.for_good)?;
+        match how {
+            Deleted::ForGood => db::audit(db, Some(&user), "delete", &item.name, &client.0),
+            Deleted::Quietly => db::audit(db, Some(&user), "trash", &item.name, &client.0),
+            Deleted::Before => Ok(()),
+        }
     })
     .await?;
     Ok(Json(json!({})))
 }
 
-async fn trash(State(app): State<App>, session: Session) -> Result<Json<Vec<Item>>> {
-    with_access(&app, &session, model::trash).await.map(Json)
+#[derive(Deserialize)]
+struct TrashQuery {
+    /// Also what others threw away, and what never stopped in a Mac's Trash.
+    #[serde(default)]
+    all: bool,
+}
+
+async fn trash(State(app): State<App>, session: Session, Query(q): Query<TrashQuery>) -> Result<Json<Value>> {
+    let list = with_access(&app, &session, move |db, a| {
+        let list = if q.all { serde_json::to_value(model::all_trash(db, a)?) } else { serde_json::to_value(model::trash(db, a)?) };
+        Ok(list.unwrap())
+    });
+    list.await.map(Json)
 }
 
 async fn empty_trash(State(app): State<App>, session: Session, client: Client) -> Result<Json<Value>> {
     let user = session.user.id.clone();
     let count = with_access(&app, &session, move |db, a| {
         let mut count = 0;
-        for item in model::trash(db, a)? {
-            // One may have been inside another, or in a space only viewed.
-            match model::delete(db, a, &item.id) {
+        for trashed in model::all_trash(db, a)?.into_iter().filter(|t| t.mine) {
+            // One may have been inside another, or have someone else's around it.
+            match model::delete(db, a, &trashed.item.id, None, None, true) {
                 Ok(_) => count += 1,
                 Err(Error::NotFound | Error::Forbidden(_)) => {}
                 Err(e) => return Err(e),
@@ -137,6 +207,30 @@ async fn empty_trash(State(app): State<App>, session: Session, client: Client) -
     })
     .await?;
     Ok(Json(json!({ "deleted": count })))
+}
+
+#[derive(Deserialize)]
+struct SinceQuery {
+    since: i64,
+}
+
+/// How much someone has deleted lately, for a Mac to ask whether they meant to.
+async fn deletions(
+    State(app): State<App>, session: Session, Query(q): Query<SinceQuery>,
+) -> Result<Json<model::Deletions>> {
+    with_access(&app, &session, move |db, a| model::deletions(db, a, q.since)).await.map(Json)
+}
+
+async fn undo_deletions(
+    State(app): State<App>, session: Session, client: Client, Query(q): Query<SinceQuery>,
+) -> Result<Json<Value>> {
+    let user = session.user.id.clone();
+    let count = with_access(&app, &session, move |db, a| {
+        let count = model::undo_deletions(db, a, q.since)?;
+        db::audit(db, Some(&user), "restore", &format!("{count} items"), &client.0)?;
+        Ok(count)
+    });
+    Ok(Json(json!({ "restored": count.await? })))
 }
 
 #[derive(Deserialize)]
@@ -223,6 +317,10 @@ async fn restore_past(
 //
 // A file arrives in parts of `CHUNK` bytes, in any order and several at once.
 // It becomes visible all at once when committed, or not at all.
+//
+// What goes into something larger, a package or a file with a resource fork,
+// is finished first: complete, and in its place on the NAS, but not visible
+// either. Committing the larger thing then takes all of it together.
 
 #[derive(Deserialize)]
 struct NewUpload {
@@ -244,18 +342,111 @@ async fn create_upload(State(app): State<App>, session: Session, Json(q): Json<N
     })
     .await?;
     let row = (id.clone(), session.user.id, size, now());
-    app.db.run(move |tx| Ok(tx.execute("INSERT INTO uploads VALUES (?1, ?2, ?3, ?4)", row)?)).await?;
+    app.db.run(move |tx| Ok(tx.execute("INSERT INTO uploads (id, user, size, created_at) VALUES (?1, ?2, ?3, ?4)", row)?)).await?;
     Ok(Json(json!({ "id": id, "part_size": CHUNK, "parts": chunks(size) })))
 }
 
 /// The size of someone's own upload.
 async fn upload_size(app: &App, session: &Session, id: &str) -> Result<u64> {
     let (id, user) = (id.to_owned(), session.user.id.clone());
-    app.db
+    let query = "SELECT size FROM uploads WHERE id = ?1 AND user = ?2 AND state < 2";
+    app.db.run(move |tx| tx.query_row(query, (id, user), |r| r.get(0)).optional()?.ok_or(Error::UploadGone)).await
+}
+
+/// Puts a complete upload in its place on the NAS. Doing so twice is fine.
+async fn finish(app: &App, session: &Session, id: &str) -> Result<NewObject> {
+    let size = upload_size(app, session, id).await?;
+    let upload = id.to_owned();
+    let (hash, finished) = app
+        .db
         .run(move |tx| {
-            Ok(tx.query_row("SELECT size FROM uploads WHERE id = ?1 AND user = ?2", (id, user), |r| r.get(0))?)
+            let mut parts = tx.prepare("SELECT hash FROM upload_parts WHERE upload = ?1 ORDER BY part")?;
+            let parts = parts.query_map([&upload], |r| r.get(0))?.collect::<rusqlite::Result<Vec<Option<Vec<u8>>>>>()?;
+            if parts.len() as u64 != chunks(size) {
+                return Err(Error::Invalid("Some of the file hasn’t arrived yet.".into()));
+            }
+            let hash = parts.iter().map(Option::as_deref).collect::<Option<Vec<_>>>().map(model::content_hash);
+            let state: i64 = tx.query_row("SELECT state FROM uploads WHERE id = ?1", [upload], |r| r.get(0))?;
+            Ok((hash, state == 1))
         })
-        .await
+        .await?;
+    if !finished {
+        let object = id.to_owned();
+        app.io(move |store| {
+            // One that was cut off after this step is being repeated.
+            if store.is_committed(&object) { Ok(()) } else { store.commit(store.resume(&object)?, &object) }
+        })
+        .await?;
+        let row = (id.to_owned(), hash.clone(), now());
+        let sql = "UPDATE uploads SET state = 1, hash = ?2, created_at = ?3 WHERE id = ?1 AND state < 2";
+        // It may have become too old just now, and is about to be removed.
+        if app.db.run(move |tx| Ok(tx.execute(sql, row)?)).await? == 0 {
+            return Err(Error::UploadGone);
+        }
+    }
+    Ok(NewObject { id: id.to_owned(), size, hash })
+}
+
+async fn finish_upload(State(app): State<App>, session: Session, Path(id): Path<String>) -> Result<Json<Value>> {
+    let lock = app.upload_lock(&id);
+    let _alone = lock.write().await;
+    let done = finish(&app, &session, &id).await?;
+    app.forget_upload_lock(&id);
+    Ok(Json(json!({ "id": id, "hash": done.hash })))
+}
+
+/// All of a small file in one request. A package can have thousands.
+async fn upload_small(State(app): State<App>, session: Session, body: Bytes) -> Result<Json<Value>> {
+    let (id, size) = (new_id(), body.len() as u64);
+    let hash = model::content_hash((size > 0).then(|| sha256(&body)).as_ref().map(|h| &h[..]));
+    // Known to the database first, so that nothing stays behind unnoticed.
+    let row = (id.clone(), session.user.id, size, now(), hash.clone());
+    let sql = "INSERT INTO uploads (id, user, size, created_at, hash) VALUES (?1, ?2, ?3, ?4, ?5)";
+    app.db.run(move |tx| Ok(tx.execute(sql, row)?)).await?;
+    let object = id.clone();
+    app.io(move |store| write_whole(store, &object, &body)).await?;
+    let done = id.clone();
+    app.db.run(move |tx| Ok(tx.execute("UPDATE uploads SET state = 1 WHERE id = ?1", [done])?)).await?;
+    Ok(Json(json!({ "id": id, "hash": hash })))
+}
+
+fn write_whole(store: &crate::store::Store, id: &str, data: &[u8]) -> std::result::Result<(), crate::store::StoreError> {
+    if store.space()?.free < 1 << 30 {
+        return Err(crate::store::StoreError::Full);
+    }
+    let object = store.create(id, data.len() as u64)?;
+    for (index, chunk) in data.chunks(CHUNK as usize).enumerate() {
+        object.write_chunk(index as u64, chunk)?;
+    }
+    store.commit(object, id)
+}
+
+#[derive(Deserialize)]
+struct Hashes {
+    hashes: Vec<String>,
+    /// The package they are for.
+    item: Option<String>,
+}
+
+/// Which of these contents needn't be sent: a package has or had them, or
+/// someone has uploaded them before without using them, in a large save that
+/// was cut off.
+async fn known_contents(State(app): State<App>, session: Session, Json(q): Json<Hashes>) -> Result<Json<Value>> {
+    let user = session.user.id.clone();
+    let found = with_access(&app, &session, move |db, a| {
+        if let Some(item) = &q.item {
+            model::item(db, a, item)?;
+        }
+        let mut query = db.prepare(
+            "WITH asked(hash) AS (SELECT value FROM json_each(?2))
+             SELECT hash, id FROM uploads WHERE user = ?1 AND state = 1 AND hash IN asked
+             UNION ALL SELECT o.hash, o.id FROM uses u JOIN objects o ON o.id = u.object WHERE u.node = ?3 AND o.hash IN asked",
+        )?;
+        let asked = (user, serde_json::to_string(&q.hashes).unwrap(), q.item);
+        let found = query.query_map(asked, |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(found.collect::<rusqlite::Result<std::collections::BTreeMap<String, String>>>()?)
+    });
+    Ok(Json(json!(found.await?)))
 }
 
 /// Which parts have arrived, for a client that lost its connection.
@@ -282,8 +473,15 @@ async fn put_part(
         return Err(Error::Invalid("That part doesn’t fit the upload.".into()));
     }
     let object = id.clone();
-    app.io(move |store| store.resume(&object)?.write_chunk(part, &body)).await?;
-    app.db.run(move |tx| Ok(tx.execute("INSERT OR IGNORE INTO upload_parts VALUES (?1, ?2)", (id, part))?)).await?;
+    let hash = app
+        .io(move |store| {
+            store.resume(&object)?.write_chunk(part, &body)?;
+            Ok(sha256(&body))
+        })
+        .await?;
+    app.db
+        .run(move |tx| Ok(tx.execute("INSERT OR REPLACE INTO upload_parts VALUES (?1, ?2, ?3)", (id, part, hash))?))
+        .await?;
     Ok(Json(json!({})))
 }
 
@@ -292,48 +490,94 @@ async fn commit(
 ) -> Result<Json<Committed>> {
     let lock = app.upload_lock(&id);
     let _alone = lock.write().await;
-    let (user, object) = (session.user.clone(), id.clone());
-    if let Some(done) = with_access(&app, &session, move |db, a| model::committed(db, a, &user, &object)).await? {
+    let key = id.clone();
+    if let Some(done) = with_access(&app, &session, move |db, a| model::answered(db, a, &key)).await? {
         app.forget_upload_lock(&id);
         return Ok(Json(done));
     }
     let size = upload_size(&app, &session, &id).await?;
-    let upload = id.clone();
     let commit = with_access(&app, &session, move |db, a| {
-        let received: u64 =
-            db.query_row("SELECT count(*) FROM upload_parts WHERE upload = ?1", [upload], |r| r.get(0))?;
-        if received != chunks(size) {
-            return Err(Error::Invalid("Some of the file hasn’t arrived yet.".into()));
-        }
-        model::check_commit(db, a, &commit, size)?;
+        model::check_commit(db, a, &commit, Kind::File, size)?;
         Ok(commit)
     })
     .await?;
-    let object = id.clone();
-    app.io(move |store| {
-        // A commit that was cut off after this step is being repeated.
-        if store.is_committed(&object) { Ok(()) } else { store.commit(store.resume(&object)?, &object) }
-    })
-    .await?;
-    let (user, keep, object) = (session.user.clone(), app.config.retention.versions, id.clone());
+    let new = finish(&app, &session, &id).await?;
+    let (user, keep, key) = (session.user.clone(), app.config.retention.versions, id.clone());
     let committed = with_access(&app, &session, move |db, a| {
-        let committed = model::commit(db, a, &user, &object, size, &commit, keep)?;
-        db.execute("DELETE FROM uploads WHERE id = ?1", [object])?;
-        Ok(committed)
+        let fork = commit.fork.as_ref().map(|fork| model::finished_upload(db, a, fork)).transpose()?;
+        model::commit(db, a, &user, &key, &Contents::of_file(new).with_fork(fork), &commit, keep)
     })
     .await?;
     app.forget_upload_lock(&id);
     Ok(Json(committed))
 }
 
+#[derive(Deserialize)]
+struct PackageCommit {
+    /// Made up by the client for this save, to ask about it again.
+    key: String,
+    entries: Vec<Entry>,
+    #[serde(flatten)]
+    commit: Commit,
+}
+
+/// Saves a package, whole. The files in it have been uploaded, or were in it.
+async fn commit_package(State(app): State<App>, session: Session, Json(q): Json<PackageCommit>) -> Result<Json<Committed>> {
+    let PackageCommit { key, mut entries, commit } = q;
+    if key.len() != 32 {
+        return Err(Error::Invalid("A save needs a key of 32 characters.".into()));
+    }
+    let lock = app.upload_lock(&key);
+    let _alone = lock.write().await;
+    let (asked, manifest, user) = (key.clone(), new_id(), session.user.id.clone());
+    let object = manifest.clone();
+    let checked = with_access(&app, &session, move |db, a| {
+        if let Some(done) = model::answered(db, a, &asked)? {
+            return Ok(Err(done));
+        }
+        package::check(&entries)?;
+        let contents = package::gather(db, a, commit.item.as_deref(), &mut entries)?;
+        model::check_commit(db, a, &commit, Kind::Package, contents.new.iter().map(|o| o.size).sum())?;
+        let row = (object, user, now());
+        db.execute("INSERT INTO uploads (id, user, size, created_at) VALUES (?1, ?2, 0, ?3)", row)?;
+        Ok(Ok((entries, commit)))
+    });
+    let (mut entries, commit) = match checked.await? {
+        Ok(checked) => checked,
+        Err(done) => return Ok(Json(done)),
+    };
+    let hash = package::hash(&entries);
+    let list = Manifest { entries: entries.clone() };
+    let object = manifest.clone();
+    let size = app
+        .io(move |store| {
+            let list = serde_json::to_vec(&list).unwrap();
+            write_whole(store, &object, &list).map(|()| list.len() as u64)
+        })
+        .await?;
+    let (user, keep, save) = (session.user.clone(), app.config.retention.versions, key.clone());
+    let committed = with_access(&app, &session, move |db, a| {
+        let mut contents = package::gather(db, a, commit.item.as_deref(), &mut entries)?;
+        contents.object = manifest.clone();
+        contents.new.push(NewObject { id: manifest, size, hash });
+        model::commit(db, a, &user, &save, &contents, &commit, keep)
+    })
+    .await?;
+    app.forget_upload_lock(&key);
+    Ok(Json(committed))
+}
+
 async fn cancel_upload(State(app): State<App>, session: Session, Path(id): Path<String>) -> Result<Json<Value>> {
     let lock = app.upload_lock(&id);
     let _alone = lock.write().await;
-    upload_size(&app, &session, &id).await?;
-    let object = id.clone();
-    app.io(move |store| store.remove(&object)).await?;
-    app.forget_upload_lock(&id);
-    app.db.run(move |tx| Ok(tx.execute("DELETE FROM uploads WHERE id = ?1", [id])?)).await?;
+    // First of all no save may take it any more. If this is cut off after
+    // that, `tidy` finishes it.
+    let row = (id.clone(), session.user.id.clone());
+    let sql = "UPDATE uploads SET state = 2 WHERE id = ?1 AND user = ?2 AND state < 2";
+    if app.db.run(move |tx| Ok(tx.execute(sql, row)?)).await? == 0 {
+        return Err(Error::UploadGone);
+    }
+    app.remove_upload(&id).await?;
     Ok(Json(json!({})))
 }
 
@@ -361,30 +605,175 @@ async fn content(
         Ok(found)
     })
     .await?;
-    debug_assert_eq!(item.kind, Kind::File);
-
-    // An object never changes, so its name says everything about its contents.
-    let tag = format!("\"{object}\"");
-    let mut response = HeaderMap::new();
-    let mut set = |name, value: &str| response.insert(name, HeaderValue::from_str(value).unwrap());
-    set(header::ETAG, &tag);
+    if item.kind == Kind::Package {
+        return zipped(app, &item, object).await;
+    }
+    let mut response = send(&app, object, size, &headers).await?;
+    let mut set = |name, value: &str| response.headers_mut().insert(name, HeaderValue::from_str(value).unwrap());
     if q.version.is_none() {
         set(header::HeaderName::from_static("x-filgruvan-revision"), &item.content_rev.to_string());
     }
-    set(header::CACHE_CONTROL, "private, no-cache");
-    set(header::ACCEPT_RANGES, "bytes");
     let shown = q.inline.and_then(|_| inline_type(&item.name));
     set(header::CONTENT_TYPE, shown.unwrap_or("application/octet-stream"));
-    let name = percent_encoding::utf8_percent_encode(&item.name, percent_encoding::NON_ALPHANUMERIC);
-    let how = if shown.is_some() { "inline" } else { "attachment" };
-    set(header::CONTENT_DISPOSITION, &format!("{how}; filename*=UTF-8''{name}"));
+    set(header::CONTENT_DISPOSITION, &disposition(if shown.is_some() { "inline" } else { "attachment" }, &item.name));
     // What people store must never run as a page of this server.
     let policy = match shown {
         Some("application/pdf") => "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'",
         _ => "sandbox; default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'",
     };
     set(header::CONTENT_SECURITY_POLICY, policy);
+    Ok(response)
+}
 
+fn disposition(how: &str, name: &str) -> String {
+    let name = percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC);
+    format!("{how}; filename*=UTF-8''{name}")
+}
+
+/// Contents that no browser is to make anything of.
+fn as_data(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+    headers.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("attachment"));
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox; default-src 'none'"));
+    response
+}
+
+/// The resource fork of a file.
+async fn fork(
+    State(app): State<App>, session: Session, Path(id): Path<String>, headers: HeaderMap,
+) -> Result<Response> {
+    let (item, object, size) = with_access(&app, &session, move |db, a| {
+        let (item, object) = model::fork(db, a, &id)?;
+        let size = model::part(db, a, &id, &object)?;
+        Ok((item, object, size))
+    })
+    .await?;
+    let mut response = as_data(send(&app, object, size, &headers).await?);
+    response.headers_mut().insert("x-filgruvan-revision", item.content_rev.into());
+    Ok(response)
+}
+
+/// A file in a package.
+async fn part(
+    State(app): State<App>, session: Session, Path((id, object)): Path<(String, String)>, headers: HeaderMap,
+) -> Result<Response> {
+    let asked = object.clone();
+    let size = with_access(&app, &session, move |db, a| model::part(db, a, &id, &asked)).await?;
+    Ok(as_data(send(&app, object, size, &headers).await?))
+}
+
+async fn read_manifest(app: &App, object: String) -> Result<Manifest> {
+    let list = app
+        .io(move |store| {
+            let object = store.open(&object)?;
+            (0..chunks(object.size)).map(|i| object.read_chunk(i)).collect::<std::result::Result<Vec<_>, _>>()
+        })
+        .await?;
+    serde_json::from_slice(&list.concat()).map_err(|e| Error::Internal(format!("a package’s list is unreadable: {e}")))
+}
+
+#[derive(Deserialize)]
+struct ManifestQuery {
+    version: Option<String>,
+}
+
+/// What is in a package.
+async fn manifest(
+    State(app): State<App>, session: Session, client: Client, Path(id): Path<String>, Query(q): Query<ManifestQuery>,
+) -> Result<Json<Value>> {
+    let user = session.user.id.clone();
+    let (item, object, _) = with_access(&app, &session, move |db, a| {
+        let found = model::contents(db, a, &id, q.version.as_deref())?;
+        if found.0.kind != Kind::Package {
+            return Err(Error::Invalid("That isn’t a package.".into()));
+        }
+        db::audit(db, Some(&user), "download", &found.0.name, &client.0)?;
+        Ok(found)
+    })
+    .await?;
+    let entries = read_manifest(&app, object).await?.entries;
+    Ok(Json(json!({ "item": item, "entries": entries })))
+}
+
+/// A whole package for a browser, which has no other way to take one.
+async fn zipped(app: App, item: &Item, manifest: String) -> Result<Response> {
+    let entries = read_manifest(&app, manifest).await?.entries;
+    let (members, length) = zip::plan(&item.name, &entries);
+    let (sender, receiver) = tokio::sync::mpsc::channel::<std::io::Result<Bytes>>(2);
+    tokio::spawn(async move {
+        if let Err(e) = write_zip(&app, &entries, &members, &sender).await {
+            _ = sender.send(Err(std::io::Error::other(format!("{e:?}")))).await;
+        }
+    });
+    let headers = [
+        (header::CONTENT_TYPE, "application/zip".to_owned()),
+        (header::CONTENT_LENGTH, length.to_string()),
+        (header::CACHE_CONTROL, "private, no-cache".to_owned()),
+        (header::CONTENT_DISPOSITION, disposition("attachment", &format!("{}.zip", item.name))),
+        (header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'".to_owned()),
+    ];
+    Ok((headers, Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(receiver))).into_response())
+}
+
+async fn write_zip(
+    app: &App, entries: &[Entry], members: &[zip::Member], out: &tokio::sync::mpsc::Sender<std::io::Result<Bytes>>,
+) -> Result<()> {
+    // Sending fails when the browser has gone away. Then there is no one to tell.
+    let mut crcs = vec![];
+    let above = members.iter().zip(std::iter::once(None).chain(entries.iter().map(Some)));
+    for (member, entry) in above {
+        let mut crc = zip::Crc::default();
+        let mut small = vec![];
+        let mut large = None;
+        if let Some(target) = entry.and_then(|e| e.target.as_ref()) {
+            small = target.as_bytes().to_vec();
+            crc.add(&small);
+        } else if let Some(object) = entry.and_then(|e| e.object.clone()) {
+            let object = std::sync::Arc::new(app.io(move |store| store.open(&object)).await?);
+            if object.size != member.size {
+                return Err(Error::Internal("an object’s length is not what the package says".into()));
+            }
+            // The checksum comes first, so what doesn't fit in memory is read twice.
+            for index in 0..chunks(object.size) {
+                let object = object.clone();
+                let chunk = app.io(move |_| object.read_chunk(index)).await?;
+                crc.add(&chunk);
+                small = chunk;
+            }
+            large = (object.size > CHUNK).then_some(object);
+        }
+        crcs.push(crc.value());
+        if out.send(Ok(zip::header(member, crc.value()).into())).await.is_err() {
+            return Ok(());
+        }
+        let Some(object) = large else {
+            if out.send(Ok(small.into())).await.is_err() {
+                return Ok(());
+            }
+            continue;
+        };
+        for index in 0..chunks(object.size) {
+            let object = object.clone();
+            let chunk = app.io(move |_| object.read_chunk(index)).await?;
+            if out.send(Ok(chunk.into())).await.is_err() {
+                return Ok(());
+            }
+        }
+    }
+    _ = out.send(Ok(zip::directory(members, &crcs).into())).await;
+    Ok(())
+}
+
+/// An object, or the part of it that was asked for.
+async fn send(app: &App, object: String, size: u64, headers: &HeaderMap) -> Result<Response> {
+    // An object never changes, so its name says everything about its contents.
+    let tag = format!("\"{object}\"");
+    let mut response = HeaderMap::new();
+    let mut set = |name, value: &str| response.insert(name, HeaderValue::from_str(value).unwrap());
+    set(header::ETAG, &tag);
+    set(header::CACHE_CONTROL, "private, no-cache");
+    set(header::ACCEPT_RANGES, "bytes");
     if headers.get(header::IF_NONE_MATCH).is_some_and(|v| v == tag.as_str()) {
         return Ok((StatusCode::NOT_MODIFIED, response).into_response());
     }
@@ -403,7 +792,7 @@ async fn content(
         set(header::CONTENT_RANGE, format!("bytes {}-{}/{size}", range.start, range.end - 1));
     }
     set(header::CONTENT_LENGTH, (range.end - range.start).to_string());
-    Ok((status, response, stream(app, object, size, range).await?).into_response())
+    Ok((status, response, stream(app.clone(), object, size, range).await?).into_response())
 }
 
 /// Decrypts and sends chunk by chunk. The first is read before the answer

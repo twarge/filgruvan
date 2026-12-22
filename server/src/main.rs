@@ -152,7 +152,8 @@ fn verify(config: &Config) -> Result<(), String> {
             damaged += 1;
             let names: Vec<String> = db
                 .run_blocking(|tx| {
-                    let query = "SELECT DISTINCT n.name FROM versions v JOIN nodes n ON n.id = v.node WHERE v.object = ?1";
+                    let query = "SELECT name FROM nodes WHERE id IN (
+                        SELECT node FROM versions WHERE object = ?1 UNION SELECT node FROM uses WHERE object = ?1)";
                     let mut query = tx.prepare(query)?;
                     Ok(query.query_map([id], |r| r.get(0))?.collect::<Result<_, _>>()?)
                 })
@@ -186,6 +187,8 @@ fn restore(config: &Config, name: Option<String>) -> Result<(), String> {
         // A new epoch: what clients saw since this backup never happened, so
         // each must list everything again.
         db::set_meta(tx, "epoch", &crypto::new_id())?;
+        // Nor may a number from that time ever come back with another meaning.
+        tx.execute("UPDATE meta SET value = value + (1 << 32) WHERE key = 'seq'", ())?;
         tx.execute("DELETE FROM views", ())?;
         Ok(tx.query_row("PRAGMA integrity_check", (), |r| r.get::<_, String>(0))?)
     })

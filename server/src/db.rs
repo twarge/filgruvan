@@ -53,8 +53,8 @@ CREATE TABLE nodes (
     is_folder INTEGER NOT NULL,
     executable INTEGER NOT NULL DEFAULT 0,
     version TEXT,                      -- the current one, of a file
-    content_rev INTEGER NOT NULL DEFAULT 1,
-    meta_rev INTEGER NOT NULL DEFAULT 1,
+    content_rev INTEGER NOT NULL DEFAULT 1,  -- the seq at which its contents last changed
+    meta_rev INTEGER NOT NULL DEFAULT 1,     -- the same for the rest
     seq INTEGER NOT NULL,              -- when it last changed
     created_at INTEGER NOT NULL,
     modified_at INTEGER NOT NULL,
@@ -172,7 +172,82 @@ CREATE TRIGGER replaced AFTER UPDATE OF version ON nodes WHEN new.version IS NOT
 END;
 ";
 
-const VERSION: i64 = 2;
+/// What version 3 added: links and packages, what a file was like besides its
+/// contents at each version, and hashes to tell contents apart by.
+const WHOLE: &str = "
+ALTER TABLE nodes ADD COLUMN kind TEXT NOT NULL DEFAULT 'file';  -- folder, file, link or package
+UPDATE nodes SET kind = 'folder' WHERE is_folder;
+ALTER TABLE nodes DROP COLUMN is_folder;
+ALTER TABLE nodes ADD COLUMN target TEXT;            -- where a link points
+-- Deleted without a stop in the trash: only the web's trash still shows it.
+ALTER TABLE nodes ADD COLUMN trashed_quietly INTEGER NOT NULL DEFAULT 0;
+
+-- A version's object holds a file's contents, or a package's manifest.
+ALTER TABLE versions ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;  -- its node's content_rev
+ALTER TABLE versions ADD COLUMN size INTEGER NOT NULL DEFAULT 0; -- of all that is in it
+ALTER TABLE versions ADD COLUMN fork TEXT REFERENCES objects(id); -- a file's resource fork
+-- What the node was like when it last had this version.
+ALTER TABLE versions ADD COLUMN executable INTEGER;
+ALTER TABLE versions ADD COLUMN attributes TEXT;
+UPDATE versions SET size = (SELECT size FROM objects WHERE id = versions.object);
+UPDATE versions SET (executable, attributes) = (SELECT executable, attributes FROM nodes WHERE id = versions.node)
+    WHERE replaced_at IS NULL;
+
+ALTER TABLE objects ADD COLUMN hash TEXT;            -- null until it has been worked out
+ALTER TABLE upload_parts ADD COLUMN hash BLOB;
+ALTER TABLE uploads ADD COLUMN hash TEXT;
+-- 1: complete and in its place on the NAS. 2: about to be removed.
+ALTER TABLE uploads ADD COLUMN state INTEGER NOT NULL DEFAULT 0;
+
+-- Objects a node needs besides its versions' own: the files in a package and
+-- resource forks. Each is in the versions from `since` up to, but not with, `until`.
+CREATE TABLE uses (
+    node TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    object TEXT NOT NULL REFERENCES objects(id),
+    since INTEGER NOT NULL,
+    until INTEGER,
+    PRIMARY KEY (node, object, since)
+) WITHOUT ROWID;
+CREATE INDEX uses_by_object ON uses(object);
+
+-- What was answered to a commit, for a client that didn't hear it.
+CREATE TABLE answers (
+    key TEXT PRIMARY KEY,
+    user TEXT NOT NULL,
+    item TEXT NOT NULL,
+    copy TEXT,
+    at INTEGER NOT NULL
+) WITHOUT ROWID;
+";
+
+const VERSION: i64 = 3;
+
+/// Names are compared as a Mac's file system does since version 3. Two that
+/// were different until then may now be the same.
+fn compare_names_anew(db: &Connection) -> rusqlite::Result<()> {
+    let mut all = db.prepare("SELECT id, parent, name, trashed_at IS NOT NULL FROM nodes ORDER BY seq")?;
+    type Row = (String, Option<String>, String, bool);
+    let all: Vec<Row> =
+        all.query_map((), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
+    // Out of each other's way first.
+    db.execute("UPDATE nodes SET name_key = id", ())?;
+    let mut taken = std::collections::HashSet::new();
+    for (id, parent, name, trashed) in all {
+        let mut new = name.clone();
+        for n in 2.. {
+            if trashed || parent.is_none() || taken.insert((parent.clone(), crate::model::name_key(&new))) {
+                break;
+            }
+            new = crate::model::with_suffix(&name, &format!(" {n}"));
+        }
+        db.execute("UPDATE nodes SET name_key = ?2 WHERE id = ?1", (&id, crate::model::name_key(&new)))?;
+        if new != name {
+            let seq = next_seq(db)?;
+            db.execute("UPDATE nodes SET name = ?2, meta_rev = ?3, seq = ?3 WHERE id = ?1", (&id, &new, seq))?;
+        }
+    }
+    Ok(())
+}
 
 #[derive(Clone)]
 pub struct Db {
@@ -201,6 +276,7 @@ impl Db {
                 let tx = connection.transaction()?;
                 tx.execute_batch(SCHEMA)?;
                 tx.execute_batch(HISTORY)?;
+                tx.execute_batch(WHOLE)?;
                 tx.pragma_update(None, "user_version", VERSION)?;
                 for (key, value) in [("store", store), ("epoch", &new_id())] {
                     tx.execute("INSERT INTO meta VALUES (?1, ?2)", (key, value))?;
@@ -215,6 +291,14 @@ impl Db {
                 tx.pragma_update(None, "user_version", 2)?;
                 tx.commit()?;
                 version = 2;
+            }
+            if version == 2 {
+                let tx = connection.transaction()?;
+                tx.execute_batch(WHOLE)?;
+                compare_names_anew(&tx)?;
+                tx.pragma_update(None, "user_version", 3)?;
+                tx.commit()?;
+                version = 3;
             }
             let seq = if version == VERSION { seq(&connection)? } else { -1 };
             Ok::<_, rusqlite::Error>((connection, seq))

@@ -388,6 +388,131 @@ async fn files_go_up_and_come_down_whole() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_package_goes_up_and_comes_down_whole() {
+    let w = World::new().await;
+    let (ann, bob) = (w.mac("ann").await, w.mac("bob").await);
+    let own = ann.space("My Files").await;
+    let big = sample(CHUNK as usize + 9);
+    let small = async |data: &[u8]| ann.raw("POST", "/api/uploads/small", &[], data.to_vec()).await.ok();
+    let (text, empty) = (small(b"text").await, small(b"").await);
+    let upload = ann.call("POST", "/api/uploads", json!({ "size": big.len() })).await.ok()["id"].as_str().unwrap().to_owned();
+    ann.raw("PUT", &format!("/api/uploads/{upload}/parts/0"), &[], big[..CHUNK as usize].to_vec()).await.ok();
+    let finish = format!("/api/uploads/{upload}/finish");
+    assert_eq!(ann.call("POST", &finish, json!({})).await.status, 400, "incomplete");
+    ann.raw("PUT", &format!("/api/uploads/{upload}/parts/1"), &[], big[CHUNK as usize..].to_vec()).await.ok();
+    let hash = ann.call("POST", &finish, json!({})).await.ok()["hash"].clone();
+    assert_eq!(ann.call("POST", &finish, json!({})).await.ok()["hash"], hash, "twice is fine");
+    let found = ann.call("POST", "/api/uploads/known", json!({ "hashes": [hash, "0"] })).await.ok();
+    assert_eq!(found, json!({ hash.as_str().unwrap(): upload }));
+    assert_eq!(bob.call("POST", "/api/uploads/known", json!({ "hashes": [hash] })).await.ok(), json!({}));
+
+    let mut save = json!({ "key": "k".repeat(32), "parent": own, "name": "Å.rtfd", "entries": [
+        { "path": "Data", "kind": "folder" },
+        { "path": "Data/big", "kind": "file", "object": upload, "modified": 1_700_000_000_000i64 },
+        { "path": "Data/run", "kind": "file", "object": text["id"], "executable": true },
+        { "path": "empty", "kind": "file", "object": empty["id"] },
+        { "path": "Current", "kind": "link", "target": "Data/run" },
+    ] });
+    assert!(bob.call("POST", "/api/packages", save.clone()).await.status >= 400);
+    let done = ann.call("POST", "/api/packages", save.clone()).await.ok();
+    let item = &done["item"];
+    assert_eq!((&item["kind"], &item["size"]), (&json!("package"), &json!(big.len() + 4)));
+    assert_eq!(ann.call("POST", "/api/packages", save.clone()).await.ok()["item"]["id"], item["id"], "asking again changes nothing");
+    let id = item["id"].as_str().unwrap();
+    let list = ann.get(&format!("/api/items/{id}/manifest")).await.ok();
+    assert_eq!((&list["entries"][1]["hash"], &list["entries"][4]["target"]), (&hash, &json!("Data/run")));
+    let known = json!({ "hashes": [hash], "item": id });
+    assert_eq!(ann.call("POST", "/api/uploads/known", known.clone()).await.ok(), found, "the package has it now");
+    assert_eq!(bob.call("POST", "/api/uploads/known", known).await.status, 404);
+    let part = format!("/api/items/{id}/parts/{upload}");
+    assert!(ann.get(&part).await.body == big && bob.get(&part).await.status == 404);
+    assert_eq!(ann.get(&format!("/api/items/{id}/parts/{}", "0".repeat(32))).await.status, 404);
+    assert_eq!(ann.get(&format!("/api/items/{own}/children?name=%C3%A5.RTFD")).await.ok()["items"][0]["id"], id);
+
+    // A browser gets a file that a Mac can open.
+    let zip = ann.get(&format!("/api/items/{id}/content")).await;
+    assert_eq!(zip.headers["content-length"], zip.body.len().to_string());
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.zip"), &zip.body).unwrap();
+    let run = |command: &str, arguments: &[&str]| {
+        let done = std::process::Command::new(command).args(arguments).current_dir(dir.path()).output().unwrap();
+        assert!(done.status.success(), "{command}: {}", String::from_utf8_lossy(&[done.stdout, done.stderr].concat()));
+    };
+    let checkers: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
+        &[("ditto", &["-xk", "a.zip", "out"]), ("unzip", &["-tq", "a.zip"])]
+    } else {
+        &[("unzip", &["-q", "a.zip", "-d", "out"])]
+    };
+    checkers.iter().for_each(|(command, arguments)| run(command, arguments));
+    let out = dir.path().join("out/Å.rtfd");
+    assert!(fs::read(out.join("Data/big")).unwrap() == big && fs::read(out.join("empty")).unwrap().is_empty());
+    assert_eq!(fs::read_link(out.join("Current")).unwrap(), Path::new("Data/run"));
+    assert_eq!(fs::metadata(out.join("Data/run")).unwrap().permissions().mode() & 0o111, 0o111);
+
+    // Nothing that reaches outside is ever accepted.
+    save["key"] = json!("l".repeat(32));
+    save["entries"][3]["path"] = json!("../empty");
+    assert_eq!(ann.call("POST", "/api/packages", save).await.status, 400);
+    w.app.tidy().await.unwrap();
+    assert!(ann.get(&part).await.body == big, "tidying leaves it alone");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resource_fork_comes_along() {
+    let w = World::new().await;
+    let ann = w.mac("ann").await;
+    let own = ann.space("My Files").await;
+    let fork = ann.raw("POST", "/api/uploads/small", &[], "icon").await.ok();
+    let done = ann.upload(b"", json!({ "parent": own, "name": "Icon", "fork": fork["id"] })).await.ok();
+    assert_eq!(done["item"]["fork"], fork["hash"]);
+    let id = done["item"]["id"].as_str().unwrap();
+    assert_eq!(ann.get(&format!("/api/items/{id}/fork")).await.body, "icon");
+    let plain = ann.put(&own, "plain", b"x").await;
+    assert_eq!(ann.get(&format!("/api/items/{plain}/fork")).await.status, 404);
+}
+
+/// Whatever else wants an upload gone at the same moment, what was said to be
+/// saved is.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_saved_is_never_cleaned_up() {
+    let w = World::new().await;
+    let (ann, other) = (w.mac("ann").await, w.mac("ann").await);
+    let own = ann.space("My Files").await;
+    let (mut saved, mut refused) = (0, 0);
+    for n in 0..60 {
+        let small = ann.raw("POST", "/api/uploads/small", &[], format!("{n}")).await.ok()["id"].as_str().unwrap().to_owned();
+        let large = ann.call("POST", "/api/uploads", json!({ "size": 1 })).await.ok()["id"].as_str().unwrap().to_owned();
+        ann.raw("PUT", &format!("/api/uploads/{large}/parts/0"), &[], "x").await.ok();
+        let package = json!({ "key": format!("{n:032}"), "parent": own, "name": format!("p{n}"),
+            "entries": [{ "path": "a", "kind": "file", "object": small }] });
+        let file = json!({ "parent": own, "name": format!("f{n}") });
+        let commit = format!("/api/uploads/{large}/commit");
+        let cancel = format!("/api/uploads/{small}");
+        // Every other time by the housekeeping, as if they were days old, and at
+        // different moments of the save.
+        let remove = async {
+            if n % 2 == 0 {
+                w.app.db.run(|tx| Ok(tx.execute("UPDATE uploads SET created_at = 0", ())?)).await.unwrap();
+            }
+            tokio::time::sleep(std::time::Duration::from_micros(n * 100)).await;
+            if n % 2 == 0 { w.app.tidy().await.unwrap() } else { _ = other.raw("DELETE", &cancel, &[], "").await }
+        };
+        let (package, file, ()) = tokio::join!(ann.call("POST", "/api/packages", package), ann.call("POST", &commit, file), remove);
+        for (done, path) in [(package, format!("/parts/{small}")), (file, "/content".into())] {
+            if done.status != 200 {
+                assert!([410, 503].contains(&done.status), "{} {}", done.status, done.json());
+                refused += 1;
+                continue;
+            }
+            saved += 1;
+            let id = done.json()["item"]["id"].as_str().unwrap().to_owned();
+            assert_eq!(ann.get(&format!("/api/items/{id}{path}")).await.status, 200, "saved, but gone");
+        }
+    }
+    assert!(saved > 0 && refused > 0, "{saved} saved, {refused} refused: no race");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn uploads_are_checked_and_can_be_resumed() {
     let w = World::new().await;
     let (ann, bob) = (w.mac("ann").await, w.mac("bob").await);
@@ -400,7 +525,7 @@ async fn uploads_are_checked_and_can_be_resumed() {
     ann.raw("PUT", &part(0), &[], data[..CHUNK as usize].to_vec()).await.ok();
     assert_eq!(ann.raw("PUT", &part(1), &[], vec![0; 11]).await.status, 400, "too long");
     assert_eq!(ann.raw("PUT", &part(2), &[], vec![0; 1]).await.status, 400, "past the end");
-    assert_eq!(bob.raw("PUT", &part(1), &[], vec![0; 10]).await.status, 404, "someone else's");
+    assert_eq!(bob.raw("PUT", &part(1), &[], vec![0; 10]).await.status, 410, "someone else's");
     assert_eq!(commit().await.status, 400, "incomplete");
     assert_eq!(ann.get(&format!("/api/uploads/{id}")).await.ok()["received"], json!([0]));
     ann.raw("PUT", &part(1), &[], data[CHUNK as usize..].to_vec()).await.ok();
@@ -435,7 +560,7 @@ async fn sharing_reaches_group_members_and_ends_when_taken_away() {
     ann.call("PUT", &format!("/api/admin/spaces/{team}/members"), json!([])).await.ok();
     assert_eq!(bob.get(&format!("/api/items/{file}")).await.status, 404);
     let lost = bob.get(&format!("/api/changes?since={}", gained["cursor"].as_str().unwrap())).await.ok();
-    assert_eq!(lost["deleted"][0], team);
+    assert_eq!(lost["deleted"], json!([file, team]), "what was in it, and then the space");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -537,7 +662,7 @@ async fn a_backup_and_the_key_are_enough_to_start_again() {
     let raw = fs::read(w.dir.path().join("nas/backups").join(&name)).unwrap();
     assert!(!raw.windows(8).any(|w| w == b"kept.txt" || w == b"SQLite f"), "backups are encrypted");
     // Deleted after the backup, so its object must outlive it.
-    ann.call("DELETE", &format!("/api/items/{id}"), json!({})).await.ok();
+    ann.call("DELETE", &format!("/api/items/{id}?for_good=true"), json!({})).await.ok();
     w.app.tidy().await.unwrap();
 
     let new = tempfile::tempdir().unwrap();
