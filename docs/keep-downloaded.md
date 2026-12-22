@@ -14,7 +14,7 @@ The wish: mark some folders as downloaded to disk. On a new computer they should
 | **Can a new Mac get them by itself?** | **Yes**, without anyone opening the folder. For a folder that isn't at the top level, the app must ask macOS for it once. Many files take time: about 190 small ones a minute, and one level of folders a minute |
 | **Can changes made in Finder be noticed and synced?** | **Only if they are made with Filgruvan's own commands.** macOS says *that* something was downloaded or removed, never *who* wanted it. A click on Finder's cloud looks the same as macOS downloading by itself |
 
-**Recommendation: build it**, with two commands of Filgruvan's own in Finder's right-click menu:
+**Recommendation: build it**, on the [terms decided since](#decided), with two commands of Filgruvan's own in Finder's right-click menu:
 
 - **Keep Downloaded** marks the folder for this person, on all their Macs.
 - **Remove Download** takes the place of Finder's own. On a kept folder it also ends the keeping, on all their Macs.
@@ -279,13 +279,15 @@ Each step can go out alone, in this order. After step 3 folders are kept, but re
 5. **Low Power Mode and metered networks.**
 6. **A folder that can't be listed.** Others saw macOS [hold it back until the app says the error is solved](https://github.com/alecdwm/sshdrive/blob/972ad1c273c3bb3fb3f50de4a03b87890156bf70/docs/quirks/macos.md).
 
-**To decide:**
+## Decided
 
-1. **Should the choice count on all your Macs, or on each alone?** *Recommended: all, and a Mac can leave folders out.*
-2. **Should a new Mac start downloading without asking?** *Recommended: yes if it fits, and ask if it doesn't.*
-3. **May Filgruvan replace Finder's *Remove Download* with its own?** *Recommended: yes. Otherwise it fails on kept folders, and can't be synced.*
-4. **Should *Remove Download* on a kept folder end the keeping on all Macs, or only here?** *Recommended: all, as you asked for. The other Macs keep their files until they need the space.*
-5. **Is it enough that Finder's *Download Now* stays on this Mac?** *Recommended: yes. The alternative is guessing.*
+By the user on 22 December 2026, all as recommended:
+
+1. The choice counts on all of a person's Macs, and each Mac can leave folders out.
+2. A new Mac starts downloading without asking if the folders fit, and asks if they don't.
+3. Filgruvan replaces Finder's *Remove Download* with its own.
+4. *Remove Download* on a kept folder ends the keeping on all Macs. The others keep their files until they need the space.
+5. Finder's *Download Now* only affects the Mac it is used on.
 
 ## Limits of this study
 
