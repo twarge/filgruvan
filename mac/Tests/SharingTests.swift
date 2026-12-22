@@ -108,6 +108,12 @@ import Testing
         let made = try await bobs.create(Live.item(name, in: folder.id, .folder)).item
         try await isRecovered(made, nil)
         #expect(try await bobs.create(Live.item("b", in: made.id), Data("b".utf8)).item.parent == made.id)
+        // The system brings back the folder itself if there is something new in it.
+        let top = Live.item(folder.name, in: NSFileProviderItemIdentifier.rootContainer.rawValue, .folder)
+        let back = try await bobs.create(top, options: .deletionConflicted).item
+        try await isRecovered(back, nil)
+        #expect(back.name == folder.name)
+        #expect(try await bobs.create(Live.item("c", in: back.id), Data("c".utf8)).item.parent == back.id)
         // And Ann's are as they were.
         #expect(try await anns.fetch(file.id).0 == Data("x".utf8))
         #expect(try await anns.list(.init(folder.id)).count == 2)

@@ -130,7 +130,12 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
     ) -> Progress {
         let (template, contents) = (Handed(template), contents)
         return run(.file(.uploading)) { progress in
-            let server = try self.server(), template = template.value, parent = template.parentItemIdentifier.rawValue
+            let server = try self.server(), template = template.value
+            var parent = template.parentItemIdentifier.rawValue
+            // A shared folder or space that is gone, but had something in it that
+            // wasn't sent. The system brings it back for that.
+            if template.parentItemIdentifier == .rootContainer, options.contains(.deletionConflicted),
+                let spare = try await self.recovered(server) { parent = spare }
             do {
                 return try await self.create(server, template, in: parent, fields, contents, options, progress)
             } catch let problem as Problem where ["not_found", "forbidden"].contains(problem.code) {
@@ -164,7 +169,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         let kind = Self.kind(of: type, contents)
         guard let kind, !Exceptions.stayHere(template.filename) else { throw NSFileProviderError(.excludedFromSync) }
         let mayExist = options.contains(.mayAlreadyExist)
-        if template.parentItemIdentifier == .rootContainer {
+        if parent == NSFileProviderItemIdentifier.rootContainer.rawValue {
             let spaces = try await FolderEnumerator.spaces(server)
             guard kind == .folder, let same = spaces.first(where: { $0.isNamed(template.filename) }) else {
                 throw NSFileProviderError(.excludedFromSync)
