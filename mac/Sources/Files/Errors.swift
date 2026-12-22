@@ -23,6 +23,9 @@ func providerError(_ error: any Error) -> NSError {
         case "forbidden", "invalid": return provider(.cannotSynchronize)
         default: return provider(.serverUnreachable)
         }
+    case is Package.Unsuitable:
+        let info: [String: Any] = [NSLocalizedDescriptionKey: error.localizedDescription, NSUnderlyingErrorKey: error as NSError]
+        return NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.cannotSynchronize.rawValue, userInfo: info)
     case is URLError, is DecodingError:
         return provider(.serverUnreachable)
     case let error as NSError where [NSFileProviderErrorDomain, NSCocoaErrorDomain].contains(error.domain):

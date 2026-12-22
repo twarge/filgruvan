@@ -1,8 +1,12 @@
 import Foundation
 
-/// A space, folder or file, as the server describes it.
+/// A space, folder, file, link or package, as the server describes it.
 struct Item: Codable, Sendable, Equatable {
-    enum Kind: String, Codable, Sendable { case space, folder, file }
+    enum Kind: String, Codable, Sendable {
+        case space, folder, file, link, package
+        /// Whether other items can be in it.
+        var isFolder: Bool { self == .space || self == .folder }
+    }
     enum Role: String, Codable, Sendable { case viewer, editor }
 
     var id: String
@@ -23,6 +27,14 @@ struct Item: Codable, Sendable, Equatable {
     var shared: Bool
     /// An `Attributes`, which the server keeps without reading.
     var attributes: String?
+    /// Tells its contents from others, if the server knows.
+    var hash: String?
+    /// The hash of the resource fork, if there is one.
+    var fork: String?
+    /// Where a link points.
+    var target: String?
+    /// In the trash, but not in this person's Trash in Finder.
+    var hidden: Bool?
 }
 
 /// What a Mac knows about a file that other systems have no word for.
@@ -33,6 +45,10 @@ struct Attributes: Codable, Sendable, Equatable {
     var creator: UInt32?
     var hidden: Bool?
     var hidesExtension: Bool?
+    /// With `chmod`, that is. What someone may do in a space is another matter.
+    var readOnly: Bool?
+    /// Finder's kind of link, which is a file of its own.
+    var alias: Bool?
 
     init(_ text: String? = nil) {
         if let text, let read = try? JSONDecoder().decode(Self.self, from: Data(text.utf8)) { self = read }
@@ -72,18 +88,26 @@ struct Patch: Encodable, Sendable, Equatable {
     var created: Int64?
     var modified: Int64?
     var attributes: String?
+    /// Of a link.
+    var target: String?
 }
 
-/// Where an upload goes: a new revision of `item`, or a new file.
+/// Where new contents go, and all that changed with them: a new revision of
+/// `item`, or something new.
 struct Commit: Encodable, Sendable {
     var item: String?
     var base: Int64?
     var parent: String?
     var name: String?
+    /// Whether `item` is in the trash here. If it is there but not here, it
+    /// comes back out.
+    var trashed: Bool?
     var executable: Bool?
     var created: Int64?
     var modified: Int64?
     var attributes: String?
+    /// The upload with the resource fork.
+    var fork: String?
 }
 
 struct Committed: Decodable, Sendable {

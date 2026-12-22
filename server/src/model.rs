@@ -283,6 +283,49 @@ pub fn child(db: &Connection, access: &Access, id: &str, name: &str) -> Result<P
     Ok(Page { items: sibling(db, access, id, name)?.into_iter().collect(), next: None })
 }
 
+/// What one person has been deleting.
+#[derive(Debug, Serialize)]
+pub struct Deletions {
+    /// Files, also those in folders.
+    pub files: usize,
+    pub now: i64,
+}
+
+fn deleted_since(db: &Connection, access: &Access, since: i64) -> Result<Vec<Item>> {
+    let mut query = db.prepare_cached(&format!(
+        "{ITEM} WHERE n.trashed_at > ?2 AND n.trashed_by = ?3 AND n.space IN (SELECT value FROM json_each(?1))
+         ORDER BY n.trashed_at DESC"
+    ))?;
+    let rows = query.query_map((access.ids(), since, &access.user), |r| access.item(r))?;
+    Ok(rows.filter_map(|i| i.transpose()).collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn deletions(db: &Connection, access: &Access, since: i64) -> Result<Deletions> {
+    let mut count = db.prepare_cached(&format!(
+        "{SUBTREE} SELECT count(*) FROM down JOIN nodes n ON n.id = down.id WHERE n.kind != 'folder'"
+    ))?;
+    let mut files = 0;
+    for item in deleted_since(db, access, since)? {
+        files += count.query_row([&item.id], |r| r.get::<_, usize>(0))?;
+    }
+    Ok(Deletions { files, now: now() })
+}
+
+/// Takes it all back. Where to, `update` decides.
+pub fn undo_deletions(db: &Connection, access: &Access, since: i64) -> Result<usize> {
+    let gone = deleted_since(db, access, since)?;
+    let back = Patch { trashed: Some(false), ..Patch::default() };
+    let mut done = 0;
+    for item in gone {
+        match update(db, access, &item.id, &back) {
+            Ok(_) => done += 1,
+            Err(Error::Forbidden(_)) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(done)
+}
+
 #[derive(Debug, Serialize)]
 pub struct Trashed {
     #[serde(flatten)]
@@ -1600,6 +1643,26 @@ mod tests {
         w.ann(|db, x| update(db, x, &a.id, &trashed(true))).unwrap();
         let saved = w.put(&w.ann, 30, Commit { trashed: true, ..over(&a, w.ann(|db, x| item(db, x, &a.id)).unwrap().content_rev) }).unwrap();
         assert!(saved.item.trashed.is_some() && saved.item.size == 30);
+    }
+
+    #[test]
+    fn many_deletions_can_be_taken_back() {
+        let w = World::new();
+        let folder = w.folder(&w.own, "d");
+        let inner = w.folder(&folder.id, "e");
+        for name in ["1", "2", "3"] {
+            w.file(&inner.id, name);
+        }
+        let (alone, others) = (w.file(&w.own, "alone"), w.file(&w.team, "others"));
+        let since = now() - 1;
+        w.bob(|db, a| update(db, a, &others.id, &trashed(true))).unwrap();
+        w.ann(|db, a| update(db, a, &alone.id, &trashed(true))).unwrap();
+        w.ann(|db, a| delete(db, a, &folder.id, None, false)).unwrap();
+        assert_eq!(w.ann(|db, a| deletions(db, a, since)).unwrap().files, 4);
+        assert_eq!(w.ann(|db, a| deletions(db, a, now())).unwrap().files, 0);
+        assert_eq!(w.ann(|db, a| undo_deletions(db, a, since)).unwrap(), 2);
+        assert_eq!((w.names(&w.own), w.names(&inner.id).len()), (vec!["alone".to_owned(), "d".to_owned()], 3));
+        assert!(w.names(&w.team).is_empty());
     }
 
     #[test]

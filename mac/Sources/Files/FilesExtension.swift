@@ -75,7 +75,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
     ) -> Progress {
         run { _ -> any NSFileProviderItem & Sendable in
             if [.rootContainer, .trashContainer].contains(identifier) { return Container(identifier) }
-            return FileItem(try await self.server().item(identifier.rawValue))
+            return FileItem(try await self.server().visible(identifier.rawValue))
         } then: { result in
             switch result {
             case .success(let item): completionHandler(item, nil)
@@ -100,16 +100,23 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         }
     }
 
-    private func fetch(_ server: Server, _ id: String, _ progress: Progress) async throws -> (URL, Item) {
-        var item = try await server.item(id)
+    /// `old` is an earlier copy of a package, if there is one.
+    private func fetch(_ server: Server, _ id: String, _ progress: Progress, reusing old: URL? = nil) async throws -> (URL, Item) {
+        var item = try await server.visible(id)
         progress.totalUnitCount = max(item.size, 1)
         let file = try temporaryFile()
-        let revision = try await server.download(id, to: file, progress: progress)
+        if item.kind == .package {
+            return (file, try await server.download(package: id, to: file, reusing: old, progress: progress))
+        }
+        var revision = try await server.download(id, to: file, progress: progress)
         // Saved by someone in between: say which revision this really is.
-        if revision != item.contentRev { item = try await server.item(id) }
-        guard revision == item.contentRev else {
+        if revision != item.contentRev { item = try await server.visible(id) }
+        do {
+            if item.fork != nil, try await server.downloadFork(of: id, into: file) != revision { revision = -1 }
+            guard revision == item.contentRev else { throw NSFileProviderError(.serverUnreachable) }
+        } catch {
             try? FileManager.default.removeItem(at: file)
-            throw NSFileProviderError(.serverUnreachable)
+            throw error
         }
         return (file, item)
     }
@@ -145,54 +152,96 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         _ options: NSFileProviderCreateItemOptions, _ progress: Progress
     ) async throws -> Outcome {
         let type = template.contentType ?? .data
-        let isFolder = type.conforms(to: .directory)
-        // The server has no such thing as a link, and the top is for spaces.
-        guard !type.conforms(to: .symbolicLink), type.conforms(to: .data) || isFolder else {
-            throw NSFileProviderError(.excludedFromSync)
-        }
+        let kind = Self.kind(of: type, contents)
+        guard let kind, !Exceptions.stayHere(template.filename) else { throw NSFileProviderError(.excludedFromSync) }
         let mayExist = options.contains(.mayAlreadyExist)
         if template.parentItemIdentifier == .rootContainer {
             let spaces = try await FolderEnumerator.spaces(server)
-            guard isFolder, let same = spaces.first(where: { $0.isNamed(template.filename) }) else {
+            guard kind == .folder, let same = spaces.first(where: { $0.isNamed(template.filename) }) else {
                 throw NSFileProviderError(.excludedFromSync)
             }
             return Outcome(item: FileItem(same))
         }
         // Made and thrown away before it could be synced. Let it go.
         if template.parentItemIdentifier == .trashContainer { throw NSFileProviderError(.excludedFromSync) }
+        // Half of a library, or one that is written to all the time, is worth
+        // nothing. It stays on this Mac, and Finder says so.
+        if kind == .folder || kind == .package, Exceptions.isLibrary(template.filename) {
+            throw Package.Unsuitable(errorDescription: "“\(template.filename)” is a library that its app keeps changing. Syncing it could damage it.")
+        }
 
         let parent = template.parentItemIdentifier.rawValue
         let created = template.creationDate??.milliseconds
         let modified = template.contentModificationDate??.milliseconds
-        let attributes = Attributes().updated(from: template, fields)
+        var attributes = Attributes().updated(from: template, fields)
+        if type.conforms(to: .aliasFile) { attributes.alias = true }
         let details = attributes == Attributes() ? nil : attributes.text
 
-        if isFolder {
+        if kind == .folder {
             let folder = NewFolder(parent: parent, name: template.filename, created: created, modified: modified, attributes: details)
             do {
                 return Outcome(item: FileItem(try await server.call("POST", "/api/folders", body: folder, as: Item.self)))
             } catch let problem as Problem where problem.code == "name_taken" {
                 // Two folders of one name become one, wherever each was made.
-                guard let same = problem.item, same.kind != .file else { throw problem }
+                guard let same = problem.item, same.kind.isFolder else { throw problem }
                 return Outcome(item: FileItem(same))
             }
         }
 
-        if mayExist, let same = try await server.child(of: parent, named: template.filename), same.kind == .file {
-            // Without contents this is only a name the system remembers. With
-            // them, the same size and date are good evidence of the same file.
-            let size = try contents.map { try $0.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0 }
-            if size == nil || (Int64(size!) == same.size && modified == same.modified) { return Outcome(item: FileItem(same)) }
-        } else if mayExist, contents == nil {
-            return Outcome(item: nil)
+        if kind == .link {
+            guard let target = template.symlinkTargetPath ?? nil else { throw NSFileProviderError(.cannotSynchronize) }
+            let link = NewLink(parent: parent, name: template.filename, target: target, created: created, modified: modified, attributes: details)
+            do {
+                return Outcome(item: FileItem(try await server.call("POST", "/api/links", body: link, as: Item.self)))
+            } catch let problem as Problem where problem.code == "name_taken" {
+                guard let same = problem.item, same.target == target else { throw problem }
+                return Outcome(item: FileItem(same))
+            }
         }
 
-        let executable = template.fileSystemFlags?.contains(.userExecutable) ?? false
-        let upload = try await server.upload(contents, progress: progress)
+        if mayExist {
+            let same = try await server.child(of: parent, named: template.filename)
+            // Without contents this is only a name the system remembers.
+            guard let contents else { return Outcome(item: same.flatMap { $0.kind == kind ? FileItem($0) : nil }) }
+            if let same, try await server.holds(same, contents) { return Outcome(item: FileItem(same)) }
+        }
+        // Never a package without what is in it.
+        if kind == .package, contents == nil { throw NSFileProviderError(.cannotSynchronize) }
+
+        let executable = kind == .file && template.fileSystemFlags?.contains(.userExecutable) ?? false
         let commit = Commit(
             parent: parent, name: template.filename, executable: executable, created: created, modified: modified,
             attributes: details)
-        return Outcome(item: FileItem(try await server.commit(upload, commit).item))
+        do {
+            return Outcome(item: FileItem(try await send(server, kind, contents, commit, progress).item))
+        } catch let problem as Problem where problem.code == "name_taken" {
+            // It may be this very file, if the answer to an earlier try got lost.
+            guard let same = problem.item, let contents, try await server.holds(same, contents) else { throw problem }
+            return Outcome(item: FileItem(same))
+        }
+    }
+
+    /// What the server calls it. None if it has no such thing.
+    static func kind(of type: UTType, _ contents: URL?) -> Item.Kind? {
+        if type.conforms(to: .symbolicLink) { return .link }
+        if type.conforms(to: .package) { return .package }
+        // Contents make a document of a folder, whatever its type.
+        let isFolder = (try? contents?.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        if isFolder { return .package }
+        if type.conforms(to: .directory) { return .folder }
+        return type.conforms(to: .data) ? .file : nil
+    }
+
+    /// Sends contents, with all that comes with them, to be saved as one.
+    private func send(_ server: Server, _ kind: Item.Kind, _ contents: URL?, _ commit: Commit, _ progress: Progress) async throws -> Committed {
+        if kind == .package {
+            guard let contents else { throw NSFileProviderError(.cannotSynchronize) }
+            return try await server.commit(package: contents, commit, progress: progress)
+        }
+        var commit = commit
+        if let contents, let fork = Disk.fork(of: contents) { commit.fork = try await server.uploadWhole(fork.url, fork.size).id }
+        let upload = try await server.upload(contents, progress: progress)
+        return try await server.commit(upload, commit)
     }
 
     func modifyItem(
@@ -217,12 +266,24 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
     ) async throws -> Outcome {
         let id = item.itemIdentifier.rawValue
         var current = try await server.item(id)
+        if fields.contains(.filename), item.filename != current.name, Exceptions.stayHere(item.filename) {
+            throw NSFileProviderError(.excludedFromSync)
+        }
         // Asked again for only these, the system learns to stop asking.
         let pending = fields.intersection(.unsupported)
-        let patch = Self.patch(current, item, fields)
+        var patch = Self.patch(current, item, fields)
 
-        guard fields.contains(.contents) else {
-            if patch != Patch() { current = try await server.call("PATCH", "/api/items/\(id)", body: patch, as: Item.self) }
+        guard fields.contains(.contents), current.kind != .link else {
+            // Someone else threw it away, and it wasn't put anywhere here.
+            if current.hidden == true, patch.trashed != false { throw NSFileProviderError(.noSuchItem) }
+            do {
+                if patch != Patch() { current = try await server.change(id, patch) }
+            } catch let problem as Problem where problem.code == "cycle" {
+                // Two moves, one on each side, that would have put two folders
+                // inside each other. The answer says where this one stays.
+                patch.parent = nil
+                if patch != Patch() { current = try await server.change(id, patch) }
+            }
             return Outcome(item: FileItem(current), pending: pending)
         }
 
@@ -230,19 +291,15 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         if #available(macOS 26, *), options.contains(.failOnConflict), base != current.contentRev {
             throw NSFileProviderError(.localVersionConflictingWithServer)
         }
-        // A new name and new contents belong together, so neither shows
-        // before the contents have arrived.
-        let upload = try await server.upload(contents, progress: progress)
-        do {
-            if patch != Patch() { try await server.call("PATCH", "/api/items/\(id)", body: patch, as: Item.self) }
-        } catch {
-            server.discard(upload)
-            throw error
-        }
-        // If someone else saved meanwhile, theirs keeps the name and this
-        // becomes a copy beside it, which arrives as a change like any other.
-        let done = try await server.commit(
-            upload, Commit(item: id, base: base, modified: item.contentModificationDate??.milliseconds))
+        // The new name and all else belong with the new contents, so the server
+        // decides on them together. If someone else saved meanwhile, theirs
+        // stays as it is, and this becomes a copy beside it, which arrives as
+        // a change like any other.
+        let commit = Commit(
+            item: id, base: base, parent: patch.parent, name: patch.name, trashed: item.parentItemIdentifier == .trashContainer,
+            executable: patch.executable, created: patch.created, modified: item.contentModificationDate??.milliseconds,
+            attributes: patch.attributes)
+        let done = try await send(server, current.kind, contents, commit, progress)
         return Outcome(item: FileItem(done.item), pending: pending, fetch: done.conflictCopy != nil)
     }
 
@@ -274,6 +331,9 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             let old = Attributes(current.attributes), new = old.updated(from: item, fields)
             if new != old { patch.attributes = new.text }
         }
+        if fields.contains(.contents), current.kind == .link, let target = item.symlinkTargetPath ?? nil, target != current.target {
+            patch.target = target
+        }
         return patch
     }
 
@@ -287,22 +347,43 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             let server = try self.server(), id = identifier.rawValue
             do {
                 let item = try await server.item(id)
-                if item.kind != .file, !options.contains(.recursive) {
+                if item.kind.isFolder, !options.contains(.recursive) {
                     let inside = try await server.call("GET", "/api/items/\(id)/children", query: ["limit": "1"], as: Page.self)
                     if !inside.items.isEmpty { throw NSFileProviderError(.directoryNotEmpty) }
                 }
-                // Another Mac saved it since: what's new shouldn't vanish unseen.
-                if item.kind == .file, let base, base != item.contentRev {
-                    throw NSFileProviderError(.deletionRejected)
-                }
-                try await server.call("DELETE", "/api/items/\(id)")
+                // If another Mac saved it since, what's new shouldn't vanish
+                // unseen. What is new inside a folder goes with it, into a
+                // trash on the web: nothing outside of a trash is ever deleted
+                // for good from here.
+                let query = item.kind.isFolder ? nil : base.map { ["base": "\($0)"] }
+                try await server.call("DELETE", "/api/items/\(id)", query: query ?? [:])
             } catch let problem as Problem where problem.code == "not_found" {
                 // Gone already, which is what was wanted.
-            } catch let problem as Problem where problem.code == "forbidden" {
+            } catch let problem as Problem where ["forbidden", "changed"].contains(problem.code) {
                 throw NSFileProviderError(.deletionRejected)
             }
         } then: { result in
             if case .failure(let error) = result { completionHandler(error) } else { completionHandler(nil) }
+        }
+    }
+}
+
+// MARK: - Fetching what changed
+
+extension FilesExtension: NSFileProviderIncrementalContentFetching {
+    /// Lets a large package of which little changed come quickly.
+    func fetchContents(
+        for identifier: NSFileProviderItemIdentifier, version: NSFileProviderItemVersion?, usingExistingContentsAt old: URL,
+        existingVersion: NSFileProviderItemVersion, request: NSFileProviderRequest,
+        completionHandler: @escaping (URL?, NSFileProviderItem?, (any Error)?) -> Void
+    ) -> Progress {
+        run(.file(.downloading)) { progress in
+            try await self.fetch(self.server(), identifier.rawValue, progress, reusing: old)
+        } then: { result in
+            switch result {
+            case .success(let (file, item)): completionHandler(file, FileItem(item), nil)
+            case .failure(let error): completionHandler(nil, nil, error)
+            }
         }
     }
 }
@@ -319,11 +400,11 @@ extension FilesExtension: NSFileProviderPartialContentFetching {
         let wanted = FileItem.revision(of: version)
         return run(.file(.downloading)) { progress -> (URL, Item, Range<Int64>) in
             let server = try self.server(), id = identifier.rawValue
-            let item = try await server.item(id)
+            let item = try await server.visible(id)
             let strict = options.contains(.strictVersioning)
             if strict, item.contentRev != wanted { throw NSFileProviderError(.versionNoLongerAvailable) }
             let range = Self.widen(minimalRange, to: alignment, size: item.size)
-            if range == 0..<item.size {
+            if range == 0..<item.size || item.kind == .package || item.fork != nil {
                 let (file, item) = try await self.fetch(server, id, progress)
                 if strict, item.contentRev != wanted { throw NSFileProviderError(.versionNoLongerAvailable) }
                 return (file, item, 0..<item.size)
@@ -426,18 +507,55 @@ struct NewFolder: Encodable, Sendable {
     let parent: String, name: String, created: Int64?, modified: Int64?, attributes: String?
 }
 
+struct NewLink: Encodable, Sendable {
+    let parent: String, name: String, target: String, created: Int64?, modified: Int64?, attributes: String?
+}
+
+/// What doesn't belong on a server.
+enum Exceptions {
+    /// Files that only mean something on this Mac: the marks that Office and
+    /// LibreOffice leave beside an open document, halves of a save, and what
+    /// someone has named to be left alone, as for iCloud Drive.
+    static func stayHere(_ name: String) -> Bool {
+        name.hasPrefix("~$") || name.hasPrefix(".~lock.") || name.lowercased().hasSuffix(".nosync") || name == ".DS_Store"
+            || name.contains(/\.sb-[0-9a-f]{8}-[A-Za-z0-9]{6}$/)
+    }
+
+    private static let libraries: Set = [
+        "photoslibrary", "photolibrary", "migratedphotolibrary", "aplibrary", "musiclibrary", "tvlibrary", "imovielibrary", "theater",
+        "fcpbundle", "fcpcache", "sparsebundle", "vmwarevm", "pvm", "utm", "backupbundle",
+    ]
+
+    /// Databases in the shape of a package, and disks of other computers.
+    static func isLibrary(_ name: String) -> Bool { libraries.contains((name as NSString).pathExtension.lowercased()) }
+}
+
 extension Server {
     func item(_ id: String) async throws -> Item { try await call("GET", "/api/items/\(id)", as: Item.self) }
 
+    /// One that this person's Mac should have.
+    func visible(_ id: String) async throws -> Item {
+        let item = try await item(id)
+        if item.hidden == true { throw NSFileProviderError(.noSuchItem) }
+        return item
+    }
+
+    func change(_ id: String, _ patch: Patch) async throws -> Item {
+        try await call("PATCH", "/api/items/\(id)", body: patch, as: Item.self)
+    }
+
+    /// Whether an item has the very contents of a file or package here.
+    func holds(_ item: Item, _ contents: URL) async throws -> Bool {
+        let isPackage = try contents.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+        guard item.kind == (isPackage ? .package : .file) else { return false }
+        if isPackage { return Package.isSame(try Package.list(contents).entries, try await manifest(item.id).entries) }
+        guard try Disk.status(contents).st_size == item.size, let hash = item.hash, try Disk.hash(contents) == hash else { return false }
+        return try Disk.fork(of: contents).map { try Disk.hash($0.url) } == item.fork
+    }
+
     /// The one with this name, if there is one.
     func child(of parent: String, named name: String) async throws -> Item? {
-        var query = ["limit": "2000"]
-        while true {
-            let page = try await call("GET", "/api/items/\(parent)/children", query: query, as: Page.self)
-            if let found = page.items.first(where: { $0.isNamed(name) }) { return found }
-            guard let next = page.next else { return nil }
-            query["after"] = next
-        }
+        try await call("GET", "/api/items/\(parent)/children", query: ["name": name], as: Page.self).items.first
     }
 }
 

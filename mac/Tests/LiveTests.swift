@@ -168,6 +168,222 @@ import UniformTypeIdentifiers
         #expect(try await server.call("GET", "/api/search", query: ["q": name], as: [Item].self).map(\.id) == [made.id])
     }
 
+    // MARK: Packages
+
+    @Test func aPackageGoesThereAndBackWhole() async throws {
+        let folder = try await folder()
+        let package = try Live.package()
+        let made = try await driver.create(Live.item("Text.rtfd", in: folder, .package), at: package)
+        #expect(made.item.kind == .package && made.item.size > Int64(Server.partSize))
+        #expect(try await driver.list(.init(folder)).count == 1)
+        let (back, item) = try await driver.fetchFile(made.item.id)
+        #expect(item == made.item)
+        let (sent, got) = (try Package.list(package).entries, try Package.list(back).entries)
+        #expect(sent.count == 9 && Package.isSame(sent, got))
+        for (one, other) in zip(sent, got) {
+            #expect(one.path == other.path && (one.kind == .link || one.modified == other.modified))
+            // The system may add marks of its own, but nothing is missing.
+            let (a, b) = (Attributes(one.attributes), Attributes(other.attributes))
+            #expect((a.extended ?? [:]).allSatisfy { b.extended?[$0] == $1 } && a.hidden == b.hidden && a.readOnly == b.readOnly, "\(one.path)")
+        }
+    }
+
+    @Test func aPackageChangesAsOne() async throws {
+        let folder = try await folder()
+        let package = try Live.package()
+        let first = try await driver.create(Live.item("Text.rtfd", in: folder, .package), at: package).item
+        // One small file changes. The large one isn't sent again.
+        try Data("changed".utf8).write(to: package.appending(path: "TXT.rtf"))
+        try FileManager.default.removeItem(at: package.appending(path: "Contents/run"))
+        let second = try await driver.modify(first, from: first, .contents, at: package).item
+        #expect(second.id == first.id && second.contentRev > first.contentRev)
+        let (one, two) = (try await server.manifest(first.id, version: oldest(first.id)).entries, try await server.manifest(first.id).entries)
+        #expect(one.first { $0.path == "Contents/large" }?.object == two.first { $0.path == "Contents/large" }?.object)
+        #expect(two.count == one.count - 1)
+        // Building on an earlier copy gives the same.
+        let old = try await driver.fetchFile(first.id).0
+        try Data("local".utf8).write(to: old.appending(path: "TXT.rtf"))
+        let (back, _) = try await driver.fetchFile(first.id, reusing: old)
+        #expect(Package.isSame(try Package.list(back).entries, two))
+
+        // This Mac hasn't heard of the second and saves too.
+        try Data("mine".utf8).write(to: package.appending(path: "TXT.rtf"))
+        let mine = try await driver.modify(first, from: first, .contents, at: package)
+        #expect(mine.fetch && mine.item.contentRev == second.contentRev)
+        let copy = try #require(try await driver.list(.init(folder)).first { $0.id != first.id })
+        #expect(copy.kind == .package && copy.name.contains("conflicted copy") && copy.name.hasSuffix(".rtfd"))
+        #expect(try Data(contentsOf: await driver.fetchFile(copy.id).0.appending(path: "TXT.rtf")) == Data("mine".utf8))
+    }
+
+    private func oldest(_ id: String) async throws -> String {
+        struct Version: Decodable, Sendable { let id: String }
+        return try #require(try await server.call("GET", "/api/items/\(id)/versions", as: [Version].self).last).id
+    }
+
+    @Test func aPackageThatIsBeingWrittenIsNeverSentHalf() async throws {
+        let folder = try await folder()
+        let package = try Live.package(large: Server.partSize * 6)
+        // As an app would that saves in place: both files have to match.
+        func write(_ n: Int) throws {
+            for name in ["TXT.rtf", "Contents/pair"] { try Data("\(n)".utf8).write(to: package.appending(path: name)) }
+        }
+        try write(0)
+        let writer = Task {
+            for n in 1...40 {
+                try write(n)
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        }
+        let made = try await driver.create(Live.item("Busy.rtfd", in: folder, .package), at: package).item
+        try await writer.value
+        let back = try await driver.fetchFile(made.id).0
+        #expect(try Data(contentsOf: back.appending(path: "TXT.rtf")) == Data(contentsOf: back.appending(path: "Contents/pair")))
+    }
+
+    @Test func aPackageComesWithEverythingOrNotAtAll() async throws {
+        let folder = try await folder()
+        // The system once gave a package without contents, and an empty
+        // folder took its place.
+        await #expect(throws: NSFileProviderError(.cannotSynchronize)) { try await driver.create(Live.item("A.rtfd", in: folder, .package)) }
+        let package = try Live.package()
+        for name in ["Photos.photoslibrary", "Film.fcpbundle"] {
+            await #expect(throws: NSFileProviderError(.cannotSynchronize)) { try await driver.create(Live.item(name, in: folder, .package), at: package) }
+        }
+        mkfifo(package.appending(path: "pipe").path, 0o600)
+        await #expect(throws: NSFileProviderError(.cannotSynchronize)) { try await driver.create(Live.item("B.rtfd", in: folder, .package), at: package) }
+        unlink(package.appending(path: "pipe").path)
+        #expect(try await driver.list(.init(folder)).isEmpty)
+
+        let there = try await driver.create(Live.item("C.rtfd", in: folder, .package), at: package).item
+        #expect(try await driver.create(there, at: package, options: .mayAlreadyExist).item.id == there.id)
+        #expect(try await driver.create(there, at: package).item.id == there.id, "an answer that got lost")
+        try Data("other".utf8).write(to: package.appending(path: "TXT.rtf"))
+        await #expect(throws: NSFileProviderError(.filenameCollision)) { try await driver.create(there, at: package, options: .mayAlreadyExist) }
+    }
+
+    @Test func aPackageOfManySmallFiles() async throws {
+        let package = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        for n in 0..<500 {
+            let folder = package.appending(path: "d\(n / 50)")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data("\(n % 400)".utf8).write(to: folder.appending(path: "\(n)"))
+        }
+        let made = try await driver.create(Live.item("Many.xcodeproj", in: folder(), .package), at: package).item
+        let back = try await driver.fetchFile(made.id).0
+        #expect(Package.isSame(try Package.list(package).entries, try Package.list(back).entries))
+    }
+
+    // MARK: Links, forks and the like
+
+    @Test func linksStayLinks() async throws {
+        let folder = try await folder()
+        var link = Live.item("latest", in: folder, .link)
+        link.target = "../../v2/x"
+        let made = try await driver.create(link).item
+        #expect(made.kind == .link && made.target == link.target)
+        #expect(try await driver.create(link).item.id == made.id)
+        var turned = made
+        turned.target = "v3"
+        #expect(try await driver.modify(turned, from: made, .contents).item.target == "v3")
+    }
+
+    @Test func resourceForksComeAlong() async throws {
+        let file = try Live.file(Data("data".utf8)), fork = Live.random(Server.partSize + 5000)
+        try Disk.setFork(of: file, from: Live.file(fork))
+        let folder = try await folder()
+        let made = try await driver.create(Live.item("Font", in: folder), at: file).item
+        #expect(made.size == 4 && made.fork != nil)
+        let back = try await driver.fetchFile(made.id).0
+        #expect(try Data(contentsOf: back) == Data("data".utf8))
+        #expect(try Data(contentsOf: #require(Disk.fork(of: back)).url) == fork)
+        #expect(try await driver.create(made, at: file, options: .mayAlreadyExist).item.id == made.id)
+        // Without the fork it is another file.
+        await #expect(throws: NSFileProviderError(.filenameCollision)) { try await driver.create(made, Data("data".utf8), options: .mayAlreadyExist) }
+        #expect(try await driver.modify(made, from: made, .contents, Data("data".utf8)).item.fork == nil)
+    }
+
+    // MARK: Nothing gets lost
+
+    @Test func theSameSizeAndDateAreNotTheSameFile() async throws {
+        let there = try await driver.create(Live.item("a.txt", in: folder()), Data("same".utf8)).item
+        await #expect(throws: NSFileProviderError(.filenameCollision)) { try await driver.create(there, Data("else".utf8), options: .mayAlreadyExist) }
+    }
+
+    @Test func aStaleSaveKeepsItsNameAndLooksToItself() async throws {
+        let folder = try await folder()
+        var attributes = Attributes()
+        attributes.tags = Data([7])
+        let first = try await driver.create(Live.item("a.txt", in: folder), Data("first".utf8)).item
+        var tagged = first
+        (tagged.attributes, tagged.executable) = (attributes.text, true)
+        tagged = try await driver.modify(tagged, from: first, [.tagData, .fileSystemFlags]).item
+        _ = try await driver.modify(tagged, from: tagged, .contents, Data("theirs".utf8))
+        var mine = tagged
+        mine.name = "b.txt"
+        let done = try await driver.modify(mine, from: tagged, [.contents, .filename], Data("mine".utf8))
+        #expect(done.fetch && done.item.name == "a.txt")
+        let copy = try #require(try await driver.list(.init(folder)).first { $0.id != first.id })
+        #expect(copy.name.hasPrefix("b (") && copy.executable && Attributes(copy.attributes).tags == Data([7]))
+        #expect(copy.created == first.created)
+    }
+
+    @Test func savingBringsBackWhatWasThrownAway() async throws {
+        let folder = try await folder()
+        let file = try await driver.create(Live.item("a.txt", in: folder), Data("x".utf8)).item
+        _ = try await server.change(folder, Patch(trashed: true))
+        let saved = try await driver.modify(file, from: file, .contents, Data("y".utf8)).item
+        #expect(saved.trashed == nil && saved.parent != folder)
+        // In the trash here too, it stays there.
+        var binned = try await server.change(saved.id, Patch(trashed: true))
+        binned.modified += 1
+        #expect(try await driver.modify(binned, from: binned, .contents, Data("z".utf8)).item.trashed != nil)
+        try await driver.delete(saved.id)
+    }
+
+    @Test func deletingAFolderKeepsWhatOthersPutThere() async throws {
+        let folder = try await folder()
+        let old = try await driver.create(Live.item("old.txt", in: folder), Data("x".utf8)).item
+        let newer = try await driver.modify(old, from: old, .contents, Data("newer".utf8)).item
+        await #expect(throws: NSFileProviderError(.deletionRejected)) { try await driver.delete(old.id, seen: old) }
+        try await driver.delete(folder, options: .recursive)
+        try await driver.delete(folder, options: .recursive) // Again, as after a crash.
+        await #expect(throws: NSFileProviderError(.noSuchItem)) { try await driver.see(folder) }
+        #expect(try await driver.list(.trashContainer).allSatisfy { $0.id != folder })
+        // The web still has it.
+        #expect(try await server.call("GET", "/api/trash", query: ["all": "true"], as: [Item].self).contains { $0.id == folder })
+        _ = try await server.change(folder, Patch(trashed: false))
+        #expect(try await driver.fetch(newer.id).0 == Data("newer".utf8))
+    }
+
+    @Test func foldersThatWouldGoInsideEachOther() async throws {
+        let top = try await folder()
+        let (a, b) = (try await driver.create(Live.item("a", in: top, .folder)).item, try await driver.create(Live.item("b", in: top, .folder)).item)
+        _ = try await server.change(b.id, Patch(parent: a.id))
+        var moved = a
+        (moved.parent, moved.name) = (b.id, "c")
+        let done = try await driver.modify(moved, from: a, [.parentItemIdentifier, .filename]).item
+        #expect(done.parent == top && done.name == "c")
+    }
+
+    @Test func officesMarksStayHere() async throws {
+        let folder = try await folder()
+        await #expect(throws: NSFileProviderError(.excludedFromSync)) { try await driver.create(Live.item("~$a.docx", in: folder), Data("x".utf8)) }
+        let file = try await driver.create(Live.item("Strasse", in: folder), Data("x".utf8)).item
+        await #expect(throws: NSFileProviderError(.filenameCollision)) { try await driver.create(Live.item("Straße", in: folder), Data("y".utf8)) }
+        var away = file
+        away.name = "Strasse.nosync"
+        await #expect(throws: NSFileProviderError(.excludedFromSync)) { try await driver.modify(away, from: file, .filename) }
+    }
+
+    @Test func countsWhatWasDeleted() async throws {
+        let folder = try await folder()
+        for n in 0..<3 { _ = try await driver.create(Live.item("\(n)", in: folder), Data("x".utf8)) }
+        let since = try await server.deletions(since: 0).now
+        try await driver.delete(folder, options: .recursive)
+        #expect(try await server.deletions(since: since).files >= 3)
+        #expect(try await server.deletions(since: since + 3_600_000).files == 0)
+    }
+
     /// A new folder for each test, in the personal space.
     private func folder() async throws -> String {
         let space = try #require(try await driver.list(.rootContainer).first).id
@@ -195,6 +411,27 @@ enum Live {
         return data
     }
 
+    /// With one of everything a package can have in it.
+    static func package(large: Int = Server.partSize + 77) throws -> URL {
+        let package = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let files = FileManager.default, inside = package.appending(path: "Contents")
+        try files.createDirectory(at: inside.appending(path: "empty folder"), withIntermediateDirectories: true)
+        try Data("text".utf8).write(to: package.appending(path: "TXT.rtf"))
+        try random(large).write(to: inside.appending(path: "large"))
+        try Data("#!/bin/sh".utf8).write(to: inside.appending(path: "run"))
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: inside.appending(path: "run").path)
+        try Data().write(to: inside.appending(path: "Å nothing"))
+        try Data("fork".utf8).write(to: inside.appending(path: "forked"))
+        try Disk.setFork(of: inside.appending(path: "forked"), from: file(Data("rsrc".utf8)))
+        let locked = inside.appending(path: "locked")
+        try Data("fork".utf8).write(to: locked)
+        let tag = [UInt8]("tags".utf8)
+        setxattr(locked.path, "com.apple.metadata:_kMDItemUserTags", tag, tag.count, 0, 0)
+        try files.setAttributes([.posixPermissions: 0o444, .modificationDate: Date(milliseconds: 1_500_000_000_123)], ofItemAtPath: locked.path)
+        try files.createSymbolicLink(atPath: package.appending(path: "Current").path, withDestinationPath: "Contents/run")
+        return package
+    }
+
     static func file(_ data: Data) throws -> URL {
         let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
         try data.write(to: url)
@@ -207,8 +444,11 @@ struct Answered: Sendable { let item: Item, pending: NSFileProviderItemFields, f
 /// The system's calls, with `async` for their completion handlers.
 extension FilesExtension {
     func create(_ item: Item, _ data: Data? = nil, options: NSFileProviderCreateItemOptions = []) async throws -> Answered {
-        let file = try data.map(Live.file)
-        return try await withCheckedThrowingContinuation { done in
+        try await create(item, at: data.map(Live.file), options: options)
+    }
+
+    func create(_ item: Item, at file: URL?, options: NSFileProviderCreateItemOptions = []) async throws -> Answered {
+        try await withCheckedThrowingContinuation { done in
             _ = createItem(basedOn: FileItem(item), fields: Live.fields, contents: file, options: options, request: .init()) { item, pending, fetch, error in
                 done.resume(with: Self.result(error, (item as? FileItem).map { Answered(item: $0.item, pending: pending, fetch: fetch) }))
             }
@@ -218,8 +458,13 @@ extension FilesExtension {
     func modify(
         _ item: Item, from old: Item, _ fields: NSFileProviderItemFields, _ data: Data? = nil, options: NSFileProviderModifyItemOptions = []
     ) async throws -> Answered {
-        let file = try data.map(Live.file)
-        return try await withCheckedThrowingContinuation { done in
+        try await modify(item, from: old, fields, at: data.map(Live.file), options: options)
+    }
+
+    func modify(
+        _ item: Item, from old: Item, _ fields: NSFileProviderItemFields, at file: URL?, options: NSFileProviderModifyItemOptions = []
+    ) async throws -> Answered {
+        try await withCheckedThrowingContinuation { done in
             _ = modifyItem(
                 FileItem(item), baseVersion: FileItem(old).itemVersion, changedFields: fields, contents: file, options: options, request: .init()
             ) { item, pending, fetch, error in
@@ -229,10 +474,28 @@ extension FilesExtension {
     }
 
     func fetch(_ id: String) async throws -> (Data, Item) {
+        let (file, item) = try await fetchFile(id)
+        return (try Data(contentsOf: file), item)
+    }
+
+    func fetchFile(_ id: String, reusing old: URL? = nil) async throws -> (URL, Item) {
         try await withCheckedThrowingContinuation { done in
-            _ = fetchContents(for: .init(id), version: nil, request: .init()) { file, item, error in
-                done.resume(with: Self.result(error, file.flatMap { try? Data(contentsOf: $0) }.map { ($0, (item as! FileItem).item) }))
+            let answer = { @Sendable (file: URL?, item: (any NSFileProviderItem)?, error: (any Error)?) in
+                done.resume(with: Self.result(error, file.map { ($0, (item as! FileItem).item) }))
             }
+            if let old {
+                let version = NSFileProviderItemVersion()
+                _ = fetchContents(
+                    for: .init(id), version: nil, usingExistingContentsAt: old, existingVersion: version, request: .init(), completionHandler: answer)
+            } else {
+                _ = fetchContents(for: .init(id), version: nil, request: .init(), completionHandler: answer)
+            }
+        }
+    }
+
+    func see(_ id: String) async throws -> Item {
+        try await withCheckedThrowingContinuation { done in
+            _ = item(for: .init(id), request: .init()) { item, error in done.resume(with: Self.result(error, (item as? FileItem)?.item)) }
         }
     }
 
@@ -247,10 +510,10 @@ extension FilesExtension {
         }
     }
 
-    func delete(_ id: String) async throws {
+    func delete(_ id: String, seen item: Item? = nil, options: NSFileProviderDeleteItemOptions = []) async throws {
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
-            let version = NSFileProviderItemVersion(contentVersion: Data("1".utf8), metadataVersion: Data())
-            _ = deleteItem(identifier: .init(id), baseVersion: version, options: [], request: .init()) { error in
+            let version = item.map { FileItem($0).itemVersion } ?? NSFileProviderItemVersion()
+            _ = deleteItem(identifier: .init(id), baseVersion: version, options: options, request: .init()) { error in
                 done.resume(with: Self.result(error, ()))
             }
         }

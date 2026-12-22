@@ -44,6 +44,7 @@ pub fn routes() -> Router<App> {
         .route("/api/links", post(create_link))
         .route("/api/packages", packages)
         .route("/api/trash", get(trash).delete(empty_trash))
+        .route("/api/deletions", get(deletions).delete(undo_deletions))
         .route("/api/search", get(search))
         .route("/api/changes", get(changes))
         .route("/api/history/{id}", get(moment))
@@ -197,6 +198,30 @@ async fn empty_trash(State(app): State<App>, session: Session, client: Client) -
     })
     .await?;
     Ok(Json(json!({ "deleted": count })))
+}
+
+#[derive(Deserialize)]
+struct SinceQuery {
+    since: i64,
+}
+
+/// How much someone has deleted lately, for a Mac to ask whether they meant to.
+async fn deletions(
+    State(app): State<App>, session: Session, Query(q): Query<SinceQuery>,
+) -> Result<Json<model::Deletions>> {
+    with_access(&app, &session, move |db, a| model::deletions(db, a, q.since)).await.map(Json)
+}
+
+async fn undo_deletions(
+    State(app): State<App>, session: Session, client: Client, Query(q): Query<SinceQuery>,
+) -> Result<Json<Value>> {
+    let user = session.user.id.clone();
+    let count = with_access(&app, &session, move |db, a| {
+        let count = model::undo_deletions(db, a, q.since)?;
+        db::audit(db, Some(&user), "restore", &format!("{count} items"), &client.0)?;
+        Ok(count)
+    });
+    Ok(Json(json!({ "restored": count.await? })))
 }
 
 #[derive(Deserialize)]

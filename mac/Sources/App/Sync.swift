@@ -46,6 +46,7 @@ final class Sync {
     private(set) var past: (id: String?, turn: Int)?
     private var listening: Task<Void, Never>?
     private var manager: NSFileProviderManager?
+    private let deletions = Deletions()
     private static let log = Logger(subsystem: "com.twarge.filgruvan", category: "sync")
 
     init() {
@@ -150,6 +151,7 @@ final class Sync {
         } catch {
             Self.log.error("The system wasn't told of a change: \(error)")
         }
+        if let account { deletions.look(account.server) }
     }
 
     /// Whether the user lets the system show these files. A new place has to
@@ -196,6 +198,62 @@ final class Sync {
         else { return }
         NSWorkspace.shared.open(url)
     }
+}
+
+/// Asks whether someone meant it when a great many files go at once, say
+/// because a script went wrong. They are in the trash either way, but one
+/// that nobody looks into is no help.
+@MainActor
+final class Deletions {
+    static let many = 500
+    private var since = Date.now.milliseconds
+    private var looking: Task<Void, Never>?
+
+    /// Waits for things to be quiet, to ask once and about all of it.
+    func look(_ server: Server) {
+        guard looking == nil else { return }
+        looking = Task {
+            defer { looking = nil }
+            do {
+                var last = 0
+                while true {
+                    try await Task.sleep(for: .seconds(last == 0 ? 2 : 10))
+                    let gone = try await server.deletions(since: since)
+                    // What is few stays few: next time counts from here.
+                    if gone.files < Self.many {
+                        if gone.now - since > 600_000 { since = gone.now - 60_000 }
+                        return
+                    }
+                    if gone.files > last { last = gone.files; continue }
+                    if ask(gone.files) { try await server.undoDeletions(since: since) }
+                    since = gone.now
+                    return
+                }
+            } catch {}
+        }
+    }
+
+    /// True to have them back.
+    private func ask(_ files: Int) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Did you mean to delete \(files.formatted()) files?"
+        alert.informativeText = "They were deleted from Filgruvan just now, and leave everyone’s Mac. They are kept for a while in the trash on the web."
+        alert.addButton(withTitle: "Put Them Back")
+        alert.addButton(withTitle: "Delete")
+        NSApp.activate()
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+}
+
+extension Server {
+    struct Gone: Decodable, Sendable { let files: Int, now: Int64 }
+
+    /// How many files this person has deleted since then.
+    func deletions(since: Int64) async throws -> Gone {
+        try await call("GET", "/api/deletions", query: ["since": "\(since)"], as: Gone.self)
+    }
+
+    func undoDeletions(since: Int64) async throws { try await call("DELETE", "/api/deletions", query: ["since": "\(since)"]) }
 }
 
 /// Without the app running, nobody tells the system about changes made

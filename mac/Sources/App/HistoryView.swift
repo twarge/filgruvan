@@ -117,7 +117,7 @@ private struct FolderThen: View {
                     Label {
                         Text(past.name)
                     } icon: {
-                        Image(systemName: past.isFile ? "doc" : "folder.fill").foregroundStyle(past.isFile ? Color.secondary : .accentColor)
+                        Image(systemName: past.symbol).foregroundStyle(past.isFolder ? Color.accentColor : .secondary)
                     }
                     .opacity(past.isFile && past.version == nil ? 0.5 : 1)
                 }
@@ -135,7 +135,7 @@ private struct FolderThen: View {
                     .width(min: 80, ideal: 100)
             }
             .contextMenu(forSelectionType: String.self) { ids in
-                if let past = one(ids) { Button(past.isFile ? "Quick Look" : "Open") { open(past) } }
+                if let past = one(ids), past.kind != .link { Button(past.isFile ? "Quick Look" : "Open") { open(past) } }
                 if history.canRestore, ids == history.selection { Button("Restore") { Task { await history.restore() } } }
             } primaryAction: { ids in
                 if let past = one(ids) { open(past) }
@@ -163,12 +163,21 @@ private struct FolderThen: View {
 
     private func open(_ past: Past) {
         Task {
-            if past.isFile { preview = await history.preview(past) } else { await history.enter(past.id) }
+            if past.isFile { preview = await history.preview(past) } else if past.isFolder { await history.enter(past.id) }
         }
     }
 }
 
 private extension Past {
+    var symbol: String {
+        switch kind {
+        case .space, .folder: "folder.fill"
+        case .file: "doc"
+        case .link: "arrowshape.turn.up.right"
+        case .package: "shippingbox"
+        }
+    }
+
     var sinceThen: LocalizedStringKey {
         if isFile, version == nil { return "No longer kept" }
         return switch now {

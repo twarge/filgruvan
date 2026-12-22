@@ -14,7 +14,9 @@ struct Past: Decodable, Sendable, Identifiable, Hashable {
     let modified: Int64?
     let now: Now
 
-    var isFile: Bool { kind == .file }
+    /// Something with contents, and so with versions.
+    var isFile: Bool { kind == .file || kind == .package }
+    var isFolder: Bool { kind.isFolder }
 }
 
 struct Step: Decodable, Sendable, Identifiable, Hashable {
@@ -77,7 +79,7 @@ final class History {
     var index: Int { stops.firstIndex { $0 <= at } ?? max(stops.count - 1, 0) }
     var chosen: [Past] { moment?.items.filter { selection.contains($0.id) } ?? [] }
     var canRestore: Bool {
-        !isBusy && moment?.role == .editor && chosen.contains { $0.now != .same || !$0.isFile }
+        !isBusy && moment?.role == .editor && chosen.contains { $0.now != .same || $0.isFolder }
     }
 
     // MARK: Going places
@@ -89,9 +91,9 @@ final class History {
             spaces = try await server.call("GET", "/api/spaces", as: Answer.self).items
             guard let id = id ?? spaces.first?.id else { return }
             let item = try await server.call("GET", "/api/items/\(id)", as: Item.self)
-            let folder = item.kind == .file ? item.parent! : item.id
+            let folder = item.kind.isFolder ? item.id : item.parent!
             stops = try await server.moments(folder)
-            try await show(folder, at: stops.first ?? Date.now.milliseconds, selecting: item.kind == .file ? [id] : [])
+            try await show(folder, at: stops.first ?? Date.now.milliseconds, selecting: item.kind.isFolder ? [] : [id])
         }
     }
 
@@ -182,7 +184,11 @@ final class History {
             let place = folder.appending(path: past.name.replacing("/", with: ":"), directoryHint: .notDirectory)
             if !FileManager.default.fileExists(atPath: place.path) {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                try await server.download(past.id, version: version, to: place)
+                if past.kind == .package {
+                    _ = try await server.download(package: past.id, version: version, to: place, progress: Progress())
+                } else {
+                    try await server.download(past.id, version: version, to: place)
+                }
             }
             file = place
         }

@@ -191,6 +191,51 @@ struct Server: Sendable {
         }
     }
 
+    /// Sends contents that something larger will refer to. They stay a few
+    /// days if nothing does.
+    func uploadWhole(_ file: URL, _ size: Int64) async throws -> (id: String, hash: String?) {
+        struct Answer: Decodable, Sendable { let id: String, hash: String? }
+        guard size <= Self.partSize else {
+            let id = try await upload(file, progress: Progress())
+            let done = try await Self.patiently { try await call("POST", "/api/uploads/\(id)/finish", as: Answer.self) }
+            return (done.id, done.hash)
+        }
+        let data = try Data(contentsOf: file)
+        return try await Self.patiently {
+            let (answer, response) = try await Self.session.upload(for: request("POST", url("/api/uploads/small")), from: data)
+            try Self.check(response, answer)
+            let done = try Self.decoder.decode(Answer.self, from: answer)
+            return (done.id, done.hash)
+        }
+    }
+
+    /// Downloads what isn't an item of its own: a part of a package, or a
+    /// resource fork. A small one takes the shorter way through memory.
+    @discardableResult
+    func download(_ path: String, small: Bool, to file: URL) async throws -> HTTPURLResponse {
+        let request = request("GET", url(path))
+        if small {
+            let (data, response) = try await Self.session.data(for: request)
+            let answer = try Self.check(response, data)
+            try data.write(to: file, options: .withoutOverwriting)
+            return answer
+        }
+        let (temporary, response) = try await Self.session.download(for: request)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let answer = try Self.check(response, Data(contentsOf: temporary))
+        try FileManager.default.moveItem(at: temporary, to: file)
+        return answer
+    }
+
+    /// Downloads the resource fork of a file into that file.
+    func downloadFork(of id: String, into file: URL) async throws -> Int64 {
+        let temporary = file.appendingPathExtension("fork")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let answer = try await download("/api/items/\(id)/fork", small: false, to: temporary)
+        try Disk.setFork(of: file, from: temporary)
+        return try Self.revision(answer)
+    }
+
     /// Downloads a whole file, and says which revision of it that was.
     func download(_ id: String, to file: URL, progress: Progress) async throws -> Int64 {
         let request = request("GET", url("/api/items/\(id)/content"))
