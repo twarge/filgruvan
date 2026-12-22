@@ -308,12 +308,13 @@ function timeline(item, page, restore) {
     restore && button("Restore", () => attempt(() => restore(v)))];
   const save = (v) => h("div", { className: "one" }, h("span", { className: "grow" }, both.format(v.created)), h("span", { className: "soft num" }, size(v.size)), kept(v));
   const line = (l) => {
-    const more = [l.what === "conflict" && "kept as this copy", l.saves > 1 && `${l.saves} saves since ${both.format(l.since)}`,
+    const [since, at] = [l.since, l.at].map(both.format);
+    const more = [l.what === "conflict" && "kept as this copy", l.saves > 1 && `${l.saves} saves${since === at ? "" : ` since ${since}`}`,
       l.dated && `${DATED[l.what] ?? "edited"} ${both.format(l.dated)}`].filter(Boolean).join(", ");
     const lost = l.saves - l.versions.length;
     const row = h("div", { className: l.what === "saved" ? "" : "minor" },
       h("div", { className: "grow" }, h("div", {}, DEEDS[l.what]?.(l) ?? l.what, l.by && ` by ${l.by}`),
-        h("div", { className: "soft" }, both.format(l.at), more && `, ${more}`)),
+        h("div", { className: "soft" }, at, more && `, ${more}`)),
       l.size !== null && h("span", { className: "soft num" }, size(l.size)),
       l.versions.length ? kept(l.versions[0]) : l.size !== null && h("span", { className: "soft" }, "No longer kept"));
     return l.versions.length < 2 ? row : [row, h("details", {}, h("summary", {}, "Each save"), l.versions.map(save),

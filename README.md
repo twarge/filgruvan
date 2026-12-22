@@ -11,6 +11,7 @@ files on a UniFi NAS.
   one item, Filgruvan syncs the whole package in one operation.
 - **History** lets you browse a folder as it looked before a change and
   restore individual files or the whole folder, much like Time Machine.
+- **Timeline** lists when a single file was changed and by whom.
 - **Share** any folder with people or groups, to view or to edit. It appears
   beside *My Files* in their Finder and stays shared when someone renames it.
 - **On the web**, browse, upload, preview, share and restore files. Admins
@@ -203,6 +204,23 @@ People and Pocket ID groups can be chosen once someone has signed in.
 Administrators can make more groups under *Groups*, and see or end every share
 under *Shared folders*. They see who shares what, but not the contents.
 [How sharing works](docs/sharing.md) has the details.
+
+## Seeing who changed a file
+
+In Finder, right-click a file or package and choose *Timeline of Changes…*.
+On the web, choose *Timeline of changes* in the file's menu. It lists who
+changed the contents and when, the newest first, and who added, renamed,
+moved, deleted or restored the file. Saves by one person with less than ten
+minutes between them share a line, for up to an hour.
+
+You can open or restore any version that Filgruvan still keeps. The list itself
+stays complete for as long as the file exists, also after old versions are
+gone. For files older than this feature, it shows what the server still knew
+when it was updated, and says since when it is complete.
+
+The times are the server's. Where the file has a clearly different date of its
+own, as after working offline, you see that too. For a package, the list
+doesn't say which files inside changed.
 
 ## Going back in time
 

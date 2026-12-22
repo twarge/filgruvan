@@ -16,6 +16,8 @@ final class Servers {
     private(set) var past: (server: String?, item: String?, turn: Int)?
     /// The folder that the sharing window is about.
     private(set) var toShare: (server: String?, item: String, turn: Int)?
+    /// The file that the timeline window is about.
+    private(set) var toFollow: (server: String?, item: String, turn: Int)?
     private let finder: any Finder
     private let store: any AccountStore
     private static let log = Logger(subsystem: "com.twarge.filgruvan", category: "servers")
@@ -140,14 +142,18 @@ final class Servers {
 
     /// Where that folder is. None if this Mac isn't signed in there.
     var sharingOn: Sync? { active.first { $0.id == toShare?.server } }
+    /// The same for the file with the timeline.
+    var timelineOn: Sync? { active.first { $0.id == toFollow?.server } }
 
     /// Any program can ask with an `AppLink`, so all this can do is show
     /// something.
     func open(_ url: URL) {
         guard let link = AppLink(url) else { return }
+        // For these two, Finder's menu always says which server.
         if link.page == .share {
-            // Finder's menu always says which server.
             if let item = link.item { toShare = (link.server, item, (toShare?.turn ?? 0) + 1) }
+        } else if link.page == .timeline {
+            if let item = link.item { toFollow = (link.server, item, (toFollow?.turn ?? 0) + 1) }
         } else if link.server == nil, let item = link.item, active.count > 1 {
             // It is on the one that knows it.
             Task { showHistory(of: item, on: await owner(of: item)?.id) }

@@ -72,10 +72,9 @@ final class History {
 
     private var folder = ""
     private var turn = 0
-    /// Two servers may have the same IDs for different contents.
-    private let previews = History.previews.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    private let previews: Previews
 
-    init(server: Server) { self.server = server }
+    init(server: Server) { (self.server, previews) = (server, Previews(server, for: "History")) }
 
     var isNow: Bool { at == stops.first }
     var index: Int { stops.firstIndex { $0 <= at } ?? max(stops.count - 1, 0) }
@@ -181,26 +180,11 @@ final class History {
             return nil
         }
         var file: URL?
-        await work {
-            let folder = previews.appending(path: version, directoryHint: .isDirectory)
-            let place = folder.appending(path: past.name.replacing("/", with: ":"), directoryHint: .notDirectory)
-            if !FileManager.default.fileExists(atPath: place.path) {
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                if past.kind == .package {
-                    _ = try await server.download(package: past.id, version: version, to: place, progress: Progress())
-                } else {
-                    try await server.download(past.id, version: version, to: place)
-                }
-            }
-            file = place
-        }
+        await work { file = try await previews.file(past.id, past.kind, version: version, name: past.name) }
         return file
     }
 
-    private static let previews = FileManager.default.temporaryDirectory.appending(path: "History", directoryHint: .isDirectory)
-
-    /// Old files that were only looked at don't stay on this Mac.
-    static func forgetPreviews() { try? FileManager.default.removeItem(at: previews) }
+    static func forgetPreviews() { Previews.forget("History") }
 
     private func work(_ work: () async throws -> Void) async {
         isBusy = true
