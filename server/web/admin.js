@@ -152,7 +152,7 @@ export const myDevices = async () => page("Your devices", null,
 
 const DONE = {
   sign_in: "Signed in", sign_out: "Signed out", sign_in_refused: "Was refused", session_ended: "Session ended", end_session: "Signed out a device",
-  download: "Downloaded", trash: "Moved to trash", restore: "Put back", delete: "Deleted for good", empty_trash: "Emptied the trash", restore_version: "Restored a version",
+  download: "Downloaded", trash: "Moved to trash", restore: "Put back", delete: "Deleted for good", empty_trash: "Emptied the trash", restore_version: "Restored a version", restore_past: "Restored from history",
   create_space: "Made a space", rename_space: "Renamed a space", share_space: "Changed sharing", set_quota: "Changed a limit", delete_space: "Deleted a space", delete_user: "Removed a person", back_up: "Backed up",
 };
 

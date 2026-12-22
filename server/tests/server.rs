@@ -455,6 +455,40 @@ async fn an_administrator_manages_without_reading() {
 
 /// The NAS goes away while the server runs, and comes back.
 #[tokio::test(flavor = "multi_thread")]
+async fn the_past_can_be_seen_and_brought_back() {
+    let w = World::new().await;
+    let ann = w.browser("ann").await;
+    let own = ann.space("My Files").await;
+    let folder = ann.call("POST", "/api/folders", json!({ "parent": own, "name": "d" })).await.ok();
+    let folder = folder["id"].as_str().unwrap();
+    let file = ann.put(folder, "a.txt", b"first").await;
+    let pause = || tokio::time::sleep(std::time::Duration::from_millis(5));
+    pause().await;
+    let then = filgruvan::db::now();
+    pause().await;
+    ann.upload(b"second!", json!({ "item": file })).await.ok();
+    ann.call("PATCH", &format!("/api/items/{folder}"), json!({ "trashed": true })).await.ok();
+
+    let stops = ann.get(&format!("/api/history/{own}/moments")).await.ok();
+    assert!(!stops.as_array().unwrap().is_empty());
+    let top = ann.get(&format!("/api/history/{own}?at={then}")).await.ok();
+    assert_eq!((&top["items"][0]["name"], &top["items"][0]["now"]), (&json!("d"), &json!("deleted")));
+    let inside = ann.get(&format!("/api/history/{folder}?at={then}")).await.ok();
+    let version = inside["items"][0]["version"].as_str().unwrap();
+    let old = ann.get(&format!("/api/items/{file}/content?version={version}")).await;
+    assert_eq!(&old.body[..], b"first");
+
+    let ask = json!({ "at": then, "items": [folder] });
+    let done = ann.call("POST", &format!("/api/history/{own}/restore"), ask.clone()).await.ok();
+    assert_eq!((&done["restored"], &done["missing"]), (&json!(2), &json!(0)));
+    assert_eq!(&ann.get(&format!("/api/items/{file}/content")).await.body[..], b"first");
+    let bob = w.browser("bob").await;
+    assert_eq!(bob.get(&format!("/api/history/{own}?at={then}")).await.status, 404);
+    assert_eq!(bob.get(&format!("/api/history/{own}/moments")).await.status, 404);
+    assert_eq!(bob.call("POST", &format!("/api/history/{own}/restore"), ask).await.status, 404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_missing_nas_is_a_pause_not_a_loss() {
     let w = World::new().await;
     let ann = w.browser("ann").await;

@@ -393,7 +393,10 @@ extension FilesExtension: NSFileProviderCustomAction {
     ) -> Progress {
         run { _ in
             guard let item = items.first else { return }
-            let url = try self.server().url(item == .rootContainer ? "/" : "/open/\(item.rawValue)")
+            var url = try self.server().url(item == .rootContainer ? "/" : "/open/\(item.rawValue)")
+            if identifier.rawValue == "com.twarge.filgruvan.history" {
+                url = URL(string: "filgruvan://history/\(item == .rootContainer ? "all" : item.rawValue)")!
+            }
             await MainActor.run {
                 if identifier.rawValue == "com.twarge.filgruvan.link" {
                     NSPasteboard.general.clearContents()

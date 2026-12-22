@@ -201,6 +201,15 @@ struct Server: Sendable {
         return revision
     }
 
+    /// Downloads an old version of a file.
+    func download(_ id: String, version: String, to file: URL) async throws {
+        let request = request("GET", url("/api/items/\(id)/content", ["version": version]))
+        let (temporary, response) = try await Self.session.download(for: request)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try Self.check(response, Data(contentsOf: temporary))
+        try FileManager.default.moveItem(at: temporary, to: file)
+    }
+
     /// Downloads a part of a file.
     func download(_ id: String, _ range: Range<Int64>) async throws -> (Data, revision: Int64) {
         var request = request("GET", url("/api/items/\(id)/content"))

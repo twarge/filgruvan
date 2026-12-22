@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use unicode_normalization::UnicodeNormalization;
 
+pub mod history;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct User {
     pub id: String,
@@ -706,15 +708,9 @@ pub fn commit(
 ) -> Result<Committed> {
     check_commit(db, access, commit, size)?;
     db.execute("INSERT INTO objects (id, size, created_at) VALUES (?1, ?2, ?3)", (object, size, now()))?;
-    let add_version = |node: &str| -> Result<()> {
-        let version = new_id();
-        db.execute("INSERT INTO versions VALUES (?1, ?2, ?3, ?4, ?5)", (&version, node, object, now(), &user.id))?;
-        db.execute("UPDATE nodes SET version = ?2 WHERE id = ?1", (node, &version))?;
-        Ok(())
-    };
     let new_file = |parent: &Item, name: &str| -> Result<Item> {
         let id = insert(db, parent, name, false, commit.executable.unwrap_or(false), &commit.details)?;
-        add_version(&id)?;
+        add_version(db, &id, object, user)?;
         item(db, access, &id)
     };
 
@@ -742,7 +738,7 @@ pub fn commit(
         let name = free_name(db, access, &parent.id, &format!("{stem} ({}’s conflicted copy {day}){extension}", user.name))?;
         return Ok(Committed { conflict_copy: Some(new_file(&parent, &name)?), item: existing });
     }
-    add_version(&existing.id)?;
+    add_version(db, &existing.id, object, user)?;
     db.execute(
         "UPDATE nodes SET content_rev = content_rev + 1, executable = ?2, modified_at = ?3, seq = ?4 WHERE id = ?1",
         (
@@ -752,6 +748,17 @@ pub fn commit(
     )?;
     prune_versions(db, &existing.id, keep)?;
     Ok(Committed { item: item(db, access, &existing.id)?, conflict_copy: None })
+}
+
+/// Gives a file new contents, which are then its current version.
+fn add_version(db: &Connection, node: &str, object: &str, user: &User) -> Result<()> {
+    let version = new_id();
+    db.execute(
+        "INSERT INTO versions (id, node, object, created_at, created_by) VALUES (?1, ?2, ?3, ?4, ?5)",
+        (&version, node, object, now(), &user.id),
+    )?;
+    db.execute("UPDATE nodes SET version = ?2 WHERE id = ?1", (node, &version))?;
+    Ok(())
 }
 
 fn prune_versions(db: &Connection, node: &str, keep: usize) -> Result<()> {
@@ -792,11 +799,10 @@ pub fn restore_version(
     editable(db, access, id)?;
     let object: String =
         db.query_row("SELECT object FROM versions WHERE id = ?1 AND node = ?2", (version, id), |r| r.get(0))?;
-    let new = new_id();
-    db.execute("INSERT INTO versions VALUES (?1, ?2, ?3, ?4, ?5)", (&new, id, object, now(), &user.id))?;
+    add_version(db, id, &object, user)?;
     db.execute(
-        "UPDATE nodes SET version = ?2, content_rev = content_rev + 1, modified_at = ?3, seq = ?4 WHERE id = ?1",
-        (id, new, now(), next_seq(db)?),
+        "UPDATE nodes SET content_rev = content_rev + 1, modified_at = ?2, seq = ?3 WHERE id = ?1",
+        (id, now(), next_seq(db)?),
     )?;
     prune_versions(db, id, keep)?;
     item(db, access, id)
@@ -890,18 +896,18 @@ mod tests {
     use super::*;
     use crate::db::Db;
 
-    struct World {
+    pub struct World {
         _dir: tempfile::TempDir,
-        db: Db,
-        ann: User,
-        bob: User,
+        pub db: Db,
+        pub ann: User,
+        pub bob: User,
         /// Ann's own space, and one she shares with the group `team`.
-        own: String,
-        team: String,
+        pub own: String,
+        pub team: String,
     }
 
     impl World {
-        fn new() -> Self {
+        pub fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let db = Db::open(&dir.path().join("db"), Some("store")).unwrap();
             let user = |name: &str, groups: &[&str]| User {
@@ -934,45 +940,45 @@ mod tests {
             self.db.run_blocking(|tx| work(tx, &Access::of(tx, user)?))
         }
 
-        fn ann<T>(&self, work: impl FnOnce(&Connection, &Access) -> Result<T>) -> Result<T> {
+        pub fn ann<T>(&self, work: impl FnOnce(&Connection, &Access) -> Result<T>) -> Result<T> {
             self.as_user(&self.ann, work)
         }
 
-        fn bob<T>(&self, work: impl FnOnce(&Connection, &Access) -> Result<T>) -> Result<T> {
+        pub fn bob<T>(&self, work: impl FnOnce(&Connection, &Access) -> Result<T>) -> Result<T> {
             self.as_user(&self.bob, work)
         }
 
-        fn put(&self, user: &User, size: u64, to: Commit) -> Result<Committed> {
+        pub fn put(&self, user: &User, size: u64, to: Commit) -> Result<Committed> {
             self.as_user(user, |db, a| commit(db, a, user, &new_id(), size, &to, 3))
         }
 
-        fn file(&self, parent: &str, name: &str) -> Item {
+        pub fn file(&self, parent: &str, name: &str) -> Item {
             self.put(&self.ann, 10, at(parent, name)).unwrap().item
         }
 
-        fn folder(&self, parent: &str, name: &str) -> Item {
+        pub fn folder(&self, parent: &str, name: &str) -> Item {
             self.ann(|db, a| create_folder(db, a, parent, name, &Details::default())).unwrap()
         }
 
-        fn names(&self, parent: &str) -> Vec<String> {
+        pub fn names(&self, parent: &str) -> Vec<String> {
             let page = self.ann(|db, a| children(db, a, parent, None, 100)).unwrap();
             page.items.into_iter().map(|i| i.name).collect()
         }
     }
 
-    fn at(parent: &str, name: &str) -> Commit {
+    pub fn at(parent: &str, name: &str) -> Commit {
         Commit { parent: Some(parent.into()), name: Some(name.into()), ..Commit::default() }
     }
 
-    fn over(item: &Item, base: i64) -> Commit {
+    pub fn over(item: &Item, base: i64) -> Commit {
         Commit { item: Some(item.id.clone()), base: Some(base), ..Commit::default() }
     }
 
-    fn trashed(yes: bool) -> Patch {
+    pub fn trashed(yes: bool) -> Patch {
         Patch { trashed: Some(yes), ..Patch::default() }
     }
 
-    fn into(parent: &str) -> Patch {
+    pub fn into(parent: &str) -> Patch {
         Patch { parent: Some(parent.into()), ..Patch::default() }
     }
 
@@ -1166,7 +1172,7 @@ mod tests {
     #[test]
     fn gaining_and_losing_spaces_are_changes() {
         let w = World::new();
-        let set = |sql: &str| drop(w.db.run_blocking(|tx| Ok(tx.execute(sql, ())?)).unwrap());
+        let set = |sql: &str| _ = w.db.run_blocking(|tx| Ok(tx.execute(sql, ())?)).unwrap();
         let files: Vec<String> = (0..7).map(|i| w.file(&w.team, &format!("{i}")).id).collect();
         for limit in [1, 3, 8, 100] {
             let start = w.bob(cursor).unwrap();

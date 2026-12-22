@@ -72,6 +72,7 @@ mod web {
     const FILES: &[(&str, &str, &[u8])] = &[
         ("/assets/app.js", "text/javascript; charset=utf-8", include_bytes!("../web/app.js")),
         ("/assets/files.js", "text/javascript; charset=utf-8", include_bytes!("../web/files.js")),
+        ("/assets/past.js", "text/javascript; charset=utf-8", include_bytes!("../web/past.js")),
         ("/assets/admin.js", "text/javascript; charset=utf-8", include_bytes!("../web/admin.js")),
         ("/assets/ui.js", "text/javascript; charset=utf-8", include_bytes!("../web/ui.js")),
         ("/assets/app.css", "text/css; charset=utf-8", include_bytes!("../web/app.css")),

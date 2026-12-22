@@ -35,6 +35,14 @@
 				<key>NSExtensionFileProviderActionActivationRule</key>
 				<string>SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO).@count == 1</string>
 				<key>NSExtensionFileProviderActionIdentifier</key>
+				<string>com.twarge.filgruvan.history</string>
+				<key>NSExtensionFileProviderActionName</key>
+				<string>Browse History…</string>
+			</dict>
+			<dict>
+				<key>NSExtensionFileProviderActionActivationRule</key>
+				<string>SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO).@count == 1</string>
+				<key>NSExtensionFileProviderActionIdentifier</key>
 				<string>com.twarge.filgruvan.show</string>
 				<key>NSExtensionFileProviderActionName</key>
 				<string>Versions and Sharing…</string>

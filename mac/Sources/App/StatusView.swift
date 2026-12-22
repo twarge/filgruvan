@@ -23,6 +23,7 @@ struct StatusView: View {
             VStack(spacing: 2) {
                 if let account = sync.account {
                     Row("Open in Finder", "folder") { Task { await sync.openInFinder() } }
+                    Row("Browse History", "clock.arrow.circlepath") { sync.showHistory(of: nil) }
                     Row("Open on the Web", "globe") { openURL(account.address) }
                     Row("Account…", "person.crop.circle") { showAccount(openWindow) }
                 } else {

@@ -1,0 +1,526 @@
+//! Folders as they were.
+//!
+//! `places` says where each item was, called what, and when; the database
+//! keeps it by itself, with triggers. `versions` says what each file held.
+//! Together they answer what a folder looked like at any moment since.
+//!
+//! The past shows only what is still there to bring back: something deleted
+//! for good is gone from it too. And it follows today's permissions, so an
+//! item that has since moved out of someone's sight isn't shown to them.
+
+use super::*;
+
+/// Something in a folder of the past.
+#[derive(Debug, Clone, Serialize)]
+pub struct Past {
+    pub id: String,
+    /// Its name at the time.
+    pub name: String,
+    pub kind: Kind,
+    /// Of a file: what it held. None if that version is no longer kept.
+    pub version: Option<String>,
+    pub size: u64,
+    /// When it got those contents.
+    pub modified: Option<i64>,
+    pub now: Now,
+}
+
+/// What has become of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Now {
+    Same,
+    /// A file with other contents.
+    Changed,
+    /// In another folder, or here under another name.
+    Moved,
+    /// In the trash, by itself or with a folder.
+    Deleted,
+}
+
+#[derive(Serialize)]
+pub struct Moment {
+    pub at: i64,
+    /// From the space down to the folder, with the names of the time.
+    pub path: Vec<Step>,
+    /// Whether the folder was there at all.
+    pub existed: bool,
+    pub role: Role,
+    pub items: Vec<Past>,
+}
+
+const THEN: &str = "p.since <= ?2 AND (p.until IS NULL OR p.until > ?2)";
+
+/// Where an item was: its folder and its name.
+fn place(db: &Connection, id: &str, at: i64) -> Result<Option<(String, String)>> {
+    let mut query = db.prepare_cached(&format!("SELECT p.parent, p.name FROM places p WHERE p.node = ?1 AND {THEN}"))?;
+    Ok(query.query_row((id, at), |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+}
+
+fn is_gone(db: &Connection, id: &str) -> Result<bool> {
+    Ok(path(db, id)?.iter().any(|step| step.trashed))
+}
+
+fn folder(db: &Connection, access: &Access, id: &str) -> Result<Item> {
+    let folder = item(db, access, id)?;
+    if folder.kind == Kind::File { Err(Error::Invalid("That isn’t a folder.".into())) } else { Ok(folder) }
+}
+
+pub fn moment(db: &Connection, access: &Access, id: &str, at: i64) -> Result<Moment> {
+    let here = folder(db, access, id)?;
+    let existed = here.kind == Kind::Space || place(db, id, at)?.is_some();
+    let path = if existed { path_then(db, access, &here, at)? } else { path(db, id)? };
+    let items = if existed { contents_of(db, access, &here, at)? } else { vec![] };
+    Ok(Moment { at, path, existed, role: here.role, items })
+}
+
+fn path_then(db: &Connection, access: &Access, folder: &Item, at: i64) -> Result<Vec<Step>> {
+    let (mut steps, mut up) = (vec![], Some(folder.clone()));
+    while let Some(item) = up.take() {
+        let (parent, name) = place(db, &item.id, at)?.map_or((None, item.name), |(parent, name)| (Some(parent), name));
+        steps.push(Step { id: item.id, name, trashed: false });
+        // It ends at the space, or where someone's sight does.
+        up = match parent.map(|parent| super::item(db, access, &parent)) {
+            Some(Err(Error::NotFound)) | None => None,
+            Some(parent) => Some(parent?),
+        };
+    }
+    steps.reverse();
+    Ok(steps)
+}
+
+fn contents_of(db: &Connection, access: &Access, folder: &Item, at: i64) -> Result<Vec<Past>> {
+    let folder_gone = is_gone(db, &folder.id)?;
+    let mut query = db.prepare_cached(&format!(
+        "SELECT n.*, 0 AS size, p.name AS old_name, v.id AS old_version, o.size AS old_size, v.created_at AS old_modified,
+                n.version AS version_now
+         FROM places p JOIN nodes n ON n.id = p.node
+         LEFT JOIN versions v ON v.id = (SELECT id FROM versions WHERE node = n.id AND created_at <= ?2
+             AND (replaced_at IS NULL OR replaced_at > ?2) ORDER BY created_at DESC, rowid DESC LIMIT 1)
+         LEFT JOIN objects o ON o.id = v.object
+         WHERE p.parent = ?1 AND {THEN} ORDER BY n.is_folder DESC, p.name"
+    ))?;
+    let rows = query.query_map((&folder.id, at), |r| {
+        let Some(item) = access.item(r)? else { return Ok(None) };
+        let version: Option<String> = r.get("old_version")?;
+        let same = version == r.get("version_now")?;
+        let past = Past {
+            id: item.id.clone(),
+            name: r.get("old_name")?,
+            kind: item.kind,
+            size: r.get::<_, Option<u64>>("old_size")?.unwrap_or(0),
+            modified: r.get("old_modified")?,
+            version,
+            now: if same { Now::Same } else { Now::Changed },
+        };
+        Ok(Some((item, past)))
+    })?;
+    let mut items = vec![];
+    for row in rows {
+        let Some((item, mut past)) = row? else { continue };
+        let here = item.parent.as_ref() == Some(&folder.id);
+        if item.trashed.is_some() || if here { folder_gone } else { is_gone(db, &item.id)? } {
+            past.now = Now::Deleted;
+        } else if !here || (item.name != past.name && past.now == Now::Same) {
+            past.now = Now::Moved;
+        }
+        items.push(past);
+    }
+    Ok(items)
+}
+
+/// When something changed in a folder or below it, or to a file; the newest
+/// first. Each is the end of a minute, an hour or a day in which something
+/// did, coarser the longer ago it was, as in Time Machine.
+pub fn moments(db: &Connection, access: &Access, id: &str) -> Result<Vec<i64>> {
+    let of_file = item(db, access, id)?.kind == Kind::File;
+    const DAY: i64 = 86_400_000;
+    let now = now();
+    let mut query = db.prepare_cached(
+        "WITH RECURSIVE under(id) AS (SELECT ?1 UNION SELECT p.node FROM places p JOIN under ON p.parent = under.id),
+         shown(id) AS (SELECT n.id FROM under JOIN nodes n ON n.id = under.id
+             WHERE (n.id != ?1 OR ?2) AND n.space IN (SELECT value FROM json_each(?3))),
+         changes(at) AS (
+             SELECT since FROM places WHERE node IN shown
+             UNION SELECT until FROM places WHERE node IN shown AND until IS NOT NULL
+             UNION SELECT created_at FROM versions WHERE node IN shown)
+         SELECT max(at) FROM changes
+         GROUP BY CASE WHEN at > ?4 THEN at / 60000 WHEN at > ?5 THEN at / 3600000 ELSE at / 86400000 END
+         ORDER BY 1 DESC LIMIT 1000",
+    )?;
+    let rows = query.query_map((id, of_file, access.ids(), now - DAY, now - 30 * DAY), |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Restored {
+    /// What was asked for, as it is now.
+    pub items: Vec<Item>,
+    /// How many things came back or got their old contents.
+    pub restored: usize,
+    /// Files whose contents of that time are no longer kept.
+    pub missing: usize,
+}
+
+/// Brings things back from a folder as it was at `at`, and what was in them.
+///
+/// Nothing is lost by it. A file still in its place gets its old contents as
+/// a new version. A deleted one leaves the trash. One that has moved elsewhere
+/// stays there, and a copy appears in the old place. Whatever has been added
+/// since is left alone.
+pub fn restore(
+    db: &Connection, access: &Access, user: &User, from: &str, ids: &[String], at: i64, keep: usize,
+) -> Result<Restored> {
+    let from = folder(db, access, from)?;
+    if from.role < Role::Editor {
+        return Err(Error::Forbidden("You can view this space, but not change it."));
+    }
+    let then = contents_of(db, access, &from, at)?;
+    let into = home(db, access, &from, at)?;
+    let mut work = Work { db, access, user, at, keep, done: Restored::default() };
+    for id in ids {
+        let past = then.iter().find(|past| past.id == *id).ok_or(Error::NotFound)?;
+        let id = work.bring(past, &into)?;
+        work.done.items.extend(id.map(|id| item(db, access, &id)).transpose()?);
+    }
+    Ok(work.done)
+}
+
+/// Where a folder of the past has its place now: itself, or if it is in the
+/// trash, a folder of its name where it was.
+fn home(db: &Connection, access: &Access, folder: &Item, at: i64) -> Result<Item> {
+    if !is_gone(db, &folder.id)? {
+        return destination(db, access, &folder.id);
+    }
+    let Some((parent, name)) = place(db, &folder.id, at)? else { return destination(db, access, &folder.space) };
+    let parent = match item(db, access, &parent) {
+        Ok(parent) => home(db, access, &parent, at)?,
+        Err(Error::NotFound) => destination(db, access, &folder.space)?,
+        Err(e) => return Err(e),
+    };
+    folder_named(db, access, &parent.id, &name).map(|(folder, _)| folder)
+}
+
+/// The folder of that name, and whether it had to be made.
+fn folder_named(db: &Connection, access: &Access, parent: &str, name: &str) -> Result<(Item, bool)> {
+    match sibling(db, access, parent, name)? {
+        Some(there) if there.kind != Kind::File => Ok((there, false)),
+        _ => {
+            let name = free_name(db, access, parent, name)?;
+            Ok((create_folder(db, access, parent, &name, &Details::default())?, true))
+        }
+    }
+}
+
+struct Work<'a> {
+    db: &'a Connection,
+    access: &'a Access,
+    user: &'a User,
+    at: i64,
+    keep: usize,
+    done: Restored,
+}
+
+impl Work<'_> {
+    /// Brings one thing back into the folder `into`, and says what it is now.
+    fn bring(&mut self, past: &Past, into: &Item) -> Result<Option<String>> {
+        let (db, access) = (self.db, self.access);
+        let current = item(db, access, &past.id)?;
+        if is_gone(db, &past.id)? {
+            // Out of the trash, or out of a folder that is in there.
+            let name = free_name(db, access, &into.id, &past.name)?;
+            let patch = Patch { parent: Some(into.id.clone()), name: Some(name), ..Patch::default() };
+            update(db, access, &past.id, &patch)?;
+            self.done.restored += 1;
+        } else if current.parent.as_ref() != Some(&into.id) {
+            return self.copy(past, &current, into);
+        }
+        if past.kind != Kind::File {
+            self.fill(&current, &item(db, access, &past.id)?)?;
+        } else if let Some(version) = &past.version {
+            if self.object(version)? != self.object_now(&past.id)? {
+                restore_version(db, access, self.user, &past.id, version, self.keep)?;
+                self.done.restored += usize::from(past.now != Now::Deleted);
+            }
+        } else {
+            self.done.missing += 1;
+        }
+        Ok(Some(past.id.clone()))
+    }
+
+    /// Everything that was in the folder `was`, into `into`.
+    fn fill(&mut self, was: &Item, into: &Item) -> Result<()> {
+        contents_of(self.db, self.access, was, self.at)?.iter().try_for_each(|past| self.bring(past, into).map(drop))
+    }
+
+    /// For what lives elsewhere now.
+    fn copy(&mut self, past: &Past, current: &Item, into: &Item) -> Result<Option<String>> {
+        let (db, access) = (self.db, self.access);
+        if past.kind != Kind::File {
+            let (folder, made) = folder_named(db, access, &into.id, &past.name)?;
+            self.done.restored += usize::from(made);
+            self.fill(current, &folder)?;
+            return Ok(Some(folder.id));
+        }
+        let Some(version) = &past.version else {
+            self.done.missing += 1;
+            return Ok(None);
+        };
+        let object = self.object(version)?;
+        // Restoring the same thing twice makes one copy.
+        if let Some(there) = sibling(db, access, &into.id, &past.name)?
+            && self.object_now(&there.id)? == object
+        {
+            return Ok(Some(there.id));
+        }
+        check_quota(db, &into.space, past.size)?;
+        let details = Details { created: Some(current.created), modified: past.modified, attributes: current.attributes.clone() };
+        let name = free_name(db, access, &into.id, &past.name)?;
+        let id = insert(db, into, &name, false, current.executable, &details)?;
+        add_version(db, &id, &object.unwrap(), self.user)?;
+        self.done.restored += 1;
+        Ok(Some(id))
+    }
+
+    fn object(&self, version: &str) -> Result<Option<String>> {
+        Ok(self.db.query_row("SELECT object FROM versions WHERE id = ?1", [version], |r| r.get(0)).optional()?)
+    }
+
+    fn object_now(&self, id: &str) -> Result<Option<String>> {
+        let query = "SELECT v.object FROM nodes n JOIN versions v ON v.id = n.version WHERE n.id = ?1";
+        Ok(self.db.query_row(query, [id], |r| r.get(0)).optional()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{World, at as to, into, over, trashed};
+    use super::*;
+
+    impl World {
+        /// A moment that is surely between what came before and what comes.
+        fn tick(&self) -> i64 {
+            let pause = || std::thread::sleep(std::time::Duration::from_millis(3));
+            pause();
+            let at = now();
+            pause();
+            at
+        }
+
+        fn then(&self, folder: &str, at: i64) -> Vec<(String, u64, Now)> {
+            let moment = self.ann(|db, a| moment(db, a, folder, at)).unwrap();
+            moment.items.into_iter().map(|p| (p.name, p.size, p.now)).collect()
+        }
+
+        fn back(&self, folder: &str, at: i64, ids: &[&Item]) -> Result<Restored> {
+            let ids: Vec<String> = ids.iter().map(|i| i.id.clone()).collect();
+            self.ann(|db, a| restore(db, a, &self.ann, folder, &ids, at, 50))
+        }
+
+        fn change(&self, item: &Item, patch: Patch) -> Item {
+            self.ann(|db, a| update(db, a, &item.id, &patch)).unwrap()
+        }
+    }
+
+    fn named(name: &str) -> Patch {
+        Patch { name: Some(name.into()), ..Patch::default() }
+    }
+
+    fn is(name: &str, size: u64, now: Now) -> (String, u64, Now) {
+        (name.into(), size, now)
+    }
+
+    #[test]
+    fn a_folder_looks_as_it_did() {
+        let w = World::new();
+        let start = w.tick();
+        let d = w.folder(&w.own, "d");
+        let (a, b) = (w.file(&w.own, "a"), w.file(&w.own, "b"));
+        let c = w.file(&w.own, "c");
+        let first = w.tick();
+        w.put(&w.ann, 20, over(&a, 1)).unwrap();
+        w.change(&b, into(&d.id));
+        w.change(&c, trashed(true));
+        let second = w.tick();
+        w.change(&d, named("e"));
+        w.file(&w.own, "z");
+
+        assert!(w.then(&w.own, start).is_empty());
+        let now_then = [is("d", 0, Now::Moved), is("a", 10, Now::Changed), is("b", 10, Now::Moved), is("c", 10, Now::Deleted)];
+        assert_eq!(w.then(&w.own, first), now_then);
+        assert_eq!(w.then(&w.own, second), [is("d", 0, Now::Moved), is("a", 20, Now::Same)]);
+        assert_eq!(w.then(&w.own, now()).len(), 3);
+        assert!(w.then(&d.id, first).is_empty());
+        assert_eq!(w.then(&d.id, second), [is("b", 10, Now::Same)]);
+        let names = |at| {
+            let m = w.ann(|db, a| moment(db, a, &d.id, at)).unwrap();
+            (m.existed, m.path.into_iter().map(|s| s.name).collect::<Vec<_>>())
+        };
+        assert_eq!(names(second), (true, vec!["Ann".into(), "d".into()]));
+        assert_eq!(names(now()), (true, vec!["Ann".into(), "e".into()]));
+        assert!(!names(start).0);
+    }
+
+    #[test]
+    fn everything_comes_back_and_nothing_is_lost() {
+        let w = World::new();
+        let d = w.folder(&w.own, "d");
+        let sub = w.folder(&d.id, "sub");
+        let (kept, gone, moved, deep) =
+            (w.file(&d.id, "kept"), w.file(&d.id, "gone"), w.file(&d.id, "moved"), w.file(&sub.id, "deep"));
+        let then = w.tick();
+        w.put(&w.ann, 20, over(&kept, 1)).unwrap();
+        w.change(&gone, trashed(true));
+        w.change(&moved, into(&w.own));
+        w.change(&sub, trashed(true));
+        w.file(&d.id, "new");
+        w.file(&d.id, "gone");
+
+        let done = w.back(&w.own, then, &[&d]).unwrap();
+        assert_eq!((done.restored, done.missing, done.items[0].id.as_str()), (4, 0, &*d.id));
+        assert_eq!(w.names(&d.id), ["gone", "gone 2", "kept", "moved", "new", "sub"]);
+        assert_eq!(w.names(&sub.id), ["deep"]);
+        assert_eq!(w.names(&w.own), ["d", "moved"], "the moved one stays where it is now");
+        let versions = w.ann(|db, a| versions(db, a, &kept.id)).unwrap();
+        assert_eq!(versions.iter().map(|v| v.size).collect::<Vec<_>>(), [10, 20, 10], "the newer one is kept");
+        // Again changes nothing more.
+        assert_eq!(w.back(&w.own, then, &[&d]).unwrap().restored, 0);
+        assert_eq!(w.ann(|db, a| item(db, a, &deep.id)).unwrap().size, 10);
+    }
+
+    #[test]
+    fn from_inside_a_deleted_folder() {
+        let w = World::new();
+        let d = w.folder(&w.own, "d");
+        let sub = w.folder(&d.id, "sub");
+        let (one, _two) = (w.file(&sub.id, "one"), w.file(&sub.id, "two"));
+        let then = w.tick();
+        w.change(&d, trashed(true));
+        assert_eq!(w.then(&sub.id, then), [is("one", 10, Now::Deleted), is("two", 10, Now::Deleted)]);
+        let done = w.back(&sub.id, then, &[&one]).unwrap();
+        let path = w.ann(|db, _| path(db, &done.items[0].id)).unwrap();
+        assert_eq!(path.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Ann", "d", "sub", "one"]);
+        assert!(path.iter().all(|s| !s.trashed));
+        assert_eq!(done.items[0].id, one.id, "itself, with all its versions");
+        assert_eq!(w.names(&w.own), ["d"]);
+        assert_eq!(w.ann(trash).unwrap().len(), 1, "the rest is still in the trash");
+    }
+
+    #[test]
+    fn folders_that_traded_places() {
+        let w = World::new();
+        let (a, f) = (w.folder(&w.own, "a"), w.file(&w.own, "f"));
+        let b = w.folder(&a.id, "b");
+        w.change(&f, into(&b.id));
+        let then = w.tick();
+        w.change(&b, into(&w.own));
+        w.change(&a, into(&b.id));
+        w.back(&w.own, then, &[&a]).unwrap();
+        assert_eq!(w.names(&w.own), ["a", "b"]);
+        let copy = w.ann(|db, x| sibling(db, x, &w.own, "a")).unwrap().unwrap();
+        assert_ne!(copy.id, a.id);
+        let inner = w.ann(|db, x| sibling(db, x, &copy.id, "b")).unwrap().unwrap();
+        assert_eq!(w.names(&inner.id), ["f"]);
+        assert_eq!(w.names(&b.id), ["a", "f"]);
+    }
+
+    #[test]
+    fn the_past_follows_todays_permissions() {
+        let w = World::new();
+        let (secret, plan) = (w.file(&w.team, "secret"), w.file(&w.team, "plan"));
+        let then = w.tick();
+        w.change(&secret, into(&w.own));
+        w.change(&plan, trashed(true));
+        let seen = w.bob(|db, a| moment(db, a, &w.team, then)).unwrap();
+        assert_eq!(seen.items.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["plan"]);
+        assert!(matches!(w.bob(|db, a| moment(db, a, &w.own, then)), Err(Error::NotFound)));
+        assert!(matches!(w.bob(|db, a| moments(db, a, &w.own)), Err(Error::NotFound)));
+        let ask = |ids: Vec<String>| w.bob(|db, a| restore(db, a, &w.bob, &w.team, &ids, then, 50));
+        assert!(matches!(ask(vec![secret.id.clone()]), Err(Error::NotFound)));
+        w.db.run_blocking(|tx| Ok(tx.execute("UPDATE members SET role = 'viewer'", ())?)).unwrap();
+        assert!(matches!(ask(vec![plan.id.clone()]), Err(Error::Forbidden(_))));
+        w.db.run_blocking(|tx| Ok(tx.execute("UPDATE members SET role = 'editor'", ())?)).unwrap();
+        assert_eq!(ask(vec![plan.id.clone()]).unwrap().restored, 1);
+    }
+
+    #[test]
+    fn contents_no_longer_kept_are_not_made_up() {
+        let w = World::new();
+        let file = w.file(&w.own, "f");
+        let mut middle = 0;
+        for rev in 1..6 {
+            w.put(&w.ann, 10 + rev, over(&file, rev as i64)).unwrap(); // Keeps three.
+            if rev == 1 {
+                middle = w.tick();
+            }
+        }
+        let then = w.ann(|db, a| moment(db, a, &w.own, middle)).unwrap();
+        assert!(then.items[0].version.is_none());
+        assert_eq!(w.back(&w.own, middle, &[&file]).unwrap().missing, 1);
+        assert_eq!(w.ann(|db, a| item(db, a, &file.id)).unwrap().size, 15);
+        // Nor is there anything left of what was deleted for good.
+        w.ann(|db, a| delete(db, a, &file.id)).unwrap();
+        assert!(w.then(&w.own, middle).is_empty());
+    }
+
+    #[test]
+    fn moments_are_those_when_something_changed() {
+        let w = World::new();
+        let (d, other) = (w.folder(&w.own, "d"), w.folder(&w.own, "other"));
+        let file = w.file(&d.id, "f");
+        let ago = |days: i64| now() - days * 86_400_000;
+        let set = |query: &str, at: i64, id: &str| w.db.run_blocking(|tx| Ok(tx.execute(query, (at, id))?)).unwrap();
+        set("UPDATE places SET since = ?1 WHERE node = ?2", ago(100), &d.id);
+        set("UPDATE places SET since = ?1 WHERE node = ?2", ago(90), &file.id);
+        set("UPDATE versions SET created_at = ?1 WHERE node = ?2", ago(90), &file.id);
+        set("UPDATE places SET since = ?1 WHERE node = ?2", ago(50), &other.id);
+        let count = |id: &str| w.ann(|db, a| moments(db, a, id)).unwrap().len();
+        assert_eq!((count(&w.own), count(&d.id), count(&file.id), count(&other.id)), (3, 1, 1, 0));
+        w.put(&w.ann, 11, over(&file, 1)).unwrap();
+        w.change(&file, trashed(true));
+        assert_eq!((count(&w.own), count(&d.id), count(&other.id)), (4, 2, 0), "a minute's changes are one moment");
+        let all = w.ann(|db, a| moments(db, a, &w.own)).unwrap();
+        assert!(all.is_sorted_by(|a, b| a > b));
+        assert!(w.then(&d.id, all[0]).is_empty());
+        assert_eq!(w.then(&d.id, all[1]), [is("f", 10, Now::Deleted)]);
+    }
+
+    #[test]
+    fn copies_count_towards_the_limit() {
+        let w = World::new();
+        let big = w.put(&w.ann, 600, to(&w.team, "big")).unwrap().item;
+        let then = w.tick();
+        let d = w.folder(&w.team, "d");
+        w.change(&big, into(&d.id));
+        assert!(matches!(w.back(&w.team, then, &[&big]), Err(Error::OverQuota)));
+        assert_eq!(w.names(&w.team), ["d"]);
+    }
+
+    #[test]
+    fn a_database_from_before_keeps_what_it_knows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        db::make_old(
+            &path,
+            "INSERT INTO users VALUES ('ann', 'ann', 'Ann', '', '[]', 0, 0, 0);
+             INSERT INTO spaces VALUES ('s', 'ann', NULL, 100);
+             INSERT INTO objects VALUES ('o1', 1, 0, NULL), ('o2', 2, 0, NULL);
+             INSERT INTO nodes (id, space, parent, name, name_key, is_folder, version, seq, created_at, modified_at, trashed_at)
+             VALUES ('s', 's', NULL, 'Ann', 'ann', 1, NULL, 1, 5, 5, NULL), ('d', 's', 's', 'd', 'd', 1, NULL, 2, 5, 5, NULL),
+                    ('f', 's', 'd', 'f', 'f', 0, 'v2', 3, 5, 5, NULL), ('t', 's', 's', 't', 't', 1, NULL, 4, 5, 5, 400);
+             INSERT INTO versions VALUES ('v1', 'f', 'o1', 200, 'ann'), ('v2', 'f', 'o2', 300, 'ann');",
+        );
+        let db = db::Db::open(&path, None).unwrap();
+        drop(db);
+        let db = db::Db::open(&path, None).unwrap();
+        let ann = User { id: "ann".into(), name: "Ann".into(), email: String::new(), groups: vec![], is_admin: false };
+        let see = |folder: &str, at: i64| -> Vec<(String, u64)> {
+            let work = |tx: &rusqlite::Transaction| moment(tx, &Access::of(tx, &ann)?, folder, at);
+            db.run_blocking(work).unwrap().items.into_iter().map(|p| (p.name, p.size)).collect()
+        };
+        assert_eq!(see("s", 150), [("d".to_owned(), 0), ("t".to_owned(), 0)]);
+        assert_eq!(see("s", 450), [("d".to_owned(), 0)]);
+        assert!(see("d", 150).is_empty());
+        assert_eq!((see("d", 250), see("d", 350)), (vec![("f".to_owned(), 1)], vec![("f".to_owned(), 2)]));
+    }
+}

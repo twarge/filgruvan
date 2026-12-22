@@ -11,7 +11,7 @@ if ! curl -fs http://localhost:8443/healthz >/dev/null; then
 fi
 export TEST_RUNNER_FILGRUVAN_ACCOUNT
 TEST_RUNNER_FILGRUVAN_ACCOUNT=$(scripts/sign-in.py "ann berg")
-result=$(xcodebuild -project mac/Filgruvan.xcodeproj -scheme Filgruvan test -only-testing:Tests/LiveTests 2>&1) || failed=1
+result=$(xcodebuild -project mac/Filgruvan.xcodeproj -scheme Filgruvan test -only-testing:Tests/LiveTests -only-testing:Tests/HistoryTests 2>&1) || failed=1
 grep -E "error:|✘|Test run|^\*\*" <<<"$result" || true
 # Skipped tests would also count as a success to xcodebuild.
-grep -q "Suite LiveTests passed" <<<"$result" && [ -z "${failed:-}" ]
+grep -q "Suite LiveTests passed" <<<"$result" && grep -q "Suite HistoryTests passed" <<<"$result" && [ -z "${failed:-}" ]

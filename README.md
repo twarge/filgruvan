@@ -6,6 +6,8 @@ encrypted on a UniFi NAS by a server you run on a Mac or on Linux.
 - **In Finder.** A File Provider driver, the same mechanism iCloud Drive uses.
   Files download when opened, uploads show their progress, tags and the Trash
   sync, and two people saving at once never lose either version.
+- **Back in time.** Every folder can be seen as it was at an earlier moment, and
+  anything brought back from there, much like in Time Machine.
 - **On the web.** Browse, upload, preview, share, restore old versions. For
   administrators: people, shared spaces, limits, devices, activity, and the
   state of storage, encryption and backups.
@@ -143,6 +145,25 @@ the NAS. **Without it nobody can ever read the files again**, backups included.
 Build the app with `make app`, move it to Applications and open it. Type the
 server's address, sign in, and click *Enable* when Finder asks. Leave *Open at
 login* on: the app is what hears that something changed elsewhere.
+
+## Going back in time
+
+Right-click something of Filgruvan's in Finder and choose *Browse History…*, or
+choose it from the menu bar icon. The arrows go from one change to the next; with
+one item chosen, to where that item was different. A double-click looks at a file
+as it was. *Restore* brings back what is chosen, a folder with all that was in it.
+On the web, it's the clock above a folder.
+
+Restoring loses nothing. A changed file gets its old contents as a new version, a
+deleted one leaves the Trash, and of one that has moved elsewhere a copy appears
+in the old place. What was added since stays.
+
+History goes back as far as its contents are kept: the last 50 versions of a file,
+and 30 days for something in the Trash. What was deleted for good isn't in it. Of
+the time before a server had this feature, it knows files' old contents, but not
+what had been moved or renamed.
+
+This isn't a backup of its own: it is on the same NAS as the files.
 
 ## When something goes wrong
 

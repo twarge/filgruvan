@@ -134,7 +134,45 @@ CREATE TABLE audit (
 CREATE INDEX audit_by_time ON audit(at);
 ";
 
-const VERSION: i64 = 1;
+/// What version 2 added: the past of each folder. Kept by triggers, so that
+/// nothing that moves, renames or deletes can forget to.
+const HISTORY: &str = "
+CREATE TABLE places (
+    node TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    parent TEXT NOT NULL,              -- perhaps deleted since
+    name TEXT NOT NULL,
+    since INTEGER NOT NULL,
+    until INTEGER                      -- null while it still is there
+);
+CREATE INDEX places_by_parent ON places(parent);
+CREATE INDEX places_by_node ON places(node);
+ALTER TABLE versions ADD COLUMN replaced_at INTEGER;  -- null for the current one
+
+-- What an older database still knows. When a folder was made on the server it
+-- doesn't: nodes.created_at is what the Mac said.
+INSERT INTO places SELECT n.id, n.parent, n.name,
+    coalesce((SELECT min(v.created_at) FROM versions v WHERE v.node = n.id), s.created_at), n.trashed_at
+    FROM nodes n JOIN spaces s ON s.id = n.space WHERE n.parent IS NOT NULL;
+UPDATE versions SET replaced_at =
+    (SELECT min(v.created_at) FROM versions v WHERE v.node = versions.node AND v.rowid > versions.rowid);
+
+CREATE TRIGGER placed AFTER INSERT ON nodes WHEN new.parent IS NOT NULL AND new.trashed_at IS NULL BEGIN
+    INSERT INTO places VALUES (new.id, new.parent, new.name, round(unixepoch('subsec') * 1000), NULL);
+END;
+CREATE TRIGGER placed_elsewhere AFTER UPDATE OF parent, name, trashed_at ON nodes
+WHEN new.parent IS NOT NULL AND (new.parent != old.parent OR new.name != old.name
+    OR (new.trashed_at IS NULL) != (old.trashed_at IS NULL))
+BEGIN
+    UPDATE places SET until = round(unixepoch('subsec') * 1000) WHERE node = new.id AND until IS NULL;
+    INSERT INTO places SELECT new.id, new.parent, new.name, round(unixepoch('subsec') * 1000), NULL
+        WHERE new.trashed_at IS NULL;
+END;
+CREATE TRIGGER replaced AFTER UPDATE OF version ON nodes WHEN new.version IS NOT old.version BEGIN
+    UPDATE versions SET replaced_at = (SELECT created_at FROM versions WHERE id = new.version) WHERE id = old.version;
+END;
+";
+
+const VERSION: i64 = 2;
 
 #[derive(Clone)]
 pub struct Db {
@@ -162,6 +200,7 @@ impl Db {
             if let Some(store) = store {
                 let tx = connection.transaction()?;
                 tx.execute_batch(SCHEMA)?;
+                tx.execute_batch(HISTORY)?;
                 tx.pragma_update(None, "user_version", VERSION)?;
                 for (key, value) in [("store", store), ("epoch", &new_id())] {
                     tx.execute("INSERT INTO meta VALUES (?1, ?2)", (key, value))?;
@@ -169,7 +208,14 @@ impl Db {
                 tx.execute("INSERT INTO meta VALUES ('seq', 0)", ())?;
                 tx.commit()?;
             }
-            let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            let mut version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            if version == 1 {
+                let tx = connection.transaction()?;
+                tx.execute_batch(HISTORY)?;
+                tx.pragma_update(None, "user_version", 2)?;
+                tx.commit()?;
+                version = 2;
+            }
             let seq = if version == VERSION { seq(&connection)? } else { -1 };
             Ok::<_, rusqlite::Error>((connection, seq))
         };
@@ -266,6 +312,15 @@ pub fn audit(db: &Connection, user: Option<&str>, action: &str, detail: &str, ad
         (now(), user, action, detail, address),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+/// A database as version 1 made it.
+pub fn make_old(path: &Path, rows: &str) {
+    let connection = Connection::open(path).unwrap();
+    connection.execute_batch(SCHEMA).unwrap();
+    connection.execute_batch("INSERT INTO meta VALUES ('seq', 0); PRAGMA user_version = 1;").unwrap();
+    connection.execute_batch(rows).unwrap();
 }
 
 /// Whether text is an identifier this server could have made.

@@ -2,6 +2,7 @@
 
 import { api, attempt, button, date, h, icon, menu, quiet } from "./ui.js";
 import * as files from "./files.js";
+import { past } from "./past.js";
 import * as admin from "./admin.js";
 
 export const state = { me: null, spaces: [] };
@@ -9,6 +10,7 @@ export const state = { me: null, spaces: [] };
 const PAGES = [
   [/^\/$/, () => go(`/files/${state.spaces[0].id}`, true)],
   [/^\/files\/(\w+)$/, files.folder],
+  [/^\/history\/(\w+)$/, past],
   [/^\/open\/(\w+)$/, files.open],
   [/^\/trash$/, files.trash],
   [/^\/search$/, files.search],

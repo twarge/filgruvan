@@ -73,6 +73,9 @@ targets:
           NSExtensionFileProviderDownloadPipelineDepth: 4
           NSExtensionFileProviderUploadPipelineDepth: 4
           NSExtensionFileProviderActions:
+            - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.history
+              NSExtensionFileProviderActionName: Browse History…
+              NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO).@count == 1
             - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.show
               NSExtensionFileProviderActionName: Versions and Sharing…
               NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO).@count == 1
@@ -85,7 +88,7 @@ targets:
   Tests:
     type: bundle.unit-test
     platform: macOS
-    sources: [Tests, Sources/Shared, Sources/Files]
+    sources: [Tests, Sources/Shared, Sources/Files, Sources/App/History.swift, Sources/App/HistoryView.swift, Sources/App/Sync.swift]
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

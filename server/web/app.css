@@ -93,6 +93,8 @@ main { padding: 16px 24px 80px; min-width: 0; }
 .crumbs h1 { font-size: inherit; padding: 2px 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .crumbs i { color: var(--soft); font-style: normal; font-weight: 400; }
 .search { width: 220px; }
+.when { padding: 8px 12px; border-radius: 10px; background: var(--ground); }
+.when b { text-align: center; }
 
 /* Lists */
 table { width: 100%; border-collapse: collapse; table-layout: fixed; }
@@ -186,6 +188,8 @@ dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; flex-wrap:
   .search { width: 100%; order: 9; }
   .crumbs { flex-basis: calc(100% - 50px); }
   .crumbs ~ .button { flex: 1; }
+  .when b { display: none; }
+  .when select { flex: 1; }
   .w-date, .w-mid, .hide { display: none; }
   .w-size, .w-small { width: 84px; }
 }

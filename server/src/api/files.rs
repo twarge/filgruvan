@@ -7,7 +7,7 @@ use crate::{
     crypto::new_id,
     db::{self, now},
     error::{Error, Result},
-    model::{self, Commit, Committed, Details, Found, Item, Kind, Patch, Step, Version},
+    model::{self, Commit, Committed, Details, Found, Item, Kind, Patch, Step, Version, history},
     store::{CHUNK, chunk_len, chunks},
 };
 use axum::{
@@ -35,6 +35,9 @@ pub fn routes() -> Router<App> {
         .route("/api/trash", get(trash).delete(empty_trash))
         .route("/api/search", get(search))
         .route("/api/changes", get(changes))
+        .route("/api/history/{id}", get(moment))
+        .route("/api/history/{id}/moments", get(moments))
+        .route("/api/history/{id}/restore", post(restore_past))
         .route("/api/uploads", post(create_upload))
         .route("/api/uploads/{id}", get(upload).delete(cancel_upload))
         .route("/api/uploads/{id}/parts/{part}", parts)
@@ -174,6 +177,43 @@ async fn restore_version(
         let item = model::restore_version(db, a, &user, &id, &version, keep)?;
         db::audit(db, Some(&user.id), "restore_version", &item.name, &client.0)?;
         Ok(item)
+    })
+    .await
+    .map(Json)
+}
+
+// MARK: - The past
+
+#[derive(Deserialize)]
+struct MomentQuery {
+    at: i64,
+}
+
+async fn moment(
+    State(app): State<App>, session: Session, Path(id): Path<String>, Query(q): Query<MomentQuery>,
+) -> Result<Json<history::Moment>> {
+    with_access(&app, &session, move |db, a| history::moment(db, a, &id, q.at)).await.map(Json)
+}
+
+async fn moments(State(app): State<App>, session: Session, Path(id): Path<String>) -> Result<Json<Vec<i64>>> {
+    with_access(&app, &session, move |db, a| history::moments(db, a, &id)).await.map(Json)
+}
+
+#[derive(Deserialize)]
+struct FromThePast {
+    at: i64,
+    items: Vec<String>,
+}
+
+async fn restore_past(
+    State(app): State<App>, session: Session, client: Client, Path(id): Path<String>, Json(q): Json<FromThePast>,
+) -> Result<Json<history::Restored>> {
+    let (user, keep) = (session.user.clone(), app.config.retention.versions);
+    with_access(&app, &session, move |db, a| {
+        let done = history::restore(db, a, &user, &id, &q.items, q.at, keep)?;
+        let names: Vec<&str> = done.items.iter().map(|i| i.name.as_str()).collect();
+        db::audit(db, Some(&user.id), "restore_past", &names.join(", "), &client.0)?;
+        Ok(done)
     })
     .await
     .map(Json)

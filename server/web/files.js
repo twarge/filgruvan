@@ -9,13 +9,13 @@ let dragging = null;
 export const current = () => here;
 export const busy = () => chosen.size > 0 || dragging !== null;
 
-const content = (item, query = "") => `/api/items/${item.id}/content${query}`;
+export const content = (item, query = "") => `/api/items/${item.id}/content${query}`;
 const SHOWN = {
   image: /\.(png|jpe?g|gif|webp|avif)$/i, pdf: /\.pdf$/i, video: /\.(mp4|m4v|mov|webm)$/i, audio: /\.(mp3|m4a|wav)$/i,
   text: /\.(txt|md|log|csv|json|toml|ya?ml|xml|swift|rs|py|c|h|js|css|sh)$/i,
 };
 const shownAs = (item) => Object.keys(SHOWN).find((kind) => SHOWN[kind].test(item.name));
-const glyph = (item) => icon(item.kind === "file" ? (shownAs(item) === "image" ? "image" : "file") : "folder", item.kind === "file" ? "" : "folder");
+export const glyph = (item) => icon(item.kind === "file" ? (shownAs(item) === "image" ? "image" : "file") : "folder", item.kind === "file" ? "" : "folder");
 
 // MARK: Pages
 
@@ -35,6 +35,7 @@ export async function folder(id) {
   const bar = h("div", { className: "bar" });
   const drawBar = () => bar.replaceChildren(toggle(), ...(chosen.size ? selection(editor) : [
     crumbs, searchField(),
+    h("a", { className: "quiet", href: `/history/${id}`, title: "History", "aria-label": "History" }, icon("clock")),
     editor && button("New folder", newFolder, { icon: "plus" }),
     editor && button("Upload", chooseFiles, { icon: "upload", kind: "main" }),
     !editor && h("span", { className: "tag" }, "View only"),
@@ -88,6 +89,7 @@ function row(item, editor, onselect) {
 const actions = (at, item, editor) => menu(at, [
   item.kind === "file" && ["Open", "file", () => details(item, editor)],
   item.kind === "file" && ["Download", "download", () => download(item)],
+  item.kind !== "file" && ["Browse history", "clock", () => go(`/history/${item.id}`)],
   ["Copy link", "link", () => copyLink(item)],
   editor && ["Rename…", "pencil", () => rename(item)],
   editor && ["Move…", "move", () => move([item])],
@@ -167,7 +169,7 @@ export async function trash() {
 
 // MARK: Doing things
 
-function download(item, query = "") {
+export function download(item, query = "") {
   const link = h("a", { href: content(item, query), download: item.name });
   document.body.append(link);
   link.click();
@@ -231,18 +233,29 @@ async function move(items) {
   if (target) moveTo(items, target);
 }
 
+/** A file's contents, if a browser can show them. */
+function view(item, query = "") {
+  const kind = shownAs(item), address = content(item, `?inline=1${query && `&${query}`}`);
+  const node = { image: () => h("img", { src: address, alt: item.name }), video: () => h("video", { src: address, controls: true }),
+    audio: () => h("audio", { src: address, controls: true }), pdf: () => h("iframe", { src: address, title: item.name }),
+    text: () => item.size < 1_000_000 && textOf(address) }[kind]?.();
+  return node && h("div", { className: "preview" }, node);
+}
+
+/** Shows an old version of a file and nothing else about it. */
+export const look = (item, query) => dialog((close) => h("div", { className: "body" },
+  h("div", { className: "row" }, h("div", { className: "grow" }, h("h2", {}, item.name), item.note),
+    button("Download", () => download(item, `?${query}`), { icon: "download", kind: "main" }), quiet("Close", "close", () => close())),
+  view(item, query) || h("p", { className: "soft" }, "There’s no preview for this kind of file.")), { large: true });
+
 async function details(item, editor) {
   const versions = await attempt(() => api("GET", `/api/items/${item.id}/versions`));
   if (!versions) return;
-  const kind = shownAs(item), address = content(item, "?inline=1");
-  const view = { image: () => h("img", { src: address, alt: item.name }), video: () => h("video", { src: address, controls: true }),
-    audio: () => h("audio", { src: address, controls: true }), pdf: () => h("iframe", { src: address, title: item.name }),
-    text: () => item.size < 1_000_000 && textOf(address) }[kind]?.();
   await dialog((close) => h("div", { className: "body" },
     h("div", { className: "row" }, h("div", { className: "grow" }, h("h2", {}, item.name),
       h("p", { className: "soft" }, `${size(item.size)}, changed `, date(item.modified))),
     button("Download", () => download(item), { icon: "download", kind: "main" }), quiet("Close", "close", () => close())),
-    view && h("div", { className: "preview" }, view),
+    view(item),
     h("div", {}, h("h2", {}, "Versions"), h("br"), h("div", { className: "versions" }, versions.map((v) =>
       h("div", {}, h("span", { className: "grow" }, date(v.created), h("span", { className: "soft" }, ` by ${v.by ?? "someone who has left"}`)),
         h("span", { className: "soft num" }, size(v.size)), v.current ? h("span", { className: "tag red" }, "Current") : [

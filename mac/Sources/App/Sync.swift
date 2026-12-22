@@ -41,6 +41,9 @@ final class Sync {
     /// What the system is moving right now, for all files together.
     private(set) var uploads: Progress?
     private(set) var downloads: Progress?
+    /// What the history window should show: an item, or everything. The number
+    /// tells one wish from the next, even for the same item.
+    private(set) var past: (id: String?, turn: Int)?
     private var listening: Task<Void, Never>?
     private var manager: NSFileProviderManager?
     private static let log = Logger(subsystem: "com.twarge.filgruvan", category: "sync")
@@ -176,6 +179,16 @@ final class Sync {
     }
 
     // MARK: Showing
+
+    /// Finder's menu asks with an address like `filgruvan://history/<id>`.
+    /// Any program could, so all it can do is show something.
+    func open(_ url: URL) {
+        guard url.scheme == "filgruvan", url.host() == "history" else { return }
+        let id = url.lastPathComponent
+        showHistory(of: id.count == 32 && id.allSatisfy(\.isHexDigit) ? id : nil)
+    }
+
+    func showHistory(of id: String?) { past = (id, (past?.turn ?? 0) + 1) }
 
     func openInFinder() async {
         guard let account, let manager = NSFileProviderManager(for: account.domain),

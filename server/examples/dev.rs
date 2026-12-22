@@ -1,6 +1,6 @@
 //! A whole Filgruvan to try on this machine, with a stand-in for Pocket ID
 //! that lets you be anyone: `cargo run --example dev`. Its files are in
-//! `target/dev`; delete that folder to start over.
+//! `target/dev`, or in a folder named after `--`; delete it to start over.
 
 #[path = "../tests/support/idp.rs"]
 #[allow(dead_code)]
@@ -12,7 +12,7 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 #[tokio::main]
 async fn main() -> Result<(), String> {
     tracing_subscriber::fmt().with_env_filter("info").with_target(false).init();
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/dev");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(std::env::args().nth(1).unwrap_or("target/dev".into()));
     let people: &[(&str, &[&str])] =
         &[("Ann Berg", &["filgruvan-users", "filgruvan-admins"]), ("Bob Lind", &["filgruvan-users", "design"]), ("Eve Strand", &["family"])];
     let idp = idp::Idp::start(8444, people).await;
