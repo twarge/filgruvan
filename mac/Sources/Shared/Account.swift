@@ -2,8 +2,8 @@ import CryptoKit
 import FileProvider
 import Foundation
 
-/// Who is signed in, and where. There can be several, each with a place of
-/// its own in Finder. They live in the `Keychain`.
+/// The app and extension share the signed-in account and server address
+/// through this Mac’s local keychain.
 struct Account: Codable, Sendable, Equatable {
     struct User: Codable, Sendable, Equatable {
         let id: String

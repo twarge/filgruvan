@@ -1,8 +1,8 @@
 # Setting up Filgruvan on AWS: instructions for an agent
 
-You have access to an AWS account. Your job is to run the Filgruvan server and
-Pocket ID on one EC2 instance, with the files stored on the owner's UniFi NAS
-through a VPN. The [main README](../../README.md) explains what Filgruvan is.
+Run Filgruvan and Pocket ID on one EC2 instance. Keep the database and
+master key on encrypted EBS and mount the owner's UniFi NAS over a VPN for
+file storage. See the [main README](../../README.md) for the storage model.
 
 ```
   Macs, browsers ──TLS 1.3──▶ EC2, Ubuntu Pro 24.04 in FIPS mode
@@ -11,10 +11,9 @@ through a VPN. The [main README](../../README.md) explains what Filgruvan is.
                               └─ NFS ──Site-to-Site VPN──▶ UniFi gateway ──▶ UniFi NAS
 ```
 
-**This is the server's first run on Linux.** Its Linux code has only been
-tested on a Mac, with an OpenSSL that wasn't in FIPS mode. The installer, the
-service file and the NFS mount have never been run. Expect to find something,
-and report it with the exact output.
+**First Linux deployment.** Testing so far covers the Linux code path on a
+Mac with OpenSSL outside FIPS mode. The Linux installer, systemd service and
+NFS mount are untested. Report failures with exact output, excluding secrets.
 
 ## Rules
 
@@ -31,9 +30,9 @@ and report it with the exact output.
    NAS for EBS, EFS or S3. Stop and report instead.
 5. Only touch what you created. Tag everything `Project=filgruvan`.
 
-## 1. Ask the owner for these
+## 1. Collect deployment details from the owner
 
-| | Example | Notes |
+| Detail | Example | Notes |
 | --- | --- | --- |
 | Region | `us-east-1` | Near the NAS: every file passes through it |
 | Name for Filgruvan | `files.example.com` | |
@@ -62,9 +61,9 @@ The VPN below then won't work, and the owner has to choose something else.
 | Address | An Elastic IP |
 | Snapshots | Data Lifecycle Manager: the disk, daily, keep 7 |
 
-Use x86_64, not Graviton: Canonical's pages disagree on whether FIPS for 24.04
-is offered on Graviton. This parameter should give the image; check that its
-owner and name are right:
+Use x86_64 because Canonical's documentation gives conflicting information
+about Ubuntu Pro 24.04 FIPS support on Graviton. Look up the AMI ID and verify
+the image name and owner against the table above.
 
 ```bash
 aws ssm get-parameter --query Parameter.Value --output text --name \
@@ -97,8 +96,8 @@ the office's public address, and a Site-to-Site VPN connection:
 - For both tunnels: IKEv2, AES256, SHA2-256, DH group 14, and startup action
   `start`.
 
-The answers of `create-vpn-connection` and `describe-vpn-connections` **contain
-the pre-shared keys**. Always limit them:
+Both `create-vpn-connection` and `describe-vpn-connections` return
+**pre-shared keys**. Always filter the output with `--query`.
 
 ```bash
 aws ec2 create-vpn-connection ... --query VpnConnection.VpnConnectionId --output text
@@ -120,18 +119,17 @@ aws ec2 describe-vpn-connections --vpn-connection-ids "$VPN" \
    `10.77.0.10`, and choose the squash mode *Collaborative*. Tell the agent the
    NFS path it shows.
 
-One tunnel is enough to work. AWS sometimes takes a tunnel down for
-maintenance, and files can't be opened meanwhile. If the gateway can hold both
-tunnels, set up both.
+Configure both tunnels if the gateway supports them. A single tunnel works,
+but AWS maintenance on that tunnel interrupts file access.
 
-Go on when a tunnel says `UP`.
+Wait until at least one tunnel reports `UP` before continuing.
 
 ## 4. Prepare the instance
 
 Work as `ubuntu` (`sudo -iu ubuntu`).
 
-**FIPS mode, first of all.** `pro status` should say that the machine is
-attached. If it isn't, the owner attaches it with their own token.
+Run `pro status` to confirm the instance is attached to Ubuntu Pro. If it
+isn't, have the owner attach it with their token before enabling FIPS mode.
 
 ```bash
 sudo apt-get update && sudo apt-get -y full-upgrade
@@ -215,9 +213,10 @@ sudo chmod 0700 /opt/pocket-id/data /opt/pocket-id/tls
 sudo certbot certonly --standalone --dry-run --agree-tos -m EMAIL -d files.example.com -d id.example.com
 ```
 
-Repeat it without `--dry-run`. Ask the owner first: this accepts Let's
-Encrypt's terms for them. Check that `/etc/filgruvan/tls` and
-`/opt/pocket-id/tls` now each hold two files. If not, run the hook by hand:
+**Get the owner's approval before accepting Let's Encrypt's terms.** Repeat
+the Certbot command without `--dry-run`. Check that both `/etc/filgruvan/tls`
+and `/opt/pocket-id/tls` contain the certificate chain and private key.
+If either directory is missing a file, run the deploy hook manually.
 
 ```bash
 sudo RENEWED_LINEAGE=/etc/letsencrypt/live/files.example.com /etc/letsencrypt/renewal-hooks/deploy/filgruvan
@@ -258,14 +257,14 @@ sudo sed -i \
   -e 's|^client_id = .*|client_id = "CLIENT-ID"|' /etc/filgruvan/filgruvan.toml
 ```
 
-**Owner,** in a Session Manager terminal of your own: run this and paste the
-client secret when asked. It isn't shown.
+**Owner** — Open your own Session Manager terminal. Run the following
+command and paste the client secret at the prompt. Input stays hidden.
 
 ```bash
 sudo bash -c 'umask 077; read -rsp "Client secret: " s; printf %s "$s" > /etc/filgruvan/pocket-id.key; chown filgruvan: /etc/filgruvan/pocket-id.key'
 ```
 
-Then make the store, once, and check everything:
+Initialise the store **once**, then run the configuration check.
 
 ```bash
 sudo -u filgruvan filgruvan init
@@ -311,12 +310,9 @@ restart the service once and report it: the service file then needs a fix.
 
 ## 9. Report back
 
-Give the owner:
-
-- every resource with its ID, and the monthly estimate
-- the output of `filgruvan check` and `cargo test`
-- each test above: passed, failed or not done
-- everything you did differently from these instructions, and why
+Send the owner a resource list with IDs and estimated monthly costs. Include
+the output of `filgruvan check` and `cargo test`, excluding secrets. Mark each
+test above as passed, failed or skipped and explain any deviations from this guide.
 
 ## Updating later
 

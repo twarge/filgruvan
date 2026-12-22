@@ -22,19 +22,19 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Make the master key, the database and an empty store on the NAS
+    /// Generate the master key, create the local database and initialise the NAS store
     Init,
     /// Run the server
     Serve,
     /// Check the configuration, the cryptography, the NAS and Pocket ID
     Check,
-    /// Read every stored file through, to find damage
+    /// Decrypt every stored file to check for corruption
     Verify,
-    /// Bring back the database from a backup on the NAS
+    /// Restore the database from a backup on the NAS
     Restore {
-        /// Which backup; the newest if not given
+        /// Backup name (defaults to the latest backup)
         name: Option<String>,
-        /// Only list the backups there are
+        /// List available backups without restoring one
         #[arg(long)]
         list: bool,
     },

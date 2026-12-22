@@ -2,7 +2,7 @@ import FileProvider
 import Foundation
 import Observation
 
-/// Something in a folder of the past.
+/// A file or subfolder in a historical snapshot.
 struct Past: Decodable, Sendable, Identifiable, Hashable {
     enum Now: String, Decodable, Sendable { case same, changed, moved, deleted }
     let id: String
@@ -54,7 +54,7 @@ extension Server {
     }
 }
 
-/// A folder, looked at through time.
+/// A folder and its revision history.
 @MainActor @Observable
 final class History {
     let server: Server

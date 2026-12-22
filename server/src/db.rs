@@ -1,6 +1,6 @@
-//! The metadata: who, where, called what. SQLite on the server's own disk,
-//! never on the NAS, whose file locking SQLite cannot rely on. An encrypted
-//! copy goes to the NAS every hour.
+//! SQLite stores file names, folder structure and access metadata on local
+//! disk because NAS file locking can be unreliable. The server backs up an
+//! encrypted copy to the NAS every hour.
 
 use crate::{
     crypto::{Key, WRAPPED, new_id, unhex},

@@ -3,8 +3,8 @@ import FileProvider
 import OSLog
 import UniformTypeIdentifiers
 
-/// The driver: the system keeps a replica of the server's files on this Mac,
-/// and asks here to fetch what someone opens and to pass on what they change.
+/// File Provider maintains the local replica. The extension fetches files
+/// on demand and uploads local edits.
 final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendable {
     private let account: @Sendable () -> Account?
     private let temporaryFolder: @Sendable () throws -> URL

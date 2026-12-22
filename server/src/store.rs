@@ -13,9 +13,9 @@
 //! object, its place and the object's length, so chunks cannot be swapped,
 //! dropped or replayed without the read failing.
 //!
-//! A share that has silently unmounted leaves an ordinary empty folder behind,
-//! and a careless server would go on writing into it. This one never creates
-//! its top folders after `init`, and checks `STORE.json` before each commit.
+//! If the NAS unmounts, its mount point becomes an ordinary local
+//! directory. To avoid writing there, only `init` creates the top-level
+//! directories. The server checks `STORE.json` before every commit.
 
 use crate::{
     crypto::{Key, OVERHEAD, WRAPPED, new_id, unhex},

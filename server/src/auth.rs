@@ -1,10 +1,9 @@
-//! Signing in, entirely through Pocket ID over OpenID Connect.
+//! Pocket ID handles all sign-ins over OpenID Connect.
 //!
-//! There are no passwords here and no way in without the provider. A browser
-//! or a Mac app goes to Pocket ID, comes back with a code, and is given a
-//! session of this server's own. Each session keeps the provider's refresh
-//! token and uses it hourly: if Pocket ID no longer vouches for the person,
-//! the session ends, and a change of groups takes effect.
+//! The browser or Mac app returns from Pocket ID with an authorisation code.
+//! Filgruvan issues its own session and stores the provider's refresh token
+//! with it. Each hourly refresh applies group changes or ends the session
+//! if Pocket ID no longer authorises the user. There is no password fallback.
 
 use crate::{
     app::{App, Inner},

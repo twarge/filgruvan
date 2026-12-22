@@ -1,34 +1,31 @@
-# Settings of a Filgruvan server. Copy this to /etc/filgruvan/filgruvan.toml,
-# or on a Mac to /usr/local/etc/filgruvan/filgruvan.toml, and change what
-# differs. Paths are relative to this file. `filgruvan check` tells whether
-# everything works, without starting the server.
+# Copy to /etc/filgruvan/filgruvan.toml on Linux or
+# /usr/local/etc/filgruvan/filgruvan.toml on macOS. Relative paths resolve
+# from this directory. Run `filgruvan check` to test the configuration
+# without starting the server.
 
-# How people and Macs reach this server. It can't have a path, and it has to
-# be the address registered with Pocket ID.
+# Use the public origin registered with Pocket ID. Omit the path.
 public_url = "https://files.example.com"
 listen = "0.0.0.0:443"
 
-# The database: names, folders, sharing. On this machine's own disk, never on
-# the NAS, where a dropped connection could damage it. It is backed up to the
-# NAS every hour, encrypted.
+# Keep the SQLite database (names, folders and sharing permissions) on
+# local disk. A dropped NAS connection could corrupt it. The server writes
+# an encrypted backup to the NAS every hour.
 data = "/var/lib/filgruvan"
 
 # The folder where the NAS is mounted.
 storage = "/mnt/filgruvan"
 
-# Everything on the NAS is encrypted with this key, and is lost without it.
-# `filgruvan init` makes it. Keep a copy somewhere else that is safe, and
-# never on the NAS.
+# `filgruvan init` generates the master key. Keep an offline copy away
+# from the NAS. Without it, you lose access to all files and backups.
 master_key = "master.key"
 
-# On Linux: refuse to start unless OpenSSL runs in FIPS mode. On a Mac there
-# is no such mode, and Apple's module is used regardless; the Overview page
-# tells if this version of macOS has a certificate.
+# On Linux, require OpenSSL FIPS mode at startup. macOS always uses
+# Apple's module. Check Overview for the macOS version's certificate status.
 require_fips = true
 
-# Any certificate the Macs trust. It may use P-256, P-384 or RSA. Leave this
-# section out only if another program on this machine answers HTTPS and passes
-# requests to 127.0.0.1; that program's encryption then isn't Filgruvan's.
+# Use a certificate trusted by your Macs (P-256, P-384 or RSA).
+# Omit this section only if a local reverse proxy terminates HTTPS and
+# forwards requests to 127.0.0.1. The proxy then controls TLS settings.
 [tls]
 certificate = "/etc/filgruvan/tls/fullchain.pem"
 key = "/etc/filgruvan/tls/privkey.pem"
@@ -42,7 +39,7 @@ client_secret_file = "pocket-id.key"
 user_group = "filgruvan-users"
 admin_group = "filgruvan-admins"
 
-# All of these can be left out; this is what they are then.
+# Optional retention settings, shown with their defaults.
 [retention]
 versions = 50     # of each file
 trash_days = 30

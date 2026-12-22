@@ -1,20 +1,21 @@
 # Filgruvan
 
-Your own Dropbox: files that live in Finder on your Macs and on the web, kept
-encrypted on a UniFi NAS by a server you run on a Mac or on Linux.
+Filgruvan syncs files across your Macs and gives you a web interface to the
+same folders. Run the server on a Mac or Linux machine and store the encrypted
+files on a UniFi NAS.
 
-- **In Finder.** A File Provider driver, the same mechanism iCloud Drive uses.
-  Files download when opened, uploads show their progress, tags and the Trash
-  sync, and two people saving at once never lose either version. A document that
-  is really a folder, such as an `.rtfd` or an app, syncs whole or not at all.
-- **Back in time.** Every folder can be seen as it was at an earlier moment, and
-  anything brought back from there, much like in Time Machine.
-- **On the web.** Browse, upload, preview, share, restore old versions. For
-  administrators: people, shared spaces, limits, devices, activity, and the
-  state of storage, encryption and backups.
-- **Signing in** is by passkey through [Pocket ID](https://pocket-id.org).
-  Filgruvan has no passwords of its own, and no public links.
-- **On the NAS** there are only encrypted files with random names.
+- **Finder** uses the same File Provider framework as iCloud Drive. Files
+  download when you open them. Finder shows upload progress and syncs tags
+  and the Trash. If two people save conflicting edits, Filgruvan keeps both
+  versions. When macOS presents a document package such as an `.rtfd` as
+  one item, Filgruvan syncs the whole package in one operation.
+- **History** lets you browse a folder as it looked before a change and
+  restore individual files or the whole folder, much like Time Machine.
+- **On the web**, browse, upload, preview, share and restore files. Admins
+  can manage users, shared spaces, quotas and devices, review activity and
+  check storage, encryption and backups.
+- **Sign in** with a passkey through [Pocket ID](https://pocket-id.org).
+  Filgruvan has no passwords of its own and no public links.
 
 ```
   Finder ── Filgruvan.app ─┐                        ┌─ database, master key (local disk)
@@ -23,18 +24,19 @@ encrypted on a UniFi NAS by a server you run on a Mac or on Linux.
                                         Pocket ID
 ```
 
-## How it is encrypted, and what FIPS covers
+## Encryption and FIPS coverage
 
-Every file has its own AES-256-GCM key, wrapped with AES Key Wrap by a master
-key. Connections are TLS 1.3 with AES-GCM on P-256 or P-384, and nothing else.
+The server can decrypt files to generate previews, share files and serve them
+to browsers. Anyone who controls the server can read the files too. Encryption
+is server-side, not end-to-end. The NAS holds encrypted files under random
+names. The master key stays on the server.
 
-The server encrypts, not the Macs. The NAS, and anyone who steals it, sees
-nothing. The server, and whoever controls it, can read the files. That is what
-makes the web interface, sharing and previews possible, but it is not
-end-to-end encryption.
+The server generates an AES-256-GCM key for each file and wraps it with the
+master key using AES Key Wrap. Connections require TLS 1.3 with AES-GCM and
+either P-256 or P-384.
 
-All of Filgruvan's cryptography is done by the operating system's module.
-Whether that counts as *FIPS 140-3 validated* depends on the version:
+Filgruvan uses the operating system's cryptographic module. FIPS 140-3
+validation depends on the module version and platform.
 
 | Where | Module | Certificate |
 | --- | --- | --- |
@@ -44,46 +46,55 @@ Whether that counts as *FIPS 140-3 validated* depends on the version:
 | macOS 26 | Apple corecrypto | [in review](https://csrc.nist.gov/projects/cryptographic-module-validation-program/modules-in-process/modules-in-process-list) |
 | macOS 27 | Apple corecrypto | none listed as of December 2026 |
 
-Things to know if an auditor will ask:
+For an audit, check the scope of each certificate.
 
-- **A certificate names an exact build and hardware.** Ubuntu's `fips-updates`
-  adds security fixes to the certified build, which Canonical recommends, but
-  it is then not the very build that was tested. Ask your assessor which of the
-  two they want.
-  The Overview page says which of these is the case on your server.
-- **The Macs count too.** They hold the TLS connection's other end, and the
-  downloaded files, which FileVault protects.
-- **Pocket ID and browsers bring their own cryptography**, which isn't covered
-  here. They see sign-ins, and in a browser the files someone opens.
-- Using a validated module isn't the same as being certified as a product.
+- **Server.** Each certificate covers a specific build and hardware.
+  Canonical recommends `fips-updates`, which adds security fixes to the
+  tested build. Check *Overview* for the build in use and ask your assessor
+  whether they require the exact build tested.
+- **Macs.** Each Mac handles its end of the TLS connection. FileVault
+  protects downloaded files on disk.
+- **Pocket ID and browsers.** Both handle sign-ins, and browsers also handle
+  open files. Their cryptography falls outside this table.
+
+Module validation doesn't certify Filgruvan as a product.
 
 ## Set up a server
 
-To run it on AWS, hand [these instructions](deploy/aws/README.md) to an agent
-with access to your account.
+For AWS, give an agent with access to your account the
+[AWS deployment guide](deploy/aws/README.md).
 
-Without a NAS, both services fit on [one small rented server](deploy/digitalocean/README.md).
+Without a NAS, you can run both services on
+[one rented server](deploy/digitalocean/README.md).
 
-You need a host name for the server and one for Pocket ID (they can be the
-same machine), and a certificate for each that your Macs trust.
+Choose separate hostnames for Filgruvan and Pocket ID, even if they run on
+the same machine. Each hostname needs a certificate your Macs trust.
 
-**1. The NAS.** In UniFi Drive, make a shared drive called `filgruvan`, turn on
-NFS under *Settings › Services*, and allow the server's address. Choose the
-squash mode *Collaborative*. Take snapshots of the drive if you can: they also
-protect against a mistake by the server itself.
+### 1. Prepare the NAS
 
-**2. Pocket ID.** Copy `deploy/pocket-id`, fill in `.env`, and put the
-certificate in `tls/`. On Linux, make `data/` and `tls/` belong to user 65532,
-which its container runs as. Run `docker compose up -d` and open
-`https://id.example.com:1411` at once: the first visitor becomes the
-administrator. Then:
+1. Create a shared drive named `filgruvan` in UniFi Drive.
+2. Enable NFS under *Settings › Services* and allow the server's IP address.
+3. Set the squash mode to *Collaborative*.
+4. Enable snapshots if available. They let you recover from changes the
+   server makes by mistake.
 
-- Make the groups `filgruvan-users` and `filgruvan-admins`, and put yourself
-  in both.
-- Add an OIDC client, not public, with the callback URL
-  `https://files.example.com/auth/callback` and the back-channel logout URL
-  `https://files.example.com/auth/backchannel-logout`.
-- Keep its client ID and secret for step 4.
+### 2. Configure Pocket ID
+
+Copy `deploy/pocket-id`, fill in `.env` and put the certificate in `tls/`.
+On Linux, give the container user (UID 65532) ownership of `data/` and `tls/`.
+
+Run `docker compose up -d` and immediately open `https://id.example.com:1411`.
+**The first visitor becomes the administrator.**
+
+1. Create the groups `filgruvan-users` and `filgruvan-admins` and join both.
+2. Create a confidential (non-public) OIDC client.
+3. Set the callback URL to `https://files.example.com/auth/callback` and the
+   back-channel logout URL to `https://files.example.com/auth/backchannel-logout`.
+4. Save the client ID and secret for step 4.
+
+### 3. Install the server
+
+Choose the instructions for your host.
 
 **3a. On Ubuntu Pro 24.04.** Turn on FIPS mode first. It replaces the kernel
 and OpenSSL, so do it on a fresh machine.
@@ -92,8 +103,8 @@ and OpenSSL, so do it on a fresh machine.
 sudo pro enable fips-updates && sudo reboot
 ```
 
-Afterwards `/proc/sys/crypto/fips_enabled` contains `1`. Mount the NAS with a
-line like this in `/etc/fstab`:
+After reboot, check that `/proc/sys/crypto/fips_enabled` contains `1`.
+Add the NAS mount to `/etc/fstab`, substituting your address and export path.
 
 ```
 192.168.1.20:/var/nfs/shared/filgruvan /mnt/filgruvan nfs softerr,timeo=100,retrans=3,noatime,nosuid,nodev,_netdev,nofail,retry=10000,x-systemd.mount-timeout=infinity,x-systemd.before=filgruvan.service 0 0
@@ -116,12 +127,20 @@ every start.
 make server && sudo deploy/mac/install.sh 192.168.1.20:/var/nfs/shared/filgruvan
 ```
 
-**4. Settings.** They are in `/etc/filgruvan` on Linux and in
-`/usr/local/etc/filgruvan` on a Mac; the server's account is `filgruvan` or
-`_filgruvan`. Edit `filgruvan.toml` there, put the client secret in
-`pocket-id.key` and the certificate in `tls/`, all owned by that account and
-readable by nobody else. A renewed certificate is picked up without a restart.
-On Linux:
+### 4. Configure and start Filgruvan
+
+| Host | Configuration directory | Service account |
+| --- | --- | --- |
+| Linux | `/etc/filgruvan` | `filgruvan` |
+| Mac | `/usr/local/etc/filgruvan` | `_filgruvan` |
+
+In that directory, edit [`filgruvan.toml`](server/filgruvan.example.toml)
+and enter the Pocket ID client ID. Save the client secret in `pocket-id.key`
+and the certificate and private key in `tls/`. Give the service account
+ownership and restrict read access to that account. The server picks up
+renewed certificates automatically.
+
+On Linux, initialise the store once, check the configuration and start the service.
 
 ```bash
 sudo -u filgruvan filgruvan init
@@ -140,85 +159,108 @@ On a Mac, add `--config /usr/local/etc/filgruvan/filgruvan.toml`, use
 sudo launchctl bootstrap system /Library/LaunchDaemons/com.twarge.filgruvan.server.plist
 ```
 
-**5. Copy the master key** (`master.key`) somewhere safe, offline, and not on
-the NAS. **Without it nobody can ever read the files again**, backups included.
+### 5. Back up the master key
+
+Keep an offline copy of `master.key` somewhere safe, separate from the NAS.
+**Losing the key makes every file and backup unreadable.**
 
 ## Set up a Mac
 
-Build the app with `make app`, move it to Applications and open it. Type the
-server's address, sign in, and click *Enable* when Finder asks. Leave *Open at
-login* on: the app is what hears that something changed elsewhere.
+1. Run `make app`, move Filgruvan.app to Applications and open it.
+2. Enter the server address, sign in and click *Enable* when Finder prompts you.
+3. Leave *Open at login* enabled so the app receives changes from other devices.
 
-**Several servers.** One Mac can be signed in to any number at once, say one for
-work and one at home. Choose *Account…* from the menu bar icon, then *Add
-Server…*, and click *Enable* in Finder once more. Each server has a place of its
-own in Finder, named after its address, and they know nothing of each other: one
-that is away or signs you out doesn't hold up the rest. The icon warns if any of
-them needs you, and the menu says which. *Sign Out…* takes only that server's
-files off the Mac.
+### Connect another server or account
 
-Signing in again as the same person on the same server keeps the files and any
-changes still waiting. Someone else on the same server is another account, with
-a place beside the first and their name in it. The browser remembers who signed
-in last, so sign out of Pocket ID there first.
+From the menu bar, choose *Account…*, then *Add Server…*. Click *Enable* in
+Finder. Each server appears under its address and syncs independently. If one
+goes offline or signs you out, the others keep syncing. The menu bar icon
+flags problems and the menu identifies the affected server. *Sign Out…*
+removes only that server's files from this Mac.
+
+Signing back in to the same account preserves local files and pending edits.
+To use a different account on the same server, sign out of Pocket ID in your
+browser first. Finder adds a separate location labelled with the user's name.
 
 ## Going back in time
 
-Right-click something of Filgruvan's in Finder and choose *Browse History…*, or
-choose it from the menu bar icon. The arrows go from one change to the next; with
-one item chosen, to where that item was different. A double-click looks at a file
-as it was. *Restore* brings back what is chosen, a folder with all that was in it.
-On the web, it's the clock above a folder.
+In Finder, right-click a file or folder and choose *Browse History…*. You can
+also open it from the menu bar icon. On the web, click the clock above a folder.
 
-Restoring loses nothing. A changed file gets its old contents as a new version, a
-deleted one leaves the Trash, and of one that has moved elsewhere a copy appears
-in the old place. What was added since stays.
+Use the arrows to step through changes. Select one item to skip straight to
+changes to that item. Double-click a file to preview that version.
 
-History goes back as far as its contents are kept: the last 50 versions of a file,
-and 30 days for something in the Trash. What was deleted for good isn't in it. Of
-the time before a server had this feature, it knows files' old contents, but not
-what had been moved or renamed.
+Choose *Restore* to recover the selection. Restoring a folder includes its
+contents and leaves newer additions in place.
 
-This isn't a backup of its own: it is on the same NAS as the files.
-
-## When something goes wrong
-
-| | |
+| What changed | What *Restore* does |
 | --- | --- |
-| A file doesn’t sync | Choose *Sync Status…* from the menu bar icon. It lists what is still to be synced, says what is wrong, and can try again. |
-| The NAS is away | Files can't be opened or saved until it is back; Macs keep working with what they have and catch up. Nothing needs a restart. |
-| The server's disk died | Install again with the same settings and your copy of the master key, then `filgruvan restore`. Everything up to the last hourly backup is there. Macs send what they have that is newer, and keep both where a file differs; something deleted since the backup comes back. A Mac does the folders you open at once and the others when macOS finds the time. |
-| Is everything intact? | `filgruvan verify` decrypts every file. |
-| The master key may have leaked | Stop the server, `filgruvan rotate-key`, start it, and copy the new key. |
-| A Mac is lost | End its session under *Signed-in devices*. Its downloaded files go within a minute of it being online. Changes it never got to send stay, in a folder of their own. |
-| Someone leaves | Disable them in Pocket ID. Their sessions end at once if the back-channel logout URL is set, or else within the hour. |
+| You edited a file | Saves the old contents as a new version |
+| You deleted an item | Moves it out of the Trash |
+| You moved an item | Creates a copy in its original location |
 
-Deleting in Finder moves a file to the Trash, on every device, for 30 days.
-Deleting it from there is for good. What is deleted past the Trash, with `rm` or
-*Delete Immediately*, still waits 30 days in the Trash on the web, unless it was
-less than ten minutes old. There, everyone in a shared space sees what was
-deleted and by whom. After 500 files or more at once, the Mac asks whether that
-was meant, and can put them back.
+By default, Filgruvan keeps 50 versions per file and holds items in the Trash
+for 30 days. Deleting a file in Finder moves it to the Trash on every device.
+Deleting an item from the Trash removes it permanently.
 
-## What it leaves out
+If you use `rm` or *Delete Immediately*, check the Trash on the web. It keeps
+those items for 30 days unless they were less than ten minutes old when
+deleted. In a shared space, all members can see who deleted each item.
+If you delete 500 or more files at once, the Mac asks you to confirm and
+offers to restore them.
 
-Photos, Final Cut and similar libraries and virtual machines stay on the Mac
-they are on: their app keeps changing them, and half a change ruins them. So do
-Office's lock files and anything ending in `.nosync`. **Keep databases and git
-repositories elsewhere, too.** Filgruvan can't recognise them, syncs them file by
-file, and that can damage them. macOS also hands over apps and Xcode projects
-file by file, so another Mac can see one half changed. A browser can't upload a
-package, and *locked* isn't kept.
+For changes made before the server supported folder history, you can recover
+older file contents, but Filgruvan has no record of moves or renames.
+History shares the NAS with your files, so keep a separate backup.
 
-There is no iPhone app, and no search inside documents. One server runs at a time: there is no failover.
-The activity list notes whole downloads, not the parts of a large file that a
-player skips to.
+## Troubleshooting
 
-## Working on it
+| Problem | What to do |
+| --- | --- |
+| A file won't sync | Open *Sync Status…* from the menu bar icon to review pending transfers, inspect errors and retry. |
+| The NAS is offline | Work with files already on your Mac. The server can't open or save files until the NAS reconnects. Sync resumes automatically. |
+| You suspect file damage | Run `filgruvan verify` to decrypt and check every file. |
+| The master key may have leaked | Stop the server, run `filgruvan rotate-key`, restart the server and back up the new key offline. |
+| A Mac is missing | End its session under *Signed-in devices*. Within a minute of coming online, the Mac removes downloaded files and keeps unsent changes in a separate folder. |
+| Someone leaves | Disable their account in Pocket ID. Back-channel logout ends sessions immediately when configured. Otherwise, sessions end within an hour. |
 
-`make dev` runs everything on this Mac at <http://localhost:8443> with a
-stand-in for Pocket ID, `make test` runs all tests, and `make` alone builds.
-For a second server beside it, name a folder and a port, of which it also takes
-the next: `cargo run --example dev -- target/dev-second 8453` in `server`.
-On a Mac, `cargo test --features openssl` tests the Linux code. The server is
-in `server`, its web pages in `server/web`, and the app and driver in `mac`.
+### Recover from a server disk failure
+
+Reinstall the server with the same settings and your saved master key.
+Run `filgruvan restore` to recover the database from the latest hourly backup.
+
+Macs upload newer local changes and keep both versions of conflicting files.
+Files deleted since the backup reappear. Each Mac syncs folders you open
+immediately and catches up on the rest as macOS schedules background work.
+
+## Limitations
+
+Photos and Final Cut libraries, similar libraries and virtual machines stay
+local because syncing a partial update could corrupt them. Office lock files
+and names ending in `.nosync` also stay local.
+
+**Keep databases and Git repositories outside Filgruvan.** Filgruvan can't
+identify them and may sync only part of a transaction. macOS also sends apps
+and Xcode projects file by file, so another Mac can see an incomplete update.
+Browsers can't upload packages. The *locked* flag doesn't sync.
+
+Filgruvan has no iPhone app or
+full-text search. It runs one server at a time without failover.
+The activity list records whole downloads and omits individual byte ranges
+requested when a media player seeks through a file.
+
+## Development
+
+The server lives in `server`, the web interface in `server/web` and the Mac
+app and File Provider extension in `mac`.
+
+| Command | Purpose |
+| --- | --- |
+| `make` | Build the project |
+| `make dev` | Run locally on a Mac at <http://localhost:8443> with a stand-in for Pocket ID |
+| `make test` | Run all tests |
+| `cargo test --features openssl` | Exercise the Linux code on a Mac from the `server` directory |
+
+To run a second development server, choose a separate data directory and
+two consecutive ports. From `server`, run
+`cargo run --example dev -- target/dev-second 8453` to use ports 8453 and 8454.

@@ -1,12 +1,12 @@
-//! Folders as they were.
+//! Reconstruct a folder at a point in time.
 //!
-//! `places` says where each item was, called what, and when; the database
-//! keeps it by itself, with triggers. `versions` says what each file held.
-//! Together they answer what a folder looked like at any moment since.
+//! SQLite triggers record each item's name and parent in `places`. Joining
+//! that history with the file contents tracked by `versions` lets us recover
+//! both the folder layout and the file versions at the requested time.
 //!
-//! The past shows only what is still there to bring back: something deleted
-//! for good is gone from it too. And it follows today's permissions, so an
-//! item that has since moved out of someone's sight isn't shown to them.
+//! Apply current permissions even when browsing the past. An item moved
+//! outside the user's access stays hidden. Permanently deleted items drop
+//! out of history because there's nothing left to restore.
 
 use super::*;
 

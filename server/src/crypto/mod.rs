@@ -1,11 +1,9 @@
-//! The one place the server does cryptography.
+//! The build selects Apple's corecrypto on macOS or system OpenSSL on
+//! Linux. Ubuntu Pro supplies Canonical's FIPS provider. Both backends write
+//! the same format, so moving a store between hosts requires no conversion.
 //!
-//! Two modules stand behind the same functions, chosen when the server is
-//! built: Apple's corecrypto on macOS and the system's OpenSSL on Linux, which
-//! under Ubuntu Pro is Canonical's validated FIPS provider. What
-//! they write is identical, so a store moves between hosts unchanged. Only
-//! approved algorithms are offered: AES-256-GCM with nonces the module makes
-//! itself, AES key wrap, SHA-2, ECDSA and RSA.
+//! The interface limits callers to AES-256-GCM with module-generated nonces,
+//! AES Key Wrap, SHA-2, ECDSA and RSA.
 
 #[cfg(all(target_os = "macos", not(feature = "openssl")))]
 mod apple;

@@ -1,7 +1,7 @@
 import FileProvider
 
-/// The words File Provider has for what went wrong. They decide what Finder
-/// shows and when the system tries again, so each has to be the right one.
+/// Maps server errors to File Provider errors. This mapping controls both
+/// Finder messages and the system’s retry behaviour.
 func providerError(_ error: any Error) -> NSError {
     func provider(_ code: NSFileProviderError.Code) -> NSError {
         NSError(domain: NSFileProviderErrorDomain, code: code.rawValue, userInfo: [NSUnderlyingErrorKey: error as NSError])

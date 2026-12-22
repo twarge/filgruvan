@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The window that tells what is being synced, and what can't be.
+/// Shows active transfers and sync errors.
 struct StatusView: View {
     @Environment(Servers.self) private var servers
     @Environment(\.openWindow) private var openWindow

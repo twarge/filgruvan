@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// Sits in the menu bar. The files themselves are in Finder, kept there by
-/// the File Provider extension; this signs in and passes on the news that
-/// something changed.
+/// The menu bar app handles sign-in and forwards remote changes to File Provider.
+/// The extension keeps the local replica in sync with Finder.
 @main
 struct FilgruvanApp: App {
     @NSApplicationDelegateAdaptor private var delegate: Delegate

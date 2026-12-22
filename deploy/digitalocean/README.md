@@ -1,36 +1,40 @@
-# One small server, with the files on its own disk
+# Run Filgruvan and Pocket ID on one Ubuntu server
 
-How to run Filgruvan and Pocket ID together on one rented Ubuntu 24.04 server,
-without a NAS. First done on DigitalOcean in December 2026; little here is
-particular to it. The [main README](../../README.md) explains the settings, and
-[the AWS instructions](../aws/README.md) cover FIPS mode and a NAS.
+This setup uses local storage on Ubuntu 24.04. We first deployed it on
+DigitalOcean in December 2026. Other providers can use the same layout,
+though the IP address mapping below is specific to DigitalOcean.
+See the [main README](../../README.md) for server settings and
+[the AWS instructions](../aws/README.md) for FIPS mode and NAS storage.
 
 ```
   Macs, browsers ──TLS 1.3──▶ files.example.com     address A :443 ─▶ Filgruvan
                  ──TLS──────▶ identity.example.com  address B :443 ─▶ Pocket ID (Docker, :1411)
 ```
 
-Encrypted files, database, master key and hourly backups are all on the one
-disk. Encryption at rest then protects copies made elsewhere, not the server.
+The encrypted files, database, master key and hourly backups share one disk.
+Encryption protects copies of the files stored elsewhere. Anyone with access
+to the full disk also has the key.
 
-## The server
+## Network and server requirements
 
-- 4 GB of memory is enough to build the server too (with 2 GB of swap).
-- Two public addresses, so that both services can have port 443 and end their
-  own TLS. A DigitalOcean server has its own address, and a *reserved IP* is
-  free while it is in use. Traffic for the reserved one arrives at the
-  *anchor* address, which is what Filgruvan has to listen on:
+- Allow 4 GB of RAM and 2 GB of swap to build Filgruvan on the server.
+- Assign two public addresses so each service can terminate TLS on port 443.
+  Use the server's own address for Pocket ID and a *reserved IP* for
+  Filgruvan. DigitalOcean offers the reserved IP free while assigned.
+  Traffic for that IP reaches the server on its *anchor* address.
+  Look up the anchor address for Filgruvan's `listen` setting.
 
   ```bash
   curl -s http://169.254.169.254/metadata/v1/interfaces/public/0/anchor_ipv4/address
   ```
-- In the provider's firewall: 22 only from the administrator's address, 80 for
-  Let's Encrypt, and 443 **only from the administrator's address until Pocket
-  ID has its administrator**. The first visitor becomes that.
-- DNS: an A record for each name. At Cloudflare, *DNS only*, not proxied.
-- Turn on the provider's daily backups. They contain the master key.
+- In the provider firewall, restrict SSH (22) to the administrator's address
+  and allow HTTP (80) for Let's Encrypt. **Restrict HTTPS (443) to the
+  administrator's address until they create the Pocket ID admin account.**
+  The first visitor becomes the administrator.
+- Create an A record for each hostname. In Cloudflare, select *DNS only*.
+- Enable daily backups with the provider. These backups contain the master key.
 
-## What differs from the other instructions
+## Local storage and service settings
 
 | Where | Setting |
 | --- | --- |
@@ -45,10 +49,11 @@ their friendly names, and people have to be in them before they can sign in.
 
 ## Certificates
 
-Use the renewal hook from the AWS instructions. `/etc/letsencrypt/renewal-hooks/deploy`
-may have to be made first, and certbot runs what is in it only when it renews:
-after the first certificate, run the hook by hand before starting Pocket ID.
-Both services notice a new certificate within a minute or so.
+1. Create `/etc/letsencrypt/renewal-hooks/deploy` if needed and install the
+   renewal hook from the AWS instructions.
+2. After issuing the first certificate, run the hook manually before starting
+   Pocket ID. Certbot runs it automatically on renewal.
+3. Allow about a minute for both services to pick up a renewed certificate.
 
 ## Upkeep
 
@@ -77,10 +82,12 @@ X11Forwarding no
 Pocket ID (`docker compose pull && docker compose up -d`) and Filgruvan (as in
 the AWS instructions) are updated by hand, after a look at the last backup.
 
-## Trying a restore
+## Test a restore
 
-This restores the newest backup beside the running server and reads every file
-in it. It needs room for a second copy of the files.
+The following script copies the store, restores the latest database backup
+into a temporary directory and verifies every file against that copy.
+The live server keeps running. Check that you have space for a second copy
+of the files before starting.
 
 ```bash
 sudo bash -c '
@@ -97,6 +104,6 @@ sudo -u filgruvan filgruvan --config "$T/test.toml" verify
 rm -rf "$T"'
 ```
 
-It doesn't prove that your offline copy of the master key is right, or that the
-provider's backups work. Try those too: compare the key, and start a second
-server from a backup.
+This test uses the live master key and local backups. Separately, compare
+your offline key with the live key and boot a second server from a provider
+backup to test disaster recovery.

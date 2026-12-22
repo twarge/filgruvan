@@ -1,7 +1,7 @@
 import FileProvider
 import Observation
 
-/// Something that isn't the same here and on the server yet, and why.
+/// A pending sync operation and the reason it has yet to complete.
 struct Pending: Identifiable, Equatable, Sendable {
     enum Activity: Sendable { case waiting, uploading, downloading }
 

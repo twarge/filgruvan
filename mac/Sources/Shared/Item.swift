@@ -81,7 +81,7 @@ struct Upload: Decodable, Sendable {
     let parts: Int
 }
 
-/// What to change about an item. Anything left out stays as it is.
+/// A partial update. Omitted fields keep their current values.
 struct Patch: Encodable, Sendable, Equatable {
     var parent: String?
     var name: String?

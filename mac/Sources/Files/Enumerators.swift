@@ -49,8 +49,8 @@ final class FolderEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
     }
 }
 
-/// Tells the system what changed anywhere. The server keeps one sequence of
-/// changes, so its cursor serves as the sync anchor.
+/// The server uses one change sequence across all folders, so its cursor
+/// doubles as the File Provider sync anchor.
 final class ChangeEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
     private let server: Server
     private let startOver: @Sendable () async -> Void

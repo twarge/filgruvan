@@ -1,13 +1,12 @@
-//! Spaces, folders and files: what people may do with them, and the record of
-//! changes that clients synchronise from.
+//! Space membership, access checks and the change log used for sync.
 //!
-//! Every person has a personal space, and shared spaces have members, by name
-//! or by their Pocket ID group. Administrators manage spaces but can't look
-//! inside one unless they are a member of it.
+//! Each user has a personal space. Shared spaces grant membership directly
+//! or through Pocket ID groups. Admins can manage a space but need membership
+//! to read its contents.
 //!
-//! Each change stamps the items it touches with the next number in one
-//! sequence. "What changed since 41?" is then a simple question, whatever
-//! happened in between.
+//! All items touched by a change get the same sequence number. A single
+//! sequence across spaces lets a client ask “What changed since 41?” with
+//! one cursor.
 
 use crate::{
     crypto::{hex, new_id, sha256},
