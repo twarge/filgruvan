@@ -60,15 +60,17 @@ private struct SignInView: View {
             do {
                 let server = Server(address: address)
                 // Better to hear about a typo here than on a browser's error page.
-                struct Health: Decodable {}
-                try await server.call("GET", "/healthz", as: Health.self)
+                guard try await server.isThere() else {
+                    problem = "There is no Filgruvan server at that address."
+                    return
+                }
                 let asked = Server.SignIn(server, name: Host.current().localizedName ?? "Mac")
                 let callback = try await browser.authenticate(using: asked.url, callback: .customScheme("filgruvan"), additionalHeaderFields: [:])
                 try await sync.use(asked.finish(server, callback))
             } catch ASWebAuthenticationSessionError.canceledLogin {
                 // Their own choice needs no comment.
             } catch {
-                problem = error is DecodingError ? "There is no Filgruvan server at that address." : error.localizedDescription
+                problem = error.localizedDescription
             }
         }
     }

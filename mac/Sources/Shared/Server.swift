@@ -62,6 +62,12 @@ struct Server: Sendable {
 
     // MARK: Questions and answers
 
+    /// Whether a Filgruvan server answers here, and not some other one.
+    func isThere() async throws -> Bool {
+        let (data, response) = try await Self.session.data(for: request("GET", url("/healthz")))
+        return (response as? HTTPURLResponse)?.statusCode == 200 && data == Data("ok".utf8)
+    }
+
     static let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase

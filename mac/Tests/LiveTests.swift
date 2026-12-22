@@ -10,6 +10,13 @@ import UniformTypeIdentifiers
     let driver = Live.driver
     let server = Live.account?.server ?? Server(address: URL(string: "https://localhost")!)
 
+    /// What the app asks before it opens a browser to sign in.
+    @Test func theServerIsToldFromAnother() async throws {
+        #expect(try await server.isThere())
+        // The development server's stand-in for Pocket ID.
+        #expect(try await !Server(address: URL(string: "http://localhost:8444")!).isThere())
+    }
+
     @Test func filesGoThereAndBack() async throws {
         let folder = try await folder()
         for size in [0, 1, Server.partSize, Server.partSize * 3 + 12_345] {
