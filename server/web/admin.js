@@ -1,6 +1,7 @@
 // Managing the server, and one's own devices.
 
 import { api, attempt, button, confirm, count, date, dialog, empty, h, icon, menu, meter, quiet, size, toast } from "./ui.js";
+import { glyph, keep } from "./files.js";
 import { loadSpaces, render, state, toggle } from "./app.js";
 import { face, roles, sort } from "./share.js";
 
@@ -197,8 +198,23 @@ function sessionTable(sessions, withPerson) {
 
 export const devices = async () => page("Signed-in devices", null, sessionTable(await api("GET", "/api/admin/sessions"), true));
 
-export const myDevices = async () => page("Your devices", null,
-  h("p", { className: "soft" }, "Every Mac and browser signed in as you. Sign out any you don’t recognize."), h("br"), sessionTable(await api("GET", "/api/sessions"), false));
+export const myDevices = async () => {
+  const [sessions, kept] = await Promise.all([api("GET", "/api/sessions"), api("GET", "/api/keeps")]);
+  return page("Your devices", null,
+    h("p", { className: "soft" }, "Every Mac and browser signed in as you. Sign out any you don’t recognize."), h("br"), sessionTable(sessions, false),
+    h("br"), h("br"), h("h2", {}, "Kept on your Macs"),
+    h("p", { className: "soft" }, kept.length ? "Every Mac signed in as you downloads these before you open them, if they fit." : "Choose “Keep on my Macs” for a folder, and every Mac signed in as you downloads it before you open it."), h("br"),
+    kept.length > 0 && keptTable(kept));
+};
+
+const keptTable = (kept) => h("table", {},
+  h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", { className: "w-mid" }, "Where"), h("th", { className: "w-small hide" }, "Files"), h("th", { className: "w-size end" }, "Size"), h("th", { className: "act" }))),
+  h("tbody", {}, kept.map((item) => {
+    const where = item.path.slice(0, -1).map((step) => step.name).join(" › ");
+    return h("tr", {}, h("td", {}, h("div", { className: "name" }, glyph(item), h("a", { href: `/open/${item.id}` }, item.name))),
+      h("td", { className: "w-mid soft", title: where }, where || "—"), h("td", { className: "w-small soft num hide" }, item.files.toLocaleString()),
+      h("td", { className: "w-size end soft num" }, size(item.bytes)), h("td", { className: "act" }, quiet(`Stop keeping ${item.name}`, "close", () => keep(item, false))));
+  })));
 
 const DONE = {
   share: "Shared", unshare: "Ended a share", create_group: "Made a group", change_group: "Changed a group", delete_group: "Deleted a group",

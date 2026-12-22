@@ -674,6 +674,8 @@ async fn each_route_asks_who_may() {
         ("GET", "/api/items/{id}/parts/{object}", format!("{package}/parts/{object}"), none(), VIEW),
         ("GET", "/api/items/{id}/versions", file.clone(), none(), VIEW),
         ("GET", "/api/items/{id}/sharing", plans.clone(), none(), VIEW),
+        ("PUT", "/api/items/{id}/keep", plans.clone(), json!({ "keep": true }), VIEW),
+        ("PUT", "/api/items/{id}/keep", private.clone(), json!({ "keep": true }), [404; 4]),
         ("GET", "/api/history/{id}", format!("{plans}?at={now}"), none(), VIEW),
         ("GET", "/api/history/{id}/moments", plans.clone(), none(), VIEW),
         ("POST", "/api/uploads/known", String::new(), json!({ "hashes": [], "item": package }), VIEW),
@@ -751,7 +753,7 @@ async fn each_route_asks_who_may() {
     covered.extend(["/api/uploads/{id}", "/api/uploads/{id}/parts/{part}", "/api/uploads/{id}/finish"].map(str::to_owned));
 
     // Lists only have what one may see.
-    for path in ["/api/spaces", "/api/trash", "/api/trash?all=true", "/api/search?q=secret", "/api/search?q=budget", "/api/changes?since=", "/api/deletions?since=0"] {
+    for path in ["/api/spaces", "/api/trash", "/api/trash?all=true", "/api/search?q=secret", "/api/search?q=budget", "/api/changes?since=", "/api/deletions?since=0", "/api/keeps"] {
         for who in [&admin, &outsider] {
             let answer = who.get(path).await;
             let text = String::from_utf8_lossy(&answer.body).to_lowercase();
@@ -773,7 +775,8 @@ async fn each_route_asks_who_may() {
     covered.insert("/api/sessions/{id}".into());
     // `events_arrive_when_something_visible_changes` has this one.
     covered.extend(["/api/events", "/api/{*unknown}"].map(str::to_owned));
-    let all = [include_str!("../src/api/mod.rs"), include_str!("../src/api/files.rs"), include_str!("../src/api/sharing.rs")];
+    let all = [include_str!("../src/api/mod.rs"), include_str!("../src/api/files.rs"), include_str!("../src/api/sharing.rs"),
+        include_str!("../src/api/keeping.rs")];
     let all = routes(&all);
     assert_eq!(all.difference(&covered).collect::<Vec<_>>(), Vec::<&String>::new(), "routes without a check here");
 }

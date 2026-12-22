@@ -1,6 +1,14 @@
 # Keeping folders downloaded
 
-A study from 22 December 2026, at commit `d34f1ab`. Nothing described here has been built.
+A study from 22 December 2026, at commit `d34f1ab`, and what was built since.
+
+| Part | Now |
+|---|---|
+| Server | Built: [choices](../server/src/model/keeping.rs), change feed, the two calls |
+| Web | Built: menu, marks, and a list under *Your devices* |
+| Finder and the Mac app | Not built. **Until they are, nothing is downloaded because of a choice**, so the web part shouldn't go out alone |
+
+It is built on [sharing folders](sharing.md), which has database version 4. Links to code in the study point at lines that have moved since.
 
 The wish: mark some folders as downloaded to disk. On a new computer they should come down by themselves. A change made in Finder should reach the server and the other computers.
 
@@ -184,7 +192,7 @@ Downloading is different. *Download Now* means "I need this now", and mostly isn
 
 ### On the server
 
-A new table, database version 4:
+A new table, database version 5, as sharing folders has 4:
 
 ```sql
 CREATE TABLE keeps (
@@ -194,6 +202,7 @@ CREATE TABLE keeps (
     seq INTEGER NOT NULL,  -- when it last changed
     PRIMARY KEY (user, node)
 ) WITHOUT ROWID;
+CREATE INDEX keeps_by_node ON keeps(node);
 ```
 
 A choice that was taken back stays as null, so that other Macs hear of it. It goes when the old tombstones go.
@@ -230,7 +239,7 @@ Not at first: having the app ask for each file. It is about six times as fast, b
 
 ### On the web
 
-- *Keep on My Macs* and *Stop Keeping* in a folder's [menu](../server/web/files.js#L96), and a small mark beside its name.
+- *Keep on my Macs* and *Stop keeping on my Macs* in a file's or folder's [menu](../server/web/files.js#L96), and a small mark beside its name.
 - *Your devices* lists the kept folders with their sizes.
 
 It says "my Macs", as the browser's own computer may not be one.
