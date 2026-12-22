@@ -76,7 +76,7 @@ A share is ended, someone leaves a group, or is taken off the server. Then:
 
 1. The server refuses them at once. There is nothing to wait for on the Mac.
 2. Their Mac hears that everything in the folder is gone, the contents first, and removes it. If they can still see parts of it in another way, those stay.
-3. **Changes that weren't sent yet are kept.** The Mac puts them in *Recovered* in *My Files* when it finds that their place is gone, or that they may no longer change it. This holds for any folder that is gone, shared or not.
+3. **Changes that weren't sent yet are kept.** The Mac puts them in *Recovered* in *My Files* when it finds that their place is gone, or that they may no longer change it. Files that are new go there within a folder of the shared folder's name. This holds for any folder that is gone, shared or not.
 
 Someone who left a group in Pocket ID is noticed within the hour, as with shared spaces. Someone removed from Filgruvan altogether has no session, so their Mac removes nothing until it signs out; it can't get anything new.
 
