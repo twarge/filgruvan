@@ -143,6 +143,19 @@ public func verifyES256(
     }
 }
 
+/// ES384 over `message`; `point` is x then y, `signature` is r then s.
+@_cdecl("fg_verify_es384")
+public func verifyES384(
+    _ point: UnsafePointer<UInt8>, _ message: UnsafePointer<UInt8>, _ messageCount: Int,
+    _ signature: UnsafePointer<UInt8>
+) -> Int32 {
+    status {
+        let key = try P384.Signing.PublicKey(rawRepresentation: data(point, 96))
+        let signature = try P384.Signing.ECDSASignature(rawRepresentation: data(signature, 96))
+        guard key.isValidSignature(signature, for: data(message, messageCount)) else { throw Refused() }
+    }
+}
+
 // MARK: TLS key agreement and the server's certificate key
 
 private final class Agreement {

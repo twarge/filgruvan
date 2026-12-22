@@ -112,28 +112,38 @@ fn key_wrap<const N: usize>(kek: &[u8; 32], input: &[u8], encrypt: bool) -> Resu
     out[..written].try_into().map_err(|_| Refused)
 }
 
-fn verify(key: &PKey<Public>, message: &[u8], signature: &[u8]) -> Result<bool, ErrorStack> {
-    openssl::sign::Verifier::new(MessageDigest::sha256(), key)?.verify_oneshot(signature, message)
+fn verify(key: &PKey<Public>, hash: MessageDigest, message: &[u8], signature: &[u8]) -> Result<bool, ErrorStack> {
+    openssl::sign::Verifier::new(hash, key)?.verify_oneshot(signature, message)
 }
 
 pub fn verify_rs256(n: &[u8], e: &[u8], message: &[u8], sig: &[u8]) -> bool {
     let check = || {
         let key = openssl::rsa::Rsa::from_public_components(BigNum::from_slice(n)?, BigNum::from_slice(e)?)?;
-        Ok::<_, ErrorStack>(key.size() >= 256 && verify(&PKey::from_rsa(key)?, message, sig)?)
+        Ok::<_, ErrorStack>(key.size() >= 256 && verify(&PKey::from_rsa(key)?, MessageDigest::sha256(), message, sig)?)
     };
     check().unwrap_or(false)
 }
 
 pub fn verify_es256(point: &[u8; 64], message: &[u8], sig: &[u8; 64]) -> bool {
+    verify_ecdsa(Nid::X9_62_PRIME256V1, MessageDigest::sha256(), point, message, sig).unwrap_or(false)
+}
+
+pub fn verify_es384(point: &[u8; 96], message: &[u8], sig: &[u8; 96]) -> bool {
+    verify_ecdsa(Nid::SECP384R1, MessageDigest::sha384(), point, message, sig).unwrap_or(false)
+}
+
+/// `point` is x then y, `sig` is r then s.
+fn verify_ecdsa(
+    curve: Nid, hash: MessageDigest, point: &[u8], message: &[u8], sig: &[u8],
+) -> Result<bool, ErrorStack> {
     use openssl::ec::{EcGroup, EcKey};
-    let check = || {
-        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1)?;
-        let (x, y) = (BigNum::from_slice(&point[..32])?, BigNum::from_slice(&point[32..])?);
-        let key = PKey::from_ec_key(EcKey::from_public_key_affine_coordinates(&group, &x, &y)?)?;
-        let sig = EcdsaSig::from_private_components(BigNum::from_slice(&sig[..32])?, BigNum::from_slice(&sig[32..])?)?;
-        verify(&key, message, &sig.to_der()?)
+    let halves = |both: &[u8]| {
+        let (a, b) = both.split_at(both.len() / 2);
+        Ok::<_, ErrorStack>((BigNum::from_slice(a)?, BigNum::from_slice(b)?))
     };
-    check().unwrap_or(false)
+    let ((x, y), (r, s)) = (halves(point)?, halves(sig)?);
+    let key = EcKey::from_public_key_affine_coordinates(&*EcGroup::from_curve_name(curve)?, &x, &y)?;
+    verify(&PKey::from_ec_key(key)?, hash, message, &EcdsaSig::from_private_components(r, s)?.to_der()?)
 }
 
 pub type TlsStream = tokio_openssl::SslStream<TcpStream>;

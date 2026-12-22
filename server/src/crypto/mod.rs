@@ -24,7 +24,7 @@ compile_error!("filgruvan runs on macOS and Linux");
 use serde::Serialize;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-pub use module::{Tls, TlsStream, fetch, verify_es256, verify_rs256};
+pub use module::{Tls, TlsStream, fetch, verify_es256, verify_es384, verify_rs256};
 
 /// Bytes a sealed message is longer than its plaintext: nonce and tag.
 pub const OVERHEAD: usize = NONCE + TAG;
@@ -259,18 +259,34 @@ mod tests {
         sig[9] ^= 1;
         assert!(!verify_rs256(n, e, b"token", &sig));
 
-        let group = ec::EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
-        let ec = ec::EcKey::generate(&group).unwrap();
-        let signature = openssl::ecdsa::EcdsaSig::sign(&sha256(b"token"), &ec).unwrap();
-        let both = |a: &openssl::bn::BigNumRef, b: &openssl::bn::BigNumRef| -> [u8; 64] {
-            [a.to_vec_padded(32).unwrap(), b.to_vec_padded(32).unwrap()].concat().try_into().unwrap()
-        };
-        let sig = both(signature.r(), signature.s());
-        let mut context = openssl::bn::BigNumContext::new().unwrap();
-        let (mut x, mut y) = (openssl::bn::BigNum::new().unwrap(), openssl::bn::BigNum::new().unwrap());
-        ec.public_key().affine_coordinates(&group, &mut x, &mut y, &mut context).unwrap();
-        let point = both(&x, &y);
+        // A key's point and its signature of "token", each as two numbers of `N / 2` bytes.
+        fn signed<const N: usize>(curve: Nid, hash: MessageDigest) -> ([u8; N], [u8; N]) {
+            let both = |a: &openssl::bn::BigNumRef, b: &openssl::bn::BigNumRef| -> [u8; N] {
+                let half = N as i32 / 2;
+                [a.to_vec_padded(half).unwrap(), b.to_vec_padded(half).unwrap()].concat().try_into().unwrap()
+            };
+            let group = ec::EcGroup::from_curve_name(curve).unwrap();
+            let ec = ec::EcKey::generate(&group).unwrap();
+            let digest = openssl::hash::hash(hash, b"token").unwrap();
+            let signature = openssl::ecdsa::EcdsaSig::sign(&digest, &ec).unwrap();
+            let mut context = openssl::bn::BigNumContext::new().unwrap();
+            let (mut x, mut y) = (openssl::bn::BigNum::new().unwrap(), openssl::bn::BigNum::new().unwrap());
+            ec.public_key().affine_coordinates(&group, &mut x, &mut y, &mut context).unwrap();
+            (both(&x, &y), both(signature.r(), signature.s()))
+        }
+        let (point, mut sig) = signed::<64>(Nid::X9_62_PRIME256V1, MessageDigest::sha256());
         assert!(verify_es256(&point, b"token", &sig));
         assert!(!verify_es256(&point, b"tokem", &sig));
+        sig[9] ^= 1;
+        assert!(!verify_es256(&point, b"token", &sig));
+
+        let (point, mut sig) = signed::<96>(Nid::SECP384R1, MessageDigest::sha384());
+        assert!(verify_es384(&point, b"token", &sig));
+        assert!(!verify_es384(&point, b"tokem", &sig));
+        sig[9] ^= 1;
+        assert!(!verify_es384(&point, b"token", &sig));
+        // The right curve with ES256's hash is no ES384.
+        let (point, sig) = signed::<96>(Nid::SECP384R1, MessageDigest::sha256());
+        assert!(!verify_es384(&point, b"token", &sig));
     }
 }

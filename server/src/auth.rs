@@ -9,7 +9,7 @@
 use crate::{
     app::{App, Inner},
     config::{Config, SignIn},
-    crypto::{fetch, new_id, new_secret, sha256, verify_es256, verify_rs256},
+    crypto::{fetch, new_id, new_secret, sha256, verify_es256, verify_es384, verify_rs256},
     db::{self, now},
     error::{Error, Result},
     model::{self, User},
@@ -337,6 +337,11 @@ impl Jwk {
             ("ES256", "EC", Some("P-256")) => match (field(&self.x), field(&self.y), signature.try_into()) {
                 (Some(x), Some(y), Ok(signature)) => <[u8; 64]>::try_from([x, y].concat())
                     .is_ok_and(|point| verify_es256(&point, message, signature)),
+                _ => false,
+            },
+            ("ES384", "EC", Some("P-384")) => match (field(&self.x), field(&self.y), signature.try_into()) {
+                (Some(x), Some(y), Ok(signature)) => <[u8; 96]>::try_from([x, y].concat())
+                    .is_ok_and(|point| verify_es384(&point, message, signature)),
                 _ => false,
             },
             _ => false,

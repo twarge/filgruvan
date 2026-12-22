@@ -226,6 +226,19 @@ fn sample(len: usize) -> Vec<u8> {
     (0..len).map(|i| (i * 7 % 253) as u8).collect()
 }
 
+/// Pocket ID lets one choose, for each client, what signs its tokens.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_provider_may_sign_with_any_of_these() {
+    let w = World::new().await;
+    for alg in ["RS256", "ES256", "ES384"] {
+        *w.idp.alg.lock().unwrap() = alg;
+        let bob = w.browser("bob").await;
+        assert_eq!(bob.get("/api/me").await.status, 200, "{alg}");
+        assert_eq!(w.logout_everywhere(&w.idp.logout_token(json!({ "sub": "bob" }))).await, 200, "{alg}");
+        assert_eq!(bob.get("/api/me").await.status, 401, "{alg}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn signing_in_is_only_through_the_provider() {
     let w = World::new().await;

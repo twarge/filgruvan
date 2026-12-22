@@ -11,7 +11,16 @@ use axum::{
 };
 use base64::{Engine, prelude::BASE64_STANDARD, prelude::BASE64_URL_SAFE_NO_PAD as B64};
 use filgruvan::crypto::{new_secret, sha256};
-use openssl::{hash::MessageDigest, pkey::PKey, pkey::Private, rsa::Rsa, sign::Signer};
+use openssl::{
+    bn::{BigNum, BigNumContext},
+    ec::{EcGroup, EcKey},
+    ecdsa::EcdsaSig,
+    hash::MessageDigest,
+    nid::Nid,
+    pkey::{PKey, Private},
+    rsa::Rsa,
+    sign::Signer,
+};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -30,7 +39,11 @@ pub struct Person {
 
 pub struct Idp {
     pub issuer: String,
-    key: PKey<Private>,
+    /// What it signs tokens with: RS256, ES256 or ES384.
+    pub alg: Mutex<&'static str>,
+    rsa: PKey<Private>,
+    p256: PKey<Private>,
+    p384: PKey<Private>,
     pub people: Mutex<HashMap<String, Person>>,
     codes: Mutex<HashMap<String, (HashMap<String, String>, String)>>,
     refresh: Mutex<HashMap<String, (String, String)>>,
@@ -45,9 +58,13 @@ impl Idp {
             let groups = groups.iter().map(|g| g.to_string()).collect();
             (name.to_lowercase(), Person { name: name.to_string(), groups, disabled: false })
         });
+        let ec = |curve| PKey::from_ec_key(EcKey::generate(&EcGroup::from_curve_name(curve).unwrap()).unwrap()).unwrap();
         let idp = Arc::new(Self {
             issuer: format!("http://{}", listener.local_addr().unwrap()),
-            key: PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap(),
+            alg: Mutex::new("RS256"),
+            rsa: PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap(),
+            p256: ec(Nid::X9_62_PRIME256V1),
+            p384: ec(Nid::SECP384R1),
             people: Mutex::new(people.collect()),
             codes: Mutex::default(),
             refresh: Mutex::default(),
@@ -66,9 +83,19 @@ impl Idp {
 
     pub fn sign(&self, claims: &Value) -> String {
         let part = |v: &Value| B64.encode(v.to_string());
-        let signed = format!("{}.{}", part(&json!({ "alg": "RS256", "typ": "JWT", "kid": "k1" })), part(claims));
-        let mut signer = Signer::new(MessageDigest::sha256(), &self.key).unwrap();
-        let signature = signer.sign_oneshot_to_vec(signed.as_bytes()).unwrap();
+        let alg = *self.alg.lock().unwrap();
+        let signed = format!("{}.{}", part(&json!({ "alg": alg, "typ": "JWT", "kid": alg })), part(claims));
+        let (key, hash, half) = match alg {
+            "ES256" => (&self.p256, MessageDigest::sha256(), 32),
+            "ES384" => (&self.p384, MessageDigest::sha384(), 48),
+            _ => (&self.rsa, MessageDigest::sha256(), 0),
+        };
+        let mut signature = Signer::new(hash, key).unwrap().sign_oneshot_to_vec(signed.as_bytes()).unwrap();
+        if half > 0 {
+            // A token has the two numbers one after the other, not in DER.
+            let sig = EcdsaSig::from_der(&signature).unwrap();
+            signature = [sig.r().to_vec_padded(half).unwrap(), sig.s().to_vec_padded(half).unwrap()].concat();
+        }
         format!("{signed}.{}", B64.encode(signature))
     }
 
@@ -114,10 +141,20 @@ async fn discovery(State(idp): Idps) -> Json<Value> {
 }
 
 async fn jwks(State(idp): Idps) -> Json<Value> {
-    let rsa = idp.key.rsa().unwrap();
+    let rsa = idp.rsa.rsa().unwrap();
+    let ec = |key: &PKey<Private>, alg: &str, curve: &str, half: i32| {
+        let key = key.ec_key().unwrap();
+        let (mut x, mut y) = (BigNum::new().unwrap(), BigNum::new().unwrap());
+        let mut context = BigNumContext::new().unwrap();
+        key.public_key().affine_coordinates(key.group(), &mut x, &mut y, &mut context).unwrap();
+        let part = |n: &BigNum| B64.encode(n.to_vec_padded(half).unwrap());
+        json!({ "kty": "EC", "kid": alg, "use": "sig", "alg": alg, "crv": curve, "x": part(&x), "y": part(&y) })
+    };
     Json(json!({ "keys": [
         { "kty": "AKP", "kid": "other", "alg": "ML-DSA-65", "pub": "AAAA" },
-        { "kty": "RSA", "kid": "k1", "use": "sig", "alg": "RS256", "n": B64.encode(rsa.n().to_vec()), "e": B64.encode(rsa.e().to_vec()) },
+        { "kty": "RSA", "kid": "RS256", "use": "sig", "alg": "RS256", "n": B64.encode(rsa.n().to_vec()), "e": B64.encode(rsa.e().to_vec()) },
+        ec(&idp.p256, "ES256", "P-256", 32),
+        ec(&idp.p384, "ES384", "P-384", 48),
     ] }))
 }
 

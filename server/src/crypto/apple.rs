@@ -49,6 +49,7 @@ unsafe extern "C" {
         pkcs1: *const u8, pkcs1_len: usize, message: *const u8, message_len: usize, sig: *const u8, sig_len: usize,
     ) -> c_int;
     fn fg_verify_es256(point: *const u8, message: *const u8, message_len: usize, sig: *const u8) -> c_int;
+    fn fg_verify_es384(point: *const u8, message: *const u8, message_len: usize, sig: *const u8) -> c_int;
     fn fg_ecdh_new(bits: c_int, point: *mut u8) -> *mut c_void;
     fn fg_ecdh_agree(object: *mut c_void, peer: *const u8, peer_len: usize, secret: *mut u8) -> c_int;
     fn fg_signer_new(kind: c_int, der: *const u8, len: usize) -> *mut c_void;
@@ -127,6 +128,10 @@ pub fn verify_rs256(n: &[u8], e: &[u8], message: &[u8], sig: &[u8]) -> bool {
 
 pub fn verify_es256(point: &[u8; 64], message: &[u8], sig: &[u8; 64]) -> bool {
     unsafe { fg_verify_es256(point.as_ptr(), message.as_ptr(), message.len(), sig.as_ptr()) == 0 }
+}
+
+pub fn verify_es384(point: &[u8; 96], message: &[u8], sig: &[u8; 96]) -> bool {
+    unsafe { fg_verify_es384(point.as_ptr(), message.as_ptr(), message.len(), sig.as_ptr()) == 0 }
 }
 
 pub async fn fetch(
