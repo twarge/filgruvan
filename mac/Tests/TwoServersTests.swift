@@ -187,7 +187,7 @@ final class Wire: Sendable {
         let (servers, a, b) = try await both()
         for (sync, text) in [(a, "one"), (b, "two")] {
             let item = try await file("linked", text, on: driver(sync)).id
-            servers.open(HistoryLink(item: item, server: sync.id).url)
+            servers.open(AppLink(.history, item: item, server: sync.id).url)
             #expect(servers.shown === sync && servers.past?.item == item)
             // From before there could be several.
             let turn = servers.past!.turn

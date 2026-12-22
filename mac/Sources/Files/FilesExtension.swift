@@ -130,10 +130,20 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
     ) -> Progress {
         let (template, contents) = (Handed(template), contents)
         return run(.file(.uploading)) { progress in
+            let server = try self.server(), template = template.value
+            var parent = template.parentItemIdentifier.rawValue
+            // A shared folder or space that is gone, but had something in it that
+            // wasn't sent. The system brings it back for that.
+            if template.parentItemIdentifier == .rootContainer, options.contains(.deletionConflicted),
+                let spare = try await self.recovered(server) { parent = spare }
             do {
-                return try await self.create(self.server(), template.value, fields, contents, options, progress)
-            } catch let problem as Problem where problem.code == "not_found" {
-                throw Self.missing(template.value.parentItemIdentifier.rawValue)
+                return try await self.create(server, template, in: parent, fields, contents, options, progress)
+            } catch let problem as Problem where ["not_found", "forbidden"].contains(problem.code) {
+                // When the system only compares, it is nothing new.
+                if !options.contains(.mayAlreadyExist), let spare = try await self.recovered(server) {
+                    return try await self.create(server, template, in: spare, fields, contents, options, progress, onConflict: "rename")
+                }
+                throw problem.code == "not_found" ? Self.missing(parent) : problem
             }
         } then: { result in
             switch result {
@@ -152,14 +162,14 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
     }
 
     private func create(
-        _ server: Server, _ template: NSFileProviderItem, _ fields: NSFileProviderItemFields, _ contents: URL?,
-        _ options: NSFileProviderCreateItemOptions, _ progress: Progress
+        _ server: Server, _ template: NSFileProviderItem, in parent: String, _ fields: NSFileProviderItemFields, _ contents: URL?,
+        _ options: NSFileProviderCreateItemOptions, _ progress: Progress, onConflict: String? = nil
     ) async throws -> Outcome {
         let type = template.contentType ?? .data
         let kind = Self.kind(of: type, contents)
         guard let kind, !Exceptions.stayHere(template.filename) else { throw NSFileProviderError(.excludedFromSync) }
         let mayExist = options.contains(.mayAlreadyExist)
-        if template.parentItemIdentifier == .rootContainer {
+        if parent == NSFileProviderItemIdentifier.rootContainer.rawValue {
             let spaces = try await FolderEnumerator.spaces(server)
             guard kind == .folder, let same = spaces.first(where: { $0.isNamed(template.filename) }) else {
                 throw NSFileProviderError(.excludedFromSync)
@@ -174,7 +184,6 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             throw Package.Unsuitable(errorDescription: "“\(template.filename)” is a library that its app keeps changing. Syncing it could damage it.")
         }
 
-        let parent = template.parentItemIdentifier.rawValue
         let created = template.creationDate??.milliseconds
         let modified = template.contentModificationDate??.milliseconds
         var attributes = Attributes().updated(from: template, fields)
@@ -215,7 +224,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         let executable = kind == .file && template.fileSystemFlags?.contains(.userExecutable) ?? false
         let commit = Commit(
             parent: parent, name: template.filename, executable: executable, created: created, modified: modified,
-            attributes: details)
+            attributes: details, onConflict: onConflict)
         do {
             return Outcome(item: FileItem(try await send(server, kind, contents, commit, progress).item))
         } catch let problem as Problem where problem.code == "name_taken" {
@@ -267,10 +276,22 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
     /// Has the system find out what became of a folder that something was to go into.
     private static func missing(_ folder: String) -> any Error { NSError.fileProviderErrorForNonExistentItem(withIdentifier: .init(folder)) }
 
+    /// The folder in My Files for what can't be sent where it belongs: that is
+    /// gone, or this person may no longer change it. None without My Files.
+    private func recovered(_ server: Server) async throws -> String? {
+        guard let own = try await FolderEnumerator.spaces(server).first(where: { !$0.shared && $0.isShare != true }) else { return nil }
+        let folder = NewFolder(parent: own.id, name: "Recovered", created: nil, modified: nil, attributes: nil)
+        do {
+            return try await server.call("POST", "/api/folders", body: folder, as: Item.self).id
+        } catch let problem as Problem where problem.code == "name_taken" {
+            return problem.item.flatMap { $0.kind.isFolder ? $0.id : nil }
+        }
+    }
+
     /// The system deletes from the disk what is said not to exist, also if it
     /// was just changed there. So new contents get a new place on the server,
-    /// if theirs is gone; and if there is none, they stay on this Mac, and
-    /// Finder says that they aren't synced.
+    /// if theirs is gone: in the same folder, or else in Recovered. If there
+    /// is none, they stay on this Mac, and Finder says that they aren't synced.
     private func save(
         anew item: NSFileProviderItem, _ server: Server, _ contents: URL?, _ progress: Progress
     ) async throws -> Outcome {
@@ -281,8 +302,14 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             throw NSFileProviderError(.cannotSynchronize)
         }
         let all: NSFileProviderItemFields = [.tagData, .extendedAttributes, .typeAndCreator, .fileSystemFlags]
+        var place: String?
+        do {
+            if try await server.visible(parent.rawValue).role == .editor { place = parent.rawValue }
+        } catch where (error as? Problem)?.code == "not_found" || (error as? NSFileProviderError)?.code == .noSuchItem {}
+        if place == nil { place = try await recovered(server) }
+        guard let place else { throw NSFileProviderError(.cannotSynchronize) }
         let commit = Commit(
-            parent: parent.rawValue, name: item.filename, executable: kind == .file && item.fileSystemFlags?.contains(.userExecutable) ?? false,
+            parent: place, name: item.filename, executable: kind == .file && item.fileSystemFlags?.contains(.userExecutable) ?? false,
             created: item.creationDate??.milliseconds, modified: item.contentModificationDate??.milliseconds,
             attributes: Attributes().updated(from: item, all).text, onConflict: "rename")
         do {
@@ -334,6 +361,13 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
                 // it is on the server, and the system puts that back.
             }
             return Outcome(item: FileItem(current), pending: pending)
+        }
+
+        // They may only look now. What they changed before is kept elsewhere,
+        // and the file is fetched again.
+        if current.role == .viewer {
+            _ = try await save(anew: item, server, contents, progress)
+            return Outcome(item: FileItem(current), pending: pending, fetch: true)
         }
 
         let base = FileItem.revision(of: version) ?? -1
@@ -545,8 +579,8 @@ extension FilesExtension: NSFileProviderCustomAction {
         run { _ in
             guard let item = items.first else { return }
             var url = try self.server().url(item == .rootContainer ? "/" : "/open/\(item.rawValue)")
-            if identifier.rawValue == "com.twarge.filgruvan.history" {
-                url = HistoryLink(item: item == .rootContainer ? nil : item.rawValue, server: self.account()?.id).url
+            if let page = AppLink.Page(rawValue: identifier.rawValue.replacing("com.twarge.filgruvan.", with: "")) {
+                url = AppLink(page, item: item == .rootContainer ? nil : item.rawValue, server: self.account()?.id).url
             }
             await MainActor.run {
                 if identifier.rawValue == "com.twarge.filgruvan.link" {

@@ -37,6 +37,14 @@ struct Item: Codable, Sendable, Equatable {
     var hidden: Bool?
     /// In a folder that is. Only known of an item asked for by itself.
     var gone: Bool?
+    /// None of these from a server that can't share folders.
+    var canShare: Bool?
+    /// A shared folder. If this person can't see where it is, it has no
+    /// parent and counts as a space.
+    var isShare: Bool?
+    /// It can't be moved or deleted by this person, as they can't change the
+    /// folder it is in.
+    var fixed: Bool?
 }
 
 /// What a Mac knows about a file that other systems have no word for.

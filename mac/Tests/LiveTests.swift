@@ -101,15 +101,18 @@ import UniformTypeIdentifiers
         await #expect(throws: NSFileProviderError(.filenameCollision)) {
             try await driver.create(Live.item("Photos", in: folder), Data("x".utf8))
         }
-        // The folder is what's missing, and the system has to hear which.
+        // What was to go into a folder that is gone is kept all the same.
         for kind in [Item.Kind.file, .folder] {
-            do {
-                _ = try await driver.create(Live.item("x", in: "nowhere", kind), kind == .file ? Data() : nil)
-                Issue.record("went nowhere")
-            } catch let error as NSError {
-                #expect(error.code == NSFileProviderError.noSuchItem.rawValue)
-                #expect(error.userInfo[NSFileProviderErrorNonExistentItemIdentifierKey] as? String == "nowhere")
-            }
+            let made = try await driver.create(Live.item("x \(kind)", in: "nowhere", kind), kind == .file ? Data() : nil).item
+            #expect(try await driver.see(#require(made.parent)).name == "Recovered")
+        }
+        // But when the system only compares, it has to hear which is missing.
+        do {
+            _ = try await driver.create(Live.item("x", in: "nowhere"), Data(), options: .mayAlreadyExist)
+            Issue.record("went nowhere")
+        } catch let error as NSError {
+            #expect(error.code == NSFileProviderError.noSuchItem.rawValue)
+            #expect(error.userInfo[NSFileProviderErrorNonExistentItemIdentifierKey] as? String == "nowhere")
         }
     }
 
@@ -426,9 +429,11 @@ import UniformTypeIdentifiers
                 #expect(error.userInfo[NSFileProviderErrorNonExistentItemIdentifierKey] as? String == other.id)
             }
         }
-        // With no place left, it stays on this Mac.
+        // With its place gone as well, it gets another.
         try await server.call("DELETE", "/api/items/\(folder)", query: ["for_good": "true"])
-        await #expect(throws: NSFileProviderError(.cannotSynchronize)) { try await driver.modify(saved, from: saved, .contents, Data("new".utf8)) }
+        let kept = try await driver.modify(saved, from: saved, .contents, Data("new".utf8)).item
+        #expect(try await driver.see(#require(kept.parent)).name == "Recovered")
+        #expect(try await driver.fetch(kept.id).0 == Data("new".utf8))
     }
 
     @Test func nothingPassesForSavedThatIsNot() async throws {
@@ -519,7 +524,8 @@ import UniformTypeIdentifiers
 enum Live {
     static let account = ProcessInfo.processInfo.environment["FILGRUVAN_ACCOUNT"]
         .flatMap { try? JSONDecoder().decode(Account.self, from: Data($0.utf8)) }
-    static let driver = FilesExtension(account: { account }, temporaryFolder: { .temporaryDirectory })
+    static let driver = driver(account)
+    static func driver(_ account: Account?) -> FilesExtension { FilesExtension(account: { account }, temporaryFolder: { .temporaryDirectory }) }
     static let fields: NSFileProviderItemFields = [
         .contents, .filename, .parentItemIdentifier, .creationDate, .contentModificationDate, .fileSystemFlags,
     ]

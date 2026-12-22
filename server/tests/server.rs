@@ -119,7 +119,7 @@ fn prepare(dir: &Path, issuer: &str, extra: &str) -> Config {
 impl World {
     async fn new() -> Self {
         let people: &[(&str, &[&str])] =
-            &[("Ann", &["users", "admins"]), ("Bob", &["users"]), ("Eve", &["strangers"])];
+            &[("Ann", &["users", "admins"]), ("Bob", &["users"]), ("Eve", &["strangers"]), ("Cat", &["users", "design"]), ("Dan", &["users"])];
         let idp = Idp::start(0, people).await;
         let dir = tempfile::tempdir().unwrap();
         let config = prepare(dir.path(), &idp.issuer, "");
@@ -164,6 +164,12 @@ impl World {
         let token = self.post("/auth/device/token", &collect).await.ok()["token"].as_str().unwrap().to_owned();
         assert_eq!(self.post("/auth/device/token", &collect).await.status, 401, "a code works once");
         Person { world: self, credential: ("authorization", format!("Bearer {token}")) }
+    }
+
+    /// Without being signed in.
+    async fn raw(&self, method: &str, path: &str) -> u16 {
+        let headers = [("content-type", "application/json"), ("x-filgruvan", "1")];
+        send(method, &format!("{}{path}", self.base), &headers, "{}").await.status
     }
 
     async fn post(&self, path: &str, body: &Value) -> Answer {
@@ -607,6 +613,302 @@ async fn an_administrator_manages_without_reading() {
     assert_eq!(overview["storage"]["ok"], true);
     let log = ann.get("/api/admin/audit").await.ok();
     assert_eq!((&log[0]["action"], &log[0]["detail"]), (&json!("delete_user"), &json!("Bob")));
+}
+
+/// The paths of all routes in these files.
+fn routes(files: &[&str]) -> std::collections::BTreeSet<String> {
+    let paths = files.iter().flat_map(|text| text.split("route(\"").skip(1));
+    paths.map(|rest| rest.split('"').next().unwrap().to_owned()).collect()
+}
+
+/// Every route that names an item, for someone with each kind of access.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_route_asks_who_may() {
+    let w = World::new().await;
+    // Bob's folder. Ann is an administrator, whom that gives no access; Dan has
+    // none either, Cat may view and Eve change.
+    w.idp.people.lock().unwrap().get_mut("eve").unwrap().groups = vec!["users".into()];
+    let (admin, owner, viewer) = (w.browser("ann").await, w.mac("bob").await, w.browser("cat").await);
+    let (outsider, editor) = (w.browser("dan").await, w.mac("eve").await);
+    let own = owner.space("My Files").await;
+    let folder = async |parent: &str, name: &str| {
+        let made = owner.call("POST", "/api/folders", json!({ "parent": parent, "name": name })).await.ok();
+        made["id"].as_str().unwrap().to_owned()
+    };
+    let private = folder(&own, "Private").await;
+    let plans = folder(&private, "Plans").await;
+    let small = async |who: &Person<'_>| who.raw("POST", "/api/uploads/small", &[], "x").await.ok()["id"].as_str().unwrap().to_owned();
+    let fork = small(&owner).await;
+    let done = owner.upload(b"first", json!({ "parent": plans, "name": "secret.txt", "fork": fork })).await.ok();
+    let (file, fork) = (done["item"]["id"].as_str().unwrap().to_owned(), small(&owner).await);
+    owner.upload(b"second", json!({ "item": file, "fork": fork })).await.ok();
+    let object = small(&owner).await;
+    let entries = json!([{ "path": "a", "kind": "file", "object": object }]);
+    let save = json!({ "key": "k".repeat(32), "parent": plans, "name": "secret.rtfd", "entries": entries });
+    let package = owner.call("POST", "/api/packages", save).await.ok()["item"]["id"].as_str().unwrap().to_owned();
+    let share = format!("/api/items/{plans}/sharing");
+    let people = owner.get("/api/people").await.ok();
+    let id_of = |name: &str| people.as_array().unwrap().iter().find(|p| p["name"] == name).unwrap()["principal"].clone();
+    for (name, role) in [("Cat", "viewer"), ("Eve", "editor")] {
+        owner.call("PUT", &share, json!({ "kind": "user", "principal": id_of(name), "role": role })).await.ok();
+    }
+    let versions = owner.get(&format!("/api/items/{file}/versions")).await.ok();
+    let old = versions[1]["id"].as_str().unwrap().to_owned();
+    let now = filgruvan::db::now();
+
+    // What each may do: view, change, or neither for the folder's owner only.
+    const VIEW: [u16; 4] = [404, 404, 200, 200];
+    const CHANGE: [u16; 4] = [404, 404, 403, 200];
+    const OWN: [u16; 4] = [404, 404, 403, 403];
+    let none = || json!({});
+    let patch = |p: Value| p;
+    let to_dan = json!({ "kind": "user", "principal": id_of("Dan"), "role": "viewer" });
+    let asked: Vec<(&str, &str, String, Value, [u16; 4])> = vec![
+        ("GET", "/api/items/{id}", file.clone(), none(), VIEW),
+        ("GET", "/api/items/{id}/children", plans.clone(), none(), VIEW),
+        ("GET", "/api/items/{id}/content", file.clone(), none(), VIEW),
+        ("GET", "/api/items/{id}/content", format!("{file}/content?version={old}"), none(), VIEW),
+        ("GET", "/api/items/{id}/content", package.clone(), none(), VIEW),
+        ("GET", "/api/items/{id}/fork", file.clone(), none(), VIEW),
+        ("GET", "/api/items/{id}/manifest", package.clone(), none(), VIEW),
+        ("GET", "/api/items/{id}/parts/{object}", format!("{package}/parts/{object}"), none(), VIEW),
+        ("GET", "/api/items/{id}/versions", file.clone(), none(), VIEW),
+        ("GET", "/api/items/{id}/sharing", plans.clone(), none(), VIEW),
+        ("GET", "/api/history/{id}", format!("{plans}?at={now}"), none(), VIEW),
+        ("GET", "/api/history/{id}/moments", plans.clone(), none(), VIEW),
+        ("POST", "/api/uploads/known", String::new(), json!({ "hashes": [], "item": package }), VIEW),
+        ("POST", "/api/items/{id}/versions/{version}/restore", format!("{file}/versions/{old}/restore"), none(), CHANGE),
+        ("POST", "/api/history/{id}/restore", format!("{plans}/restore"), json!({ "at": now, "items": [file] }), CHANGE),
+        ("POST", "/api/folders", String::new(), json!({ "parent": plans, "name": "new" }), CHANGE),
+        ("POST", "/api/links", String::new(), json!({ "parent": plans, "name": "link", "target": "x" }), CHANGE),
+        ("PATCH", "/api/items/{id}", file.clone(), patch(json!({ "name": "renamed.txt" })), CHANGE),
+        ("PATCH", "/api/items/{id}", file.clone(), patch(json!({ "trashed": true })), CHANGE),
+        ("PATCH", "/api/items/{id}", file.clone(), patch(json!({ "trashed": false })), CHANGE),
+        ("PATCH", "/api/items/{id}", plans.clone(), patch(json!({ "name": "Budget" })), CHANGE),
+        ("PATCH", "/api/items/{id}", plans.clone(), patch(json!({ "trashed": true })), OWN),
+        ("PATCH", "/api/items/{id}", private.clone(), patch(json!({ "name": "x" })), [404; 4]),
+        ("DELETE", "/api/items/{id}", plans.clone(), none(), OWN),
+        ("PUT", "/api/items/{id}/sharing", plans.clone(), to_dan, OWN),
+        ("PUT", "/api/items/{id}/sharing", private.clone(), json!({ "kind": "user", "principal": id_of("Eve"), "role": "editor" }), [404; 4]),
+        ("DELETE", "/api/items/{id}", file.clone(), none(), CHANGE),
+    ];
+    let mut covered = std::collections::BTreeSet::new();
+    for (method, route, what, body, expected) in asked {
+        covered.insert(route.to_owned());
+        // The rest of the path, if only an id is given.
+        let path = match route.split_once("{id}") {
+            Some((start, end)) if !what.contains(['/', '?']) => format!("{start}{what}{end}"),
+            Some((start, _)) => format!("{start}{what}"),
+            None => route.to_owned(),
+        };
+        for (who, status) in [&admin, &outsider, &viewer, &editor].into_iter().zip(expected) {
+            let answer = if method == "GET" { who.get(&path).await } else { who.call(method, &path, body.clone()).await };
+            assert_eq!(answer.status, status, "{method} {path} {body}: {:?}", String::from_utf8_lossy(&answer.body));
+            let text = String::from_utf8_lossy(&answer.body).to_lowercase();
+            let told = ["secret", "plans", "budget", "private"].iter().any(|word| text.contains(word));
+            assert!(status == 200 || !told, "{method} {path} says too much: {text}");
+        }
+        assert_eq!(w.raw(method, &path).await, 401, "{method} {path}");
+    }
+
+    // Saving, which takes an upload of one's own.
+    let into = owner.put(&plans, "again.txt", b"x").await;
+    for (who, status) in [(&admin, 404), (&outsider, 404), (&viewer, 403), (&editor, 200)] {
+        for commit in [json!({ "item": into }), json!({ "parent": plans, "name": format!("{status}.txt") })] {
+            assert_eq!(who.upload(b"new", commit).await.status, status);
+        }
+        let entries = json!([{ "path": "a", "kind": "file", "object": small(who).await }]);
+        for place in [json!({ "item": package }), json!({ "parent": plans, "name": format!("{status}.rtfd") })] {
+            let mut save = json!({ "key": filgruvan::crypto::new_id(), "entries": entries });
+            save.as_object_mut().unwrap().extend(place.as_object().unwrap().clone());
+            let answer = who.call("POST", "/api/packages", save).await.status;
+            // The second one finds its upload used by the first.
+            assert!(answer == status || (status == 200 && answer == 410), "{answer}");
+        }
+    }
+    covered.extend(["/api/packages", "/api/uploads/{id}/commit"].map(str::to_owned));
+
+    // Moving, in and out.
+    for (who, status) in [(&admin, 404), (&outsider, 404), (&viewer, 403), (&editor, 200)] {
+        let theirs = who.space("My Files").await;
+        let brought = who.put(&theirs, "brought.txt", b"x").await;
+        for (what, to) in [(&brought, &plans), (&into, &theirs)] {
+            let answer = who.call("PATCH", &format!("/api/items/{what}"), json!({ "parent": to })).await;
+            assert_eq!(answer.status, status, "{:?}", String::from_utf8_lossy(&answer.body));
+        }
+    }
+
+    // Another's upload doesn't exist either.
+    let upload = owner.call("POST", "/api/uploads", json!({ "size": 1 })).await.ok()["id"].as_str().unwrap().to_owned();
+    for (method, route) in [("GET", ""), ("DELETE", ""), ("PUT", "/parts/0"), ("POST", "/finish")] {
+        for who in [&admin, &editor] {
+            let answer = who.call(method, &format!("/api/uploads/{upload}{route}"), none()).await.status;
+            assert_eq!(answer, 410, "{method} {route}");
+        }
+    }
+    let answer = editor.call("POST", &format!("/api/uploads/{upload}/commit"), json!({ "parent": plans, "name": "x" })).await;
+    assert_eq!(answer.status, 410);
+    covered.extend(["/api/uploads/{id}", "/api/uploads/{id}/parts/{part}", "/api/uploads/{id}/finish"].map(str::to_owned));
+
+    // Lists only have what one may see.
+    for path in ["/api/spaces", "/api/trash", "/api/trash?all=true", "/api/search?q=secret", "/api/search?q=budget", "/api/changes?since=", "/api/deletions?since=0"] {
+        for who in [&admin, &outsider] {
+            let answer = who.get(path).await;
+            let text = String::from_utf8_lossy(&answer.body).to_lowercase();
+            assert!(answer.status == 200 || answer.status == 410, "{path}");
+            assert!(["secret", "budget", "private", &plans, &file].iter().all(|word| !text.contains(word)), "{path}: {text}");
+        }
+        for who in [&viewer, &editor] {
+            let answer = who.get(path).await;
+            let text = String::from_utf8_lossy(&answer.body).into_owned();
+            assert!(!text.contains("Private") && !text.contains(&own) && !text.contains(&private), "{path}: {text}");
+        }
+        covered.insert(path.split('?').next().unwrap().to_owned());
+    }
+    // These are only about oneself, or make something of one's own.
+    covered.extend(["/api/people", "/api/uploads", "/api/uploads/small", "/api/me", "/api/sessions"].map(str::to_owned));
+    let session = owner.get("/api/me").await.ok()["session"].as_str().unwrap().to_owned();
+    assert!(!String::from_utf8_lossy(&editor.get("/api/sessions").await.body).contains(&session));
+    assert_eq!(editor.call("DELETE", &format!("/api/sessions/{session}"), none()).await.status, 404);
+    covered.insert("/api/sessions/{id}".into());
+    // `events_arrive_when_something_visible_changes` has this one.
+    covered.extend(["/api/events", "/api/{*unknown}"].map(str::to_owned));
+    let all = [include_str!("../src/api/mod.rs"), include_str!("../src/api/files.rs"), include_str!("../src/api/sharing.rs")];
+    let all = routes(&all);
+    assert_eq!(all.difference(&covered).collect::<Vec<_>>(), Vec::<&String>::new(), "routes without a check here");
+}
+
+/// What counts is what someone may do when all of a request has arrived.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_request_gains_nothing() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let w = World::new().await;
+    let (ann, cat) = (w.mac("ann").await, w.mac("cat").await);
+    let own = cat.space("My Files").await;
+    let slow = async |who: &Person<'_>, path: &str, body: Value, meanwhile: &'static str| {
+        let body = body.to_string();
+        let mut stream = tokio::net::TcpStream::connect(w.app.config.listen).await.unwrap();
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nhost: x\r\nauthorization: {}\r\ncontent-type: application/json\r\n\
+             content-length: {}\r\nconnection: close\r\n\r\n",
+            who.credential.1,
+            body.len()
+        );
+        stream.write_all((head + &body[..5]).as_bytes()).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        w.app.db.run(move |tx| Ok(tx.execute_batch(meanwhile)?)).await.unwrap();
+        stream.write_all(&body.as_bytes()[5..]).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer.split(' ').nth(1).unwrap().parse::<u16>().unwrap()
+    };
+    let shared = ann.call("POST", "/api/admin/spaces", json!({
+        "name": "Design", "members": [{ "kind": "group", "principal": "design", "role": "editor" }]
+    }));
+    let shared = shared.await.ok()["id"].as_str().unwrap().to_owned();
+    let folder = |parent: &str| json!({ "parent": parent, "name": "New" });
+    assert_eq!(slow(&cat, "/api/folders", folder(&shared), "").await, 200);
+    let left = "UPDATE users SET groups = '[]' WHERE name = 'Cat'";
+    assert_eq!(slow(&cat, "/api/folders", folder(&shared), left).await, 404);
+    let ended = "DELETE FROM sessions WHERE user = (SELECT id FROM users WHERE name = 'Cat')";
+    assert_eq!(slow(&cat, "/api/folders", folder(&own), ended).await, 401);
+    let group = json!({ "name": "Late", "members": [] });
+    let demoted = "UPDATE users SET is_admin = 0 WHERE name = 'Ann'";
+    assert_eq!(slow(&ann, "/api/admin/groups", group, demoted).await, 403);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_administrators_manage() {
+    let w = World::new().await;
+    let (ann, bob) = (w.browser("ann").await, w.mac("bob").await);
+    let own = bob.space("My Files").await;
+    let folder = bob.call("POST", "/api/folders", json!({ "parent": own, "name": "Plans" })).await.ok()["id"].as_str().unwrap().to_owned();
+    for route in routes(&[include_str!("../src/api/admin.rs")]) {
+        let path = route.replace("{id}", &folder).replace("{folder}", &folder) + "?kind=user&principal=x";
+        for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+            let answer = bob.call(method, &path, json!({ "name": "x", "members": [] })).await.status;
+            assert!(answer == 403 || answer == 405, "{method} {route}: {answer}");
+            let answer = w.raw(method, &path).await;
+            assert!(answer == 401 || answer == 405, "{method} {route}: {answer}");
+        }
+    }
+
+    // A group of one's own, and a folder shared with it.
+    let cat = w.browser("cat").await;
+    let people = bob.get("/api/people?q=cat").await.ok();
+    assert_eq!((people.as_array().unwrap().len(), &people[0]["name"]), (1, &json!("Cat")));
+    let group = json!({ "name": "Family", "members": [people[0]["principal"]] });
+    let id = ann.call("POST", "/api/admin/groups", group.clone()).await.ok()["id"].clone();
+    assert_eq!(ann.call("POST", "/api/admin/groups", group).await.status, 400, "the same name again");
+    let groups = ann.get("/api/admin/groups").await.ok();
+    assert_eq!((&groups["local"][0]["name"], &groups["provider"]), (&json!("Family"), &json!(["admins", "design", "users"])));
+    let sharing = format!("/api/items/{folder}/sharing");
+    let to = json!({ "kind": "local", "principal": id, "role": "viewer" });
+    let now = bob.call("PUT", &sharing, to).await.ok();
+    assert_eq!((&now["grants"][0]["name"], &now["grants"][0]["by"]), (&json!("Family"), &json!("Bob")));
+    assert_eq!(cat.get(&format!("/api/items/{folder}")).await.ok()["kind"], "space");
+    // Ann sees that it is shared, but not what it is.
+    let shares = ann.get("/api/admin/shares").await.ok();
+    let share = &shares[0];
+    assert_eq!((&share["folder_name"], &share["home"]["name"], &share["role"]), (&json!("Plans"), &json!("Bob"), &json!("viewer")));
+    assert_eq!(ann.get(&format!("/api/items/{folder}/children")).await.status, 404);
+    assert_eq!(ann.get(&sharing).await.status, 404);
+    // A space isn't one of them.
+    let end = |folder: &str| format!("/api/admin/shares/{folder}?kind=local&principal={}", id.as_str().unwrap());
+    assert_eq!(ann.call("DELETE", &end(&own), json!({})).await.status, 404);
+    ann.call("DELETE", &end(&folder), json!({})).await.ok();
+    assert_eq!(cat.get(&format!("/api/items/{folder}")).await.status, 404);
+    assert_eq!(ann.call("DELETE", &end(&folder), json!({})).await.status, 404);
+
+    let group = format!("/api/admin/groups/{}", id.as_str().unwrap());
+    bob.call("PUT", &sharing, json!({ "kind": "local", "principal": id, "role": "editor" })).await.ok();
+    ann.call("PUT", &group, json!({ "name": "Kin", "members": [] })).await.ok();
+    assert_eq!(cat.get(&format!("/api/items/{folder}")).await.status, 404);
+    ann.call("DELETE", &group, json!({})).await.ok();
+    assert_eq!(ann.get("/api/admin/shares").await.ok(), json!([]));
+    let log = ann.get("/api/admin/audit").await.ok();
+    let log: Vec<_> = log.as_array().unwrap().iter().map(|e| format!("{} {}", e["action"], e["detail"]).replace('"', "")).collect();
+    for line in ["delete_group Kin", "change_group Kin: nobody", "share Plans: Family (editor)", "unshare Plans: Family", "create_group Family: Cat"] {
+        assert!(log.iter().any(|entry| entry == line), "{line} in {log:?}");
+    }
+}
+
+/// Bob shares with a group that Cat is in, until Pocket ID says otherwise.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_folder_follows_people_and_groups() {
+    let w = World::new().await;
+    let (ann, bob, cat) = (w.browser("ann").await, w.mac("bob").await, w.mac("cat").await);
+    let own = bob.space("My Files").await;
+    let folder = bob.call("POST", "/api/folders", json!({ "parent": own, "name": "Plans" })).await.ok()["id"].as_str().unwrap().to_owned();
+    let file = bob.put(&folder, "a.txt", b"one").await;
+    let sharing = format!("/api/items/{folder}/sharing");
+    let start = cat.get("/api/changes").await.ok()["cursor"].as_str().unwrap().to_owned();
+    let design = json!({ "kind": "group", "principal": "design", "role": "editor" });
+    bob.call("PUT", &sharing, design.clone()).await.ok();
+    let gained = cat.get(&format!("/api/changes?since={start}")).await.ok();
+    assert_eq!((&gained["changed"][0]["id"], &gained["changed"][0]["can_share"]), (&json!(folder), &json!(false)));
+    // She renames it. It stays the same folder for both, and nothing is sent again.
+    cat.call("PATCH", &format!("/api/items/{folder}"), json!({ "name": "Budget" })).await.ok();
+    cat.upload(b"two", json!({ "item": file })).await.ok();
+    let seen = bob.get(&format!("/api/items/{folder}")).await.ok();
+    assert_eq!((&seen["name"], &seen["parent"], &seen["is_share"]), (&json!("Budget"), &json!(own), &json!(true)));
+    assert_eq!(&bob.get(&format!("/api/items/{file}/content")).await.body[..], b"two");
+    // Out of the group in Pocket ID.
+    let before = cat.get("/api/changes").await.ok()["cursor"].as_str().unwrap().to_owned();
+    w.idp.people.lock().unwrap().get_mut("cat").unwrap().groups = vec!["users".into()];
+    w.an_hour_later().await;
+    assert_eq!(cat.get(&format!("/api/items/{file}")).await.status, 404);
+    let lost = cat.get(&format!("/api/changes?since={before}")).await.ok();
+    assert_eq!(lost["deleted"], json!([file, folder]), "what was in it, and then the folder");
+    // By name, and then Bob is taken off the server.
+    let people = bob.get("/api/people").await.ok();
+    let id_of = |name: &str| people.as_array().unwrap().iter().find(|p| p["name"] == name).unwrap()["principal"].clone();
+    bob.call("PUT", &sharing, json!({ "kind": "user", "principal": id_of("Cat"), "role": "viewer" })).await.ok();
+    let before = cat.get("/api/changes").await.ok()["cursor"].as_str().unwrap().to_owned();
+    ann.call("DELETE", &format!("/api/admin/users/{}", id_of("Bob").as_str().unwrap()), json!({})).await.ok();
+    let lost = cat.get(&format!("/api/changes?since={before}")).await.ok();
+    assert_eq!(lost["deleted"], json!([file, folder]));
+    assert_eq!(ann.get("/api/admin/shares").await.ok(), json!([]));
 }
 
 /// The NAS goes away while the server runs, and comes back.

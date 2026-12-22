@@ -80,7 +80,7 @@ struct ItemAndPath {
 async fn item(State(app): State<App>, session: Session, Path(id): Path<String>) -> Result<Json<ItemAndPath>> {
     with_access(&app, &session, move |db, a| {
         let item = model::item(db, a, &id)?;
-        Ok(ItemAndPath { gone: model::in_gone_folder(db, a, &item)?, path: model::path(db, &id)?, item })
+        Ok(ItemAndPath { gone: model::in_gone_folder(db, a, &item)?, path: model::path(db, a, &id)?, item })
     })
     .await
     .map(Json)

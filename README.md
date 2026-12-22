@@ -11,9 +11,11 @@ files on a UniFi NAS.
   one item, Filgruvan syncs the whole package in one operation.
 - **History** lets you browse a folder as it looked before a change and
   restore individual files or the whole folder, much like Time Machine.
+- **Share** any folder with people or groups, to view or to edit. It appears
+  beside *My Files* in their Finder and stays shared when someone renames it.
 - **On the web**, browse, upload, preview, share and restore files. Admins
-  can manage users, shared spaces, quotas and devices, review activity and
-  check storage, encryption and backups.
+  can manage users, groups, shared folders and spaces, quotas and devices,
+  review activity and check storage, encryption and backups.
 - **Sign in** with a passkey through [Pocket ID](https://pocket-id.org).
   Filgruvan has no passwords of its own and no public links.
 
@@ -181,6 +183,26 @@ removes only that server's files from this Mac.
 Signing back in to the same account preserves local files and pending edits.
 To use a different account on the same server, sign out of Pocket ID in your
 browser first. Finder adds a separate location labelled with the user's name.
+
+## Sharing a folder
+
+In Finder, right-click a folder in *My Files* and choose *Share with…*. On the
+web, use the folder's menu. Type a name, email address or group, then choose
+*Can view* or *Can edit*. You can share any folder, at the top level or
+deeper, and end the share in the same place.
+
+- **Everyone sees the same folder.** If someone who can edit renames it, the
+  new name appears for all, and no files are sent again.
+- **Only the owner's side moves, deletes or shares it.** Others can leave it
+  on the web. In a shared space, everyone who can edit the space may share.
+- **When access ends**, the files disappear from that person's Mac. Changes
+  that hadn't been sent yet go to *Recovered* in their *My Files*.
+- **Storage** counts towards the folder's owner.
+
+People and Pocket ID groups can be chosen once someone has signed in.
+Administrators can make more groups under *Groups*, and see or end every share
+under *Shared folders*. They see who shares what, but not the contents.
+[How sharing works](docs/sharing.md) has the details.
 
 ## Going back in time
 

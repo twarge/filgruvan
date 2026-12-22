@@ -740,6 +740,29 @@ impl Session {
             })
             .await
     }
+
+    /// Who this is by now, if they are still signed in. A request can take long
+    /// to arrive, and what they may do can change meanwhile.
+    pub fn user(db: &Connection, id: &str) -> Result<User> {
+        let mut query = db.prepare_cached(
+            "SELECT u.id, u.name, u.email, u.groups, u.is_admin FROM sessions s JOIN users u ON u.id = s.user
+             WHERE s.id = ?1 AND s.expires_at > ?2 AND s.checked_at > ?3",
+        )?;
+        let user = query.query_row((id, now(), now() - GRACE), |r| {
+            Ok(User {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                email: r.get(2)?,
+                groups: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+                is_admin: r.get(4)?,
+            })
+        });
+        user.optional()?.ok_or(Error::SignedOut)
+    }
+
+    pub fn admin(db: &Connection, id: &str) -> Result<()> {
+        if Self::user(db, id)?.is_admin { Ok(()) } else { Err(Error::Forbidden(ADMINS)) }
+    }
 }
 
 impl FromRequestParts<App> for Session {
@@ -771,6 +794,8 @@ impl OptionalFromRequestParts<App> for Session {
     }
 }
 
+const ADMINS: &str = "That’s for administrators.";
+
 /// An administrator's request.
 pub struct Admin(pub Session);
 
@@ -779,7 +804,7 @@ impl FromRequestParts<App> for Admin {
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self> {
         let session = <Session as FromRequestParts<App>>::from_request_parts(parts, app).await?;
-        if session.user.is_admin { Ok(Self(session)) } else { Err(Error::Forbidden("That’s for administrators.")) }
+        if session.user.is_admin { Ok(Self(session)) } else { Err(Error::Forbidden(ADMINS)) }
     }
 }
 

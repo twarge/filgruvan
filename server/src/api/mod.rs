@@ -3,6 +3,7 @@
 
 mod admin;
 mod files;
+mod sharing;
 
 use crate::{
     app::App,
@@ -32,6 +33,7 @@ pub fn routes() -> Router<App> {
         .route("/api/sessions/{id}", delete(end_session))
         .route("/api/events", get(events))
         .merge(files::routes())
+        .merge(sharing::routes())
         .merge(admin::routes())
         .route("/api/{*unknown}", any(async || Error::NotFound))
 }
@@ -40,8 +42,8 @@ pub fn routes() -> Router<App> {
 async fn with_access<T: Send + 'static>(
     app: &App, session: &Session, work: impl FnOnce(&Connection, &Access) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    let user = session.user.clone();
-    app.db.run(move |tx| work(tx, &Access::of(tx, &user)?)).await
+    let id = session.id.clone();
+    app.db.run(move |tx| work(tx, &Access::of(tx, &Session::user(tx, &id)?)?)).await
 }
 
 async fn me(State(app): State<App>, session: Session) -> Json<Value> {
@@ -121,11 +123,7 @@ async fn events(State(app): State<App>, session: Session) -> Result<Response> {
             wake.mark_unchanged();
             let (id, from) = (session.id.clone(), since.clone());
             let state = app.db.run(move |tx| {
-                let user = "SELECT u.id, u.groups FROM sessions s JOIN users u ON u.id = s.user WHERE s.id = ?1";
-                let (id, groups): (String, String) = tx.query_row(user, [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-                let groups = serde_json::from_str(&groups).unwrap_or_default();
-                let user = model::User { id, groups, name: String::new(), email: String::new(), is_admin: false };
-                let access = Access::of(tx, &user)?;
+                let access = Access::of(tx, &Session::user(tx, &id)?)?;
                 let changed = match model::changes(tx, &access, &from, 1) {
                     Ok(page) => page.more || !page.changed.is_empty() || !page.deleted.is_empty(),
                     Err(Error::CursorExpired) => true,
