@@ -71,11 +71,16 @@ struct ItemAndPath {
     #[serde(flatten)]
     item: Item,
     path: Vec<Step>,
+    /// In a folder in the trash that this person's Mac doesn't show. It has
+    /// heard of the deletion of all that is in it, and may ask if that is so.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    gone: bool,
 }
 
 async fn item(State(app): State<App>, session: Session, Path(id): Path<String>) -> Result<Json<ItemAndPath>> {
     with_access(&app, &session, move |db, a| {
-        Ok(ItemAndPath { item: model::item(db, a, &id)?, path: model::path(db, &id)? })
+        let item = model::item(db, a, &id)?;
+        Ok(ItemAndPath { gone: model::in_gone_folder(db, a, &item)?, path: model::path(db, &id)?, item })
     })
     .await
     .map(Json)

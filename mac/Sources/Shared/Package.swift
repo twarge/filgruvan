@@ -347,7 +347,10 @@ enum Disk {
         let read = listxattr(url.path, &names, length, XATTR_NOFOLLOW)
         guard read >= 0 else { throw failure() }
         return names[..<read].split(separator: 0).map { String(decoding: $0.map(UInt8.init(bitPattern:)), as: UTF8.self) }.filter {
-            $0 != XATTR_RESOURCEFORK_NAME && xattr_preserve_for_intent($0, xattr_operation_intent_t(XATTR_OPERATION_INTENT_SYNC)) != 0
+            // macOS puts the second on all that this extension writes, so it
+            // would make each download look like a change. Other Macs get
+            // their own in the same way.
+            ![XATTR_RESOURCEFORK_NAME, "com.apple.quarantine"].contains($0) && xattr_preserve_for_intent($0, xattr_operation_intent_t(XATTR_OPERATION_INTENT_SYNC)) != 0
         }
     }
 

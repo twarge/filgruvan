@@ -6,12 +6,12 @@ A study from 22 December 2026, at commit `af6206a`, and what was done about it s
 
 Everything below this section describes Filgruvan **before** the fixes; links to its code point at lines that have moved since. Packages follow [design B](#packages-recommended-design).
 
-**Still not tested in a live Finder location.** The tests run Filgruvan's real extension code against a development server, called the way macOS should call it. Whether macOS does call it that way, and accepts a folder as a download, is [still open](#open-questions).
+**Tested in a live Finder location** on macOS 27.2.1, with a test app that has Filgruvan's own extension code and a development server. See [what that showed](#the-live-test).
 
 | Gap | Now | What remains |
 |---|---|---|
 | 1 Packages stored empty | One item, saved and opened whole or not at all | Empty folders from before stay; the Mac that has the contents must send them again |
-| 2 Half old, half new | Fixed for what macOS hands over as a package | `.framework` and unknown endings still go file by file |
+| 2 Half old, half new | Fixed for what macOS hands over as a package, such as `.rtfd`, `.pages` and `.framework` | **`.app`, `.xcodeproj` and unknown endings still go file by file.** macOS decides that |
 | 3 Deleting a folder takes others' work | Goes to the Trash on the web for 30 days. Nobody deletes for good what someone else threw away | Things less than ten minutes old, and empty folders, go at once. Someone who empties the Trash deletes what others had put in that folder too |
 | 4 Saving something trashed | Comes back, to the nearest folder that still exists | |
 | 5 Same size and date | Compared by SHA-256 | When macOS builds its records again, tags and permissions are the server's, also if they were just changed on this Mac |
@@ -29,6 +29,32 @@ Everything below this section describes Filgruvan **before** the fixes; links to
 | 18 Mass deletes | From 500 files on, the Mac asks *afterwards* and can put them back | |
 | 19 Ignore list | Office and LibreOffice lock files, `.nosync`, `.DS_Store`, temporary save folders | Not adjustable |
 | 20 Aliases | Come back as aliases | |
+
+### The live test
+
+Done on 22 December 2026. All of this is *tested*, unless it says otherwise.
+
+| Question | Answer |
+|---|---|
+| Are packages handed over whole? | `.rtfd`, `.pages` and `.framework`: yes. `.app` and `.xcodeproj`: no, also not when marked as a bundle. An unknown ending makes an ordinary folder |
+| Is a folder accepted as a download? | Yes, and it comes back the same: executable bits, attributes, resource forks, empty folders |
+| Does a new version replace the old at once? | Yes. In 21 replacements of a package of 202 files, whoever held on to the folder never saw a mix. Reading as macOS asks of apps always gave a whole one. A program that looks up each file by its path can catch some of both |
+| And while an app has it open? | It is replaced all the same. The open file still reads as before, but the old folder is emptied |
+| How do saves arrive? | Exchanging the package, and `FileWrapper` as `NSDocument` uses it: as one change. A program that writes the files in it one by one, 1.5 seconds apart, makes one half version in between. *Not tested* with TextEdit, Pages and Keynote themselves |
+| Two people save at once? | Two whole packages |
+
+It also found these, which no test without Finder could:
+
+| Found | Now |
+|---|---|
+| Whatever was put at the top of a space left the space itself with an error in Finder, as macOS sends its new date and the server refused | The date is left out. Other refused changes of details are put back |
+| **A folder deleted by someone else, or on another Mac, never quite went away.** macOS waits until it hears of the deletion of each thing in it, and asks about each. The server named only the folder, and said that the rest was still there. Losing access to a space had the same gap | All is named, the contents first, and the answers agree. Losing a space is only tested on the server |
+| Files in a downloaded package looked changed, as macOS puts `com.apple.quarantine` on them | Left out |
+
+Limits that come from macOS:
+
+- "Remove Download" fails for a package with a symbolic link in it: "in use by an application".
+- A program inside a downloaded package, such as one in a `.framework`, can't be run, as the extension that wrote it is sandboxed. Apps go file by file, and one that was downloaded again ran, with its signature intact.
 
 ## The main points of the study
 
@@ -48,7 +74,7 @@ Everything below this section describes Filgruvan **before** the fixes; links to
 | **Read** | Found by reading Filgruvan's code. Not run. |
 | **Reported** | Another project or a document says so. Not checked here. |
 
-**Nothing here was tested inside a live Finder location.** A test app for that was built, but macOS requires someone to turn it on in Finder, and that hasn't happened. The biggest consequence is for finding 1. That Filgruvan stores an empty folder when handed a whole package is *tested*. That macOS hands packages over whole is *reported*, by [Nextcloud's developers, who tested it on macOS 27.2](https://github.com/nextcloud/desktop/pull/11615).
+**When this was written, nothing had been tested inside a live Finder location.** That came [later](#the-live-test), and agrees with it: macOS hands packages over whole.
 
 **You can check finding 1 in a minute:** put a *copy* of an `.rtfd` document in Filgruvan, wait until it shows as synced, and open it in the web interface. If the folder is empty, it is confirmed.
 
@@ -287,7 +313,7 @@ The most delicate part is the clean-up of unused objects in step 2. It must know
 
 ### Open questions
 
-**For the live test.** These decide between B and C:
+**For the live test.** These were to decide between B and C, and are [answered](#the-live-test):
 
 1. Does macOS hand over each kind of package whole on this version, and does it accept a folder as a download?
 2. Does a new version replace the old one at once, also while an app has it open?
@@ -332,7 +358,7 @@ Links (10) and hashes (5) belong with the package work.
 
 ## Limits of this study
 
-- Nothing was tested in a live Finder location, and no other product was run.
+- No other product was run.
 - Apple's developer forums weren't readable for an automated client, so Apple's answers there are missing.
 - OneDrive's blog was read through a tool that returns extracts.
 - Nextcloud's package support is an unmerged draft, described by its author.

@@ -455,6 +455,26 @@ import UniformTypeIdentifiers
         await #expect(throws: NSFileProviderError(.excludedFromSync)) { try await driver.modify(away, from: file, .filename) }
     }
 
+    /// The system keeps a deleted folder until it has heard the same of all that is in it, and asks.
+    @Test func aFolderDeletedElsewhereIsGoneWithAllInIt() async throws {
+        let space = try #require(try await driver.list(.rootContainer).first), top = try await folder()
+        let inner = try await driver.create(Live.item("in", in: top, .folder)).item
+        let file = try await driver.create(Live.item("a.txt", in: inner.id), Data("x".utf8)).item
+        let since = NSFileProviderSyncAnchor(Data(try await server.call("GET", "/api/changes", as: Changes.self).cursor.utf8))
+        try await server.call("DELETE", "/api/items/\(top)")
+        let deleted = try await ChangeEnumerator(server).changes(since: since).deleted.filter([top, inner.id, file.id].contains)
+        #expect(deleted == [file.id, inner.id, top])
+        for id in deleted { await #expect(throws: NSFileProviderError(.noSuchItem)) { try await server.visible(id) } }
+        await #expect(throws: NSFileProviderError(.noSuchItem)) { try await driver.list(.init(inner.id)) }
+        _ = try await server.change(top, Patch(trashed: false))
+        #expect(try await driver.list(.init(inner.id)).map(\.id) == [file.id])
+        #expect(try await server.visible(file.id).parent == inner.id)
+        // Its date changes here with all that is put in it. That mustn't end in an error.
+        var dated = space
+        dated.modified += 1000
+        #expect(try await driver.modify(dated, from: space, .contentModificationDate).item.id == space.id)
+    }
+
     @Test func countsWhatWasDeleted() async throws {
         let folder = try await folder()
         for n in 0..<3 { _ = try await driver.create(Live.item("\(n)", in: folder), Data("x".utf8)) }

@@ -329,6 +329,9 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
                 if patch != Patch() { current = try await server.change(id, patch) }
             } catch let problem as Problem where problem.code == "not_found" {
                 throw try await missing(id, patch.parent, server, problem)
+            } catch let problem as Problem where problem.code == "forbidden" {
+                // An error would stay on the item for good. The answer says how
+                // it is on the server, and the system puts that back.
             }
             return Outcome(item: FileItem(current), pending: pending)
         }
@@ -380,6 +383,8 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             }
         }
         if fields.contains(.filename), item.filename != current.name { patch.name = item.filename }
+        // Its date changes here with each thing put in it, which is no one's doing.
+        if current.kind == .space { return patch }
         if fields.contains(.creationDate) { patch.created = item.creationDate??.milliseconds }
         if fields.contains(.contentModificationDate), !fields.contains(.contents) {
             patch.modified = item.contentModificationDate??.milliseconds
@@ -601,7 +606,7 @@ extension Server {
     /// One that this person's Mac should have.
     func visible(_ id: String) async throws -> Item {
         let item = try await item(id)
-        if item.hidden == true { throw NSFileProviderError(.noSuchItem) }
+        if item.hidden == true || item.gone == true { throw NSFileProviderError(.noSuchItem) }
         return item
     }
 

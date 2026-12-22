@@ -17,7 +17,7 @@ use crate::{
 use caseless::Caseless;
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use unicode_normalization::UnicodeNormalization;
 
 pub mod history;
@@ -423,6 +423,10 @@ fn remember(db: &Connection, access: &Access) -> Result<()> {
 
 /// What changed since a cursor, which is `stamp-seq`. While someone hears of
 /// spaces they gained or lost it is `stamp-seq-new stamp-progress`.
+///
+/// Macs keep a deleted folder until they have heard of the deletion of each
+/// thing in it, so all of those are named as well, and before the folder:
+/// macOS 27 can stay stuck on one that comes first.
 pub fn changes(db: &Connection, access: &Access, since: &str, limit: usize) -> Result<Changes> {
     let mut parts = since.split('-');
     let stamp = parts.next().unwrap_or_default();
@@ -438,7 +442,13 @@ pub fn changes(db: &Connection, access: &Access, since: &str, limit: usize) -> R
         return changes_of_view(db, access, stamp, since, progress.unwrap_or(0), limit);
     }
     let ids = access.ids();
-    let mut events: Vec<(i64, std::result::Result<Item, String>)> = vec![];
+    enum Event {
+        Changed(Box<Item>),
+        /// In the trash, and still with all that is in it.
+        Hidden(String),
+        Gone(String),
+    }
+    let mut events: Vec<(i64, Event)> = vec![];
     let mut query = db.prepare_cached(&format!(
         "{ITEM} WHERE n.space IN (SELECT value FROM json_each(?1)) AND n.seq > ?2 ORDER BY n.seq LIMIT ?3"
     ))?;
@@ -447,7 +457,7 @@ pub fn changes(db: &Connection, access: &Access, since: &str, limit: usize) -> R
     })?;
     for row in rows {
         let (seq, item, id) = row?;
-        events.push((seq, item.ok_or(id)));
+        events.push((seq, item.map_or(Event::Hidden(id), |item| Event::Changed(Box::new(item)))));
     }
     // Something moved between two visible spaces left one but isn't gone.
     let mut query = db.prepare_cached(
@@ -459,7 +469,7 @@ pub fn changes(db: &Connection, access: &Access, since: &str, limit: usize) -> R
     let rows = query.query_map((&ids, since, limit as i64 + 1), |r| Ok((r.get(0)?, r.get(1)?)))?;
     for row in rows {
         let (seq, id) = row?;
-        events.push((seq, Err(id)));
+        events.push((seq, Event::Gone(id)));
     }
     events.sort_by_key(|(seq, _)| *seq);
     let more = events.len() > limit;
@@ -469,11 +479,44 @@ pub fn changes(db: &Connection, access: &Access, since: &str, limit: usize) -> R
     let (mut changed, mut deleted) = (vec![], vec![]);
     for (_, event) in events {
         match event {
-            Ok(item) => changed.push(item),
-            Err(id) => deleted.push(id),
+            Event::Changed(item) if in_gone_folder(db, access, &item)? => deleted.push(item.id),
+            Event::Changed(item) => changed.push(*item),
+            Event::Hidden(id) => deleted.extend(gone_with(db, &id)?),
+            Event::Gone(id) => deleted.push(id),
         }
     }
+    once(&mut deleted);
     Ok(Changes { changed, deleted, cursor, more })
+}
+
+/// Leaves only the first of each.
+fn once(ids: &mut Vec<String>) {
+    let mut seen = HashSet::new();
+    ids.retain(|id| seen.insert(id.clone()));
+}
+
+/// What someone can no longer see now that this is in the trash, itself last. What was
+/// there before it has been told of, or is still to be seen in their own trash.
+fn gone_with(db: &Connection, id: &str) -> Result<Vec<String>> {
+    let mut query = db.prepare_cached(
+        "WITH RECURSIVE down(id) AS (
+             SELECT ?1 UNION ALL SELECT n.id FROM nodes n JOIN down ON n.parent = down.id WHERE n.trashed_at IS NULL)
+         SELECT id FROM down",
+    )?;
+    let mut ids: Vec<String> = query.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    ids.reverse();
+    Ok(ids)
+}
+
+/// Whether this is in a folder in the trash that this person's Mac doesn't show.
+pub fn in_gone_folder(db: &Connection, access: &Access, item: &Item) -> Result<bool> {
+    if item.trashed.is_some() {
+        return Ok(false);
+    }
+    match path(db, &item.id)?.iter().rev().find(|step| step.trashed) {
+        Some(folder) => Ok(self::item(db, access, &folder.id)?.hidden),
+        None => Ok(false),
+    }
 }
 
 /// The difference between what the cursor's holder could see and what they can
@@ -498,27 +541,34 @@ fn changes_of_view(
     for row in rows {
         let (seq, item) = row?;
         (seen, last) = (seen + 1, seq);
-        changed.extend(item);
+        if let Some(item) = item
+            && !in_gone_folder(db, access, &item)?
+        {
+            changed.push(item);
+        }
     }
     if seen == limit {
         let cursor = format!("{stamp}-{since}-{}-{last}", access.stamp);
         return Ok(Changes { changed, deleted: vec![], cursor, more: true });
     }
-    // What is in a new space gets listed when someone opens it, and what was in
-    // a lost one goes with it.
+    // What is in a new space gets listed when someone opens it.
     for id in access.spaces.keys().filter(|id| !old.contains_key(*id)) {
         changed.push(item(db, access, id)?);
     }
-    let mut deleted: Vec<String> = old.into_keys().filter(|id| !access.spaces.contains_key(id)).collect();
-    // Except for what they had put in the trash, which is elsewhere on a Mac.
+    // A lost one goes with all that was in it, whether or not it still exists.
+    let mut deleted: Vec<String> = vec![];
     let mut query = db.prepare_cached(
-        "SELECT id FROM nodes WHERE trashed_by = ?1 AND trashed_at IS NOT NULL
-         AND space IN (SELECT value FROM json_each(?2))",
+        "SELECT node FROM tombstones t WHERE space = ?1 AND seq > ?2 AND NOT EXISTS (
+             SELECT 1 FROM nodes n WHERE n.id = t.node AND n.space IN (SELECT value FROM json_each(?3)))
+         ORDER BY seq",
     )?;
-    let lost = serde_json::to_string(&deleted).unwrap();
-    for id in query.query_map((&access.user, lost), |r| r.get(0))? {
-        deleted.push(id?);
+    for space in old.into_keys().filter(|id| !access.spaces.contains_key(id)) {
+        for id in query.query_map((&space, since, access.ids()), |r| r.get(0))? {
+            deleted.push(id?);
+        }
+        deleted.extend(subtree(db, &space)?.into_iter().rev());
     }
+    once(&mut deleted);
     remember(db, access)?;
     Ok(Changes { changed, deleted, cursor: access.cursor(since), more: true })
 }
@@ -1651,7 +1701,7 @@ mod tests {
         assert!(w.names(&w.team).is_empty() && w.ann(trash).unwrap().is_empty());
         let mut deleted = w.ann(|db, a| changes(db, a, &since, 9)).unwrap().deleted;
         deleted.sort();
-        let mut expected = [passing.id.clone(), folder.id.clone()];
+        let mut expected = [&passing, &folder, &old, &new].map(|item| item.id.clone());
         expected.sort();
         assert_eq!(deleted, expected);
         assert!(w.ann(|db, a| item(db, a, &folder.id)).unwrap().hidden);
@@ -1855,6 +1905,39 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_folder_names_all_that_was_in_it() {
+        let w = World::new();
+        let folder = w.folder(&w.team, "Old");
+        let inner = w.folder(&folder.id, "in");
+        let (file, binned) = (w.file(&inner.id, "a"), w.file(&folder.id, "b"));
+        w.bob(|db, a| update(db, a, &binned.id, &trashed(true))).unwrap();
+        let (for_ann, for_bob) = (w.ann(cursor).unwrap(), w.bob(cursor).unwrap());
+        w.ann(|db, a| update(db, a, &folder.id, &trashed(true))).unwrap();
+        // Ann still sees it, whole, in her trash.
+        assert_eq!(follow(&w, &w.ann, for_ann.clone(), 9), (vec![folder.id.clone()], vec![]));
+        let mut all = vec![folder.id.clone(), inner.id.clone(), file.id.clone()];
+        all.sort();
+        for limit in [1, 9] {
+            let (changed, mut deleted) = follow(&w, &w.bob, for_bob.clone(), limit);
+            assert_eq!(deleted.last(), Some(&folder.id), "after what was in it");
+            deleted.sort();
+            assert_eq!((changed, &deleted), (vec![], &all), "what Bob had in his trash stays there");
+        }
+        // Something in it changes: no Mac may get that without its folder.
+        let since = w.bob(cursor).unwrap();
+        w.ann(|db, a| update(db, a, &file.id, &Patch { executable: Some(true), ..Patch::default() })).unwrap();
+        assert_eq!(follow(&w, &w.bob, since, 9), (vec![], vec![file.id.clone()]));
+        // Back again: the folder comes, and Macs list what is in it.
+        let since = w.bob(cursor).unwrap();
+        w.ann(|db, a| update(db, a, &folder.id, &trashed(false))).unwrap();
+        assert_eq!(follow(&w, &w.bob, since, 9), (vec![folder.id.clone()], vec![]));
+        // With `rm`, it isn't in anyone's trash on a Mac.
+        let since = w.ann(cursor).unwrap();
+        w.ann(|db, a| delete(db, a, &folder.id, None, None, false)).unwrap();
+        assert!([&folder.id, &inner.id, &file.id].iter().all(|id| follow(&w, &w.ann, since.clone(), 9).1.contains(id)));
+    }
+
+    #[test]
     fn a_cursor_expires_when_it_can_no_longer_be_answered() {
         let w = World::new();
         let since = w.ann(cursor).unwrap();
@@ -1880,7 +1963,11 @@ mod tests {
             set("DELETE FROM members");
             let bobs: String = w.bob(|_, a| Ok(a.spaces.keys().next().unwrap().clone())).unwrap();
             let other = w.as_user(&w.bob, |db, a| create_folder(db, a, &bobs, &format!("{limit}"), &Details::default())).unwrap();
-            assert_eq!(follow(&w, &w.bob, start, limit), (vec![other.id], vec![w.team.clone()]));
+            let (changed, mut deleted) = follow(&w, &w.bob, start, limit);
+            let mut all: Vec<_> = files.iter().chain([&w.team]).cloned().collect();
+            assert_eq!(deleted.last(), Some(&w.team));
+            (deleted.sort(), all.sort());
+            assert_eq!((changed, deleted), (vec![other.id], all));
             // Gained: only the space itself, as nobody has looked inside.
             let without = w.bob(cursor).unwrap();
             set(&format!("INSERT INTO members VALUES ('{}', 'group', 'team', 'viewer')", w.team));
@@ -1902,7 +1989,8 @@ mod tests {
         w.bob(|db, a| update(db, a, &binned, &trashed(true))).unwrap();
         let before = w.bob(cursor).unwrap();
         set("DELETE FROM members");
-        assert_eq!(follow(&w, &w.bob, before, 9), (vec![], vec![w.team.clone(), binned.clone()]));
+        let deleted = follow(&w, &w.bob, before, 9).1;
+        assert!(deleted.contains(&w.team) && deleted.contains(&binned));
         set(&format!("INSERT INTO members VALUES ('{}', 'group', 'team', 'viewer')", w.team));
         // Lost again halfway through hearing about it.
         set("UPDATE members SET role = 'viewer'");
@@ -1911,7 +1999,11 @@ mod tests {
         let half = w.bob(|db, a| changes(db, a, &viewer, 3)).unwrap();
         assert!(half.more && half.changed.len() == 3);
         set("DELETE FROM members");
-        assert_eq!(follow(&w, &w.bob, half.cursor, 3), (vec![], vec![w.team.clone(), binned]));
+        let mut all: Vec<_> = files.iter().chain([&w.team, &binned]).cloned().collect();
+        all.sort();
+        let (changed, mut deleted) = follow(&w, &w.bob, half.cursor, 3);
+        deleted.sort();
+        assert_eq!((changed, deleted), (vec![], all));
     }
 
     #[test]

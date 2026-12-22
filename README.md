@@ -190,9 +190,9 @@ Photos, Final Cut and similar libraries and virtual machines stay on the Mac
 they are on: their app keeps changing them, and half a change ruins them. So do
 Office's lock files and anything ending in `.nosync`. **Keep databases and git
 repositories elsewhere, too.** Filgruvan can't recognise them, syncs them file by
-file, and that can damage them. Bundles that macOS treats as plain folders, such
-as `.framework`, also go file by file. A browser can't upload a package, and
-*locked* isn't kept.
+file, and that can damage them. macOS also hands over apps and Xcode projects
+file by file, so another Mac can see one half changed. A browser can't upload a
+package, and *locked* isn't kept.
 
 There is no iPhone app, and no search inside documents. One server runs at a time: there is no failover.
 The activity list notes whole downloads, not the parts of a large file that a

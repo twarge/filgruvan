@@ -74,6 +74,10 @@ private func item(_ change: (inout Item) -> Void = { _ in }) -> Item {
         #expect(FilesExtension.patch(item(), mine, .filename) == Patch(name: "New.txt"))
         #expect(FilesExtension.patch(item(), mine, [.contentModificationDate, .fileSystemFlags]) == Patch(executable: true, modified: 9_000))
         #expect(FilesExtension.patch(item(), mine, .lastUsedDate) == Patch())
+        // Not allowed, and not a thing that anyone did.
+        var space = item()
+        (space.kind, space.parent) = (.space, nil)
+        #expect(FilesExtension.patch(space, mine, [.contentModificationDate, .creationDate, .tagData]) == Patch())
         #expect(FilesExtension.patch(item(), FileItem(item()), [.filename, .parentItemIdentifier, .tagData]) == Patch())
     }
 

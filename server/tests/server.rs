@@ -547,7 +547,7 @@ async fn sharing_reaches_group_members_and_ends_when_taken_away() {
     ann.call("PUT", &format!("/api/admin/spaces/{team}/members"), json!([])).await.ok();
     assert_eq!(bob.get(&format!("/api/items/{file}")).await.status, 404);
     let lost = bob.get(&format!("/api/changes?since={}", gained["cursor"].as_str().unwrap())).await.ok();
-    assert_eq!(lost["deleted"][0], team);
+    assert_eq!(lost["deleted"], json!([file, team]), "what was in it, and then the space");
 }
 
 #[tokio::test(flavor = "multi_thread")]

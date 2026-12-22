@@ -35,6 +35,8 @@ struct Item: Codable, Sendable, Equatable {
     var target: String?
     /// In the trash, but not in this person's Trash in Finder.
     var hidden: Bool?
+    /// In a folder that is. Only known of an item asked for by itself.
+    var gone: Bool?
 }
 
 /// What a Mac knows about a file that other systems have no word for.
