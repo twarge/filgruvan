@@ -6,9 +6,33 @@ A study from 22 December 2026, at commit `d34f1ab`, and what was built since.
 |---|---|
 | Server | Built: [choices](../server/src/model/keeping.rs), change feed, the two calls |
 | Web | Built: menu, marks, and a list under *Your devices* |
-| Finder and the Mac app | Not built. **Until they are, nothing is downloaded because of a choice**, so the web part shouldn't go out alone |
+| Finder | Built: [the two commands](../mac/Sources/Files/Keeping.swift), the policy and a pin beside the name |
+| Mac app | Built: [size check](../mac/Sources/App/KeptFolders.swift) and [list](../mac/Sources/App/KeptSection.swift) in the account window |
 
-It is built on [sharing folders](sharing.md), which has database version 4. Links to code in the study point at lines that have moved since.
+Links to code in the study point at lines that have moved since. [What is different from the plan](#built-differently) and [what was tried in Finder](#tried-in-finder) come first.
+
+### Built differently
+
+| Planned | Built | Why |
+|---|---|---|
+| This Mac stores what it *leaves out* | It stores what it *takes on*, too. A folder counts here only after that | Otherwise macOS could start before the app had looked at the size |
+| *Remove Download* ends the keeping when macOS refuses to remove | It looks up what is kept first | For a kept folder that hasn't arrived yet, macOS says "removed" and keeps it anyway. If something inside is kept, its error doesn't say so (*tested*) |
+| Up to 30 seconds of trying | That long only while macOS says "kept", else 10. Then the rest goes, and what stays is named | One open file held up everything for 30 seconds (*tested*) |
+| *Remove Download* always offered | Only where something is here, or is kept | The rule can use `isDownloaded` (*tested*) |
+
+*Remove Download* on a Mac that leaves a folder out only removes the files there. The keeping goes on elsewhere.
+
+### Tried in Finder
+
+With a copy of the app that has its own identifiers, on a local server, macOS 27.2.1:
+
+- **A new Mac:** two folders were kept before it signed in, one of them three levels down. Both were found within 40 seconds without anyone opening them. 12 of 15 files were there after 80 seconds, the last three within 3 minutes. A folder that wasn't kept stayed away.
+- **Chosen on the web:** the folder began to arrive after 30 seconds. The app asks at most that often, as the server adds up sizes to answer.
+- **It can take longer to start.** In another test on a busy Mac, macOS waited more than 6 minutes before the first download, and then went on by the minute. It decides that by itself; asking again, from the app or the extension, changes nothing. Opening the folder brings the files at once.
+- **Finder's menu:** its own *Remove Download* is gone, *Download Now* and the cloud stay. The two commands show on the right items, do what they say, and the pin comes and goes with them.
+- **Removing** took 1 to 6 seconds for a kept folder.
+
+**Not tried:** how Finder shows the message when something couldn't be removed.
 
 The wish: mark some folders as downloaded to disk. On a new computer they should come down by themselves. A change made in Finder should reach the server and the other computers.
 
@@ -41,7 +65,7 @@ Rough size: 850 to 1,200 lines, tests included.
 | **Read** | Found in Apple's documentation, the SDK's header files or Filgruvan's code |
 | **Reported** | Someone else says so. Not checked here |
 
-**Not tested:** macOS 15 and 26, Finder's right-click menu, a full disk, Low Power Mode, metered networks. See [what is still open](#what-is-still-open).
+**Not tested:** macOS 15 and 26, a full disk, Low Power Mode, metered networks. See [what is still open](#what-is-still-open).
 
 ---
 
@@ -192,7 +216,7 @@ Downloading is different. *Download Now* means "I need this now", and mostly isn
 
 ### On the server
 
-A new table, database version 5, as sharing folders has 4:
+A new table, database version 5:
 
 ```sql
 CREATE TABLE keeps (
@@ -225,7 +249,7 @@ Viewers may use it, as it changes nothing for others.
 - Adds the choice to the [version of the item's details](../mac/Sources/Files/FileItem.swift#L55), or macOS may not see that it changed. Only where one is set, so that nothing else looks changed after the update.
 - Gets the two commands. Which one shows can depend on the choice of a folder above, which macOS passes down (*tested*).
 - Hides Finder's *Remove Download* with [`NSExtensionFileProviderAllowsUserControlledEviction`](https://developer.apple.com/documentation/bundleresources/information-property-list/nsextension/nsextensionattributes). macOS can still make room.
-- Its own *Remove Download*: end the keeping on the server if there is one, report the item, then remove it, trying again for up to 30 seconds. macOS stops at the first thing in a folder that it can't remove, so what is unsent or open has to be skipped and named.
+- Its own *Remove Download*: end the keeping on the server if there is one, report the item, then remove it, trying again for a while. macOS stops at the first thing in a folder that it can't remove, so what is unsent or open has to be skipped and named.
 - Shows a small badge on kept folders.
 
 **The app:**
@@ -281,7 +305,7 @@ Each step can go out alone, in this order. After step 3 folders are kept, but re
 
 **Needs a test:**
 
-1. **Finder's right-click menu**: that hiding *Remove Download* works, what becomes of the cloud button, and that the two commands show on the right items. This needs someone at the Mac for five minutes.
+1. **Finder's right-click menu.** *Tested since*, see [above](#tried-in-finder).
 2. **Whether the extension itself can remove a download.** *Tested since: yes.* For a kept folder with files, it took 6 seconds and five tries after the keeping ended.
 3. **macOS 15 and 26.** The policy exists there, but how deep and how fast it works was only tested on 27.2.1.
 4. **A full disk.** The attempt with a small volume failed, as the test app couldn't make a location there.

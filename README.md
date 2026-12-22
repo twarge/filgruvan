@@ -11,6 +11,8 @@ files on a UniFi NAS.
   one item, Filgruvan syncs the whole package in one operation.
 - **History** lets you browse a folder as it looked before a change and
   restore individual files or the whole folder, much like Time Machine.
+- **Keep folders downloaded** on all your Macs, for work without a connection.
+  A new Mac gets them by itself if they fit.
 - **Share** any folder with people or groups, to view or to edit. It appears
   beside *My Files* in their Finder and stays shared when someone renames it.
 - **On the web**, browse, upload, preview, share and restore files. Admins
@@ -213,6 +215,29 @@ People and Pocket ID groups can be chosen once someone has signed in.
 Administrators can make more groups under *Groups*, and see or end every share
 under *Shared folders*. They see who shares what, but not the contents.
 [How sharing works](docs/sharing.md) has the details.
+
+## Keeping folders downloaded
+
+Right-click a folder or file in Finder and choose *Keep Downloaded*. It gets a
+pin, and all Macs signed in as you download it with everything in it, now and
+later. On the web, use *Keep on my Macs*. The choice is yours alone: people you
+share a folder with don't see it.
+
+*Remove Download* takes the files off this Mac. If the folder is kept, that
+also ends the keeping on your other Macs. They leave the files in place until
+they need the space. Used on something inside a kept folder, it makes an
+exception for that.
+
+- **Small disks.** If less than 10% of the disk or 20 GB would stay free, a Mac
+  asks first. The account window lists the folders with a switch for each, for
+  this Mac only.
+- **Time.** macOS decides when to download. It usually starts within a minute or
+  two, but can wait longer on a busy Mac. Open the folder to get it at once.
+- **Finder's *Download Now*** gets files for this Mac and keeps nothing.
+
+Filgruvan has to be open for a choice made elsewhere to arrive. The server and
+the Macs both need a version that can do this.
+[How it works](docs/keep-downloaded.md)
 
 ## Going back in time
 

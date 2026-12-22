@@ -10,7 +10,7 @@ struct KeptSection: View {
         // Always there, as this is what looks.
         Section {
             if keeping.isAsking {
-                Label("These don’t fit well on this Mac. Switch on what you want here.", systemImage: "exclamationmark.triangle.fill")
+                Label("Not all of these fit well on this Mac. Switch on what you want here.", systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
                 Button("Keep None of Them Here") { keeping.settle() }
             } else if keeping.isTight {

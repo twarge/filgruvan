@@ -7,8 +7,8 @@ import Foundation
 /// A folder counts only once it was taken on, so that nothing is downloaded
 /// before the app has seen that it fits. See docs/keep-downloaded.md.
 struct KeptHere: Sendable {
-    /// Both would be of use to more than one account, so each item is stored
-    /// with the place it is in.
+    /// There can be several accounts, so each item is stored with the place it
+    /// is in.
     private enum List: String, CaseIterable { case taken = "keptHere", declined = "keptElsewhere", told = "keptAsTold" }
 
     private let store: Handed<UserDefaults>

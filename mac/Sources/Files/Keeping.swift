@@ -7,9 +7,9 @@ struct Keeping: Sendable {
     let place: String
     let copies: any Copies
     var here = KeptHere.shared
-    /// How long the system may take to let go of what was kept until now. It
-    /// took up to ten seconds when tried.
-    var patience: Duration = .seconds(30)
+    /// How long the system may take to let go of what was kept until now, if it
+    /// still says so, and if it says something else. It took up to six seconds.
+    var patience: (still: Duration, else: Duration) = (.seconds(30), .seconds(10))
     var pause: Duration = .seconds(1)
 
     // MARK: Keep Downloaded
@@ -83,17 +83,23 @@ struct Keeping: Sendable {
     /// what it won't. Returns the names of those.
     private func insist(_ id: String, wasKept: Bool) async throws -> [String] {
         let clock = ContinuousClock(), start = clock.now
+        var limit = patience.still
         repeat {
             do {
                 try await copies.remove(id)
                 return []
             } catch {
+                limit = Self.isRefusedAsKept(error) ? patience.still : patience.else
                 if wasKept { try await Task.sleep(for: pause) }
             }
-        } while wasKept && clock.now - start < patience
+        } while wasKept && clock.now - start < limit
         let all = try await copies.all()
         guard let this = all.first(where: { $0.id == id }) else { return [] }
         return try await pieces(this, Dictionary(grouping: all, by: \.parent))
+    }
+
+    private static func isRefusedAsKept(_ error: any Error) -> Bool {
+        ([error] + (error as NSError).underlyingErrors).contains { ($0 as? NSFileProviderError)?.code == .nonEvictable }
     }
 
     private func pieces(_ copy: Copy, _ inside: [String: [Copy]]) async throws -> [String] {

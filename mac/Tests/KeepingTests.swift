@@ -49,8 +49,15 @@ private func item(_ id: String = "f1", _ keep: Bool? = nil, trashed: Int64? = ni
     return item
 }
 
+/// Settings that never reach the disk.
+private final class Passing: UserDefaults {
+    private var all: [String: Any] = [:]
+    override func dictionary(forKey name: String) -> [String: Any]? { all[name] as? [String: Any] }
+    override func set(_ value: Any?, forKey name: String) { all[name] = value }
+}
+
 /// A memory of its own for each test.
-private func memory() -> KeptHere { KeptHere(UserDefaults(suiteName: "test \(UUID().uuidString)")!) }
+private func memory() -> KeptHere { KeptHere(Passing()) }
 
 @MainActor @Suite struct KeepingTests {
     let nowhere = Server(address: URL(string: "http://localhost:1")!)
@@ -193,6 +200,22 @@ private func memory() -> KeptHere { KeptHere(UserDefaults(suiteName: "test \(UUI
         #expect(folders.isAsking, "not without knowing")
         folders.settle()
         #expect(!folders.isAsking && folders.folders.first?.isTaken == false)
+        try await folders.use([kept("f", 1), kept("g", 0, files: 0)])
+        #expect(!folders.isAsking && folders.folders.map(\.isTaken) == [false, true], "nothing to download")
+    }
+
+    @Test func nothingIsDecidedOnceSignedOut() async throws {
+        let copies = FakeCopies(), here = memory()
+        let folders = KeptFolders("a", copies, here: here, disk: disk(900, of: 1000))
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await folders.use([kept("f", 1)])
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(here.taken(in: "a").isEmpty && copies.asked.isEmpty)
+        try await folders.use([kept("f", 1)])
+        folders.forget()
+        #expect(here.taken(in: "a").isEmpty && folders.folders.isEmpty)
     }
 
     @Test func saysHowMuchIsHere() async throws {
@@ -253,6 +276,7 @@ private func memory() -> KeptHere { KeptHere(UserDefaults(suiteName: "test \(UUI
 
     @Test func aFolderIsKeptAndLetGo() async throws {
         let w = try await world(), since = try await cursor(w.server)
+        defer { here.forget(place: w.place) }
         try await act(w.driver, "keep", w.folder.id)
         #expect(here.contains(w.folder.id) && w.copies.asked == ["refresh", "download \(w.folder.id)"])
         #expect(try await w.driver.see(w.folder.id).keep == true)
@@ -276,8 +300,31 @@ private func memory() -> KeptHere { KeptHere(UserDefaults(suiteName: "test \(UUI
         try await act(w.driver, "remove", w.folder.id)
     }
 
+    @Test func theSystemMayTakeAWhile() async throws {
+        let w = try await world()
+        defer { here.forget(place: w.place) }
+        try await w.server.keep(w.folder.id, true)
+        here.take([w.folder.id], in: w.place)
+        w.copies.contents.withLock { $0.stuck = [w.file.id: 3] }
+        var keeping = Keeping(server: w.server, place: w.place, copies: w.copies)
+        keeping.pause = .milliseconds(1)
+        try await keeping.remove([w.folder.id])
+        #expect(w.copies.ids.isEmpty && w.copies.asked.count == 5, "refresh, and four tries")
+
+        // An open file, say: the rest goes.
+        let open = try await world()
+        try await open.server.keep(open.folder.id, true)
+        here.take([open.folder.id], in: open.place)
+        open.copies.contents.withLock { $0.stuck = [open.file.id: 9999] }
+        keeping = Keeping(server: open.server, place: open.place, copies: open.copies)
+        (keeping.pause, keeping.patience) = (.milliseconds(1), (.seconds(60), .milliseconds(50)))
+        await #expect(throws: Refusal.self) { try await keeping.remove([open.folder.id]) }
+        #expect(try await open.driver.see(open.folder.id).keep == nil)
+    }
+
     @Test func aKeptFolderInsideIsLetGoToo() async throws {
         let w = try await world()
+        defer { here.forget(place: w.place) }
         try await act(w.driver, "keep", w.inner.id)
         try await act(w.driver, "remove", w.folder.id)
         #expect(try await w.driver.see(w.inner.id).keep == nil)
@@ -286,6 +333,7 @@ private func memory() -> KeptHere { KeptHere(UserDefaults(suiteName: "test \(UUI
 
     @Test func whatThisMacLeavesOutIsNoOneElsesMatter() async throws {
         let w = try await world()
+        defer { here.forget(place: w.place) }
         try await w.server.keep(w.folder.id, true)
         here.decline([w.folder.id], in: w.place)
         try await act(w.driver, "remove", w.folder.id)
@@ -300,6 +348,7 @@ private func memory() -> KeptHere { KeptHere(UserDefaults(suiteName: "test \(UUI
     /// The server has nothing new to say then.
     @Test func theSystemHearsWhatWasDecidedHere() async throws {
         let w = try await world()
+        defer { here.forget(place: w.place) }
         try await w.server.keep(w.folder.id, true)
         var since = try await cursor(w.server)
         #expect(try await w.changes(since).isEmpty)

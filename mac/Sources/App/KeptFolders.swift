@@ -81,6 +81,7 @@ final class KeptFolders {
 
     func stop() {
         again?.cancel()
+        looking?.cancel()
         again = nil
     }
 
@@ -91,10 +92,12 @@ final class KeptFolders {
     }
 
     private func update(_ server: Server) async {
+        guard !Task.isCancelled else { return }
         last = .now
         do {
             if let kept = try await server.kept() { try await use(kept) }
             problem = nil
+        } catch where Task.isCancelled {
         } catch {
             Self.log.error("What is kept downloaded isn't known: \(error)")
             problem = error is URLError ? "The server can’t be reached." : error.localizedDescription
@@ -103,6 +106,8 @@ final class KeptFolders {
 
     func use(_ kept: [Kept]) async throws {
         let all = kept.isEmpty ? [] : try await copies.all()
+        // Signed out meanwhile, nothing may be decided any more.
+        try Task.checkCancellation()
         show(kept, all)
         here.drop(here.taken(in: place).subtracting(kept.map(\.item.id)), in: place)
         decide()
@@ -138,7 +143,7 @@ final class KeptFolders {
         let new = folders.filter { !$0.isTaken && !declined.contains($0.id) }
         // What was taken on before comes as well.
         let wanted = folders.filter(\.isTaken).reduce(0) { $0 + $1.missing } + new.reduce(0) { $0 + $1.missing }
-        let fits = disk.map { $0.free - wanted >= $0.reserve } ?? false
+        let fits = wanted == 0 || disk.map { $0.free - wanted >= $0.reserve } ?? false
         isAsking = !new.isEmpty && !fits
         if fits { take(new.map(\.id)) }
     }
