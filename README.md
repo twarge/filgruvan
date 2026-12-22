@@ -62,6 +62,8 @@ Things to know if an auditor will ask:
 To run it on AWS, hand [these instructions](deploy/aws/README.md) to an agent
 with access to your account.
 
+Without a NAS, both services fit on [one small rented server](deploy/digitalocean/README.md).
+
 You need a host name for the server and one for Pocket ID (they can be the
 same machine), and a certificate for each that your Macs trust.
 
