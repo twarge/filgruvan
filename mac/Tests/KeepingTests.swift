@@ -1,0 +1,317 @@
+import FileProvider
+import Foundation
+import Synchronization
+import Testing
+
+/// A Mac's copies, without a Mac that has them.
+final class FakeCopies: Copies {
+    struct Contents {
+        var all: [Copy] = []
+        /// What can't be removed, and how often it is tried before it can.
+        var stuck: [String: Int] = [:]
+        var asked: [String] = []
+    }
+    let contents: Mutex<Contents>
+
+    init(_ all: [Copy] = [], stuck: [String: Int] = [:]) { contents = Mutex(Contents(all: all, stuck: stuck)) }
+
+    var asked: [String] { contents.withLock { $0.asked } }
+    var ids: [String] { contents.withLock { $0.all.map(\.id) } }
+    func all() async throws -> [Copy] { contents.withLock { $0.all } }
+    func download(_ id: String) async throws { contents.withLock { $0.asked.append("download \(id)") } }
+    func refresh() async throws { contents.withLock { $0.asked.append("refresh") } }
+
+    func remove(_ id: String) async throws {
+        try contents.withLock { now in
+            now.asked.append("remove \(id)")
+            // As the system does it: one after the other, until one can't go.
+            var line = [id], next = 0
+            while next < line.count {
+                line += now.all.filter { $0.parent == line[next] }.map(\.id)
+                next += 1
+            }
+            for one in line.reversed() {
+                if let left = now.stuck[one], left > 0 {
+                    now.stuck[one] = left - 1
+                    throw NSError(domain: NSCocoaErrorDomain, code: 256)
+                }
+                now.all.removeAll { $0.id == one }
+            }
+        }
+    }
+}
+
+private func item(_ id: String = "f1", _ keep: Bool? = nil, trashed: Int64? = nil) -> Item {
+    var item = Item(
+        id: id, space: "s1", parent: "p1", name: "Plans \(id)", kind: .folder, size: 0, executable: false, contentRev: 3,
+        metaRev: 5, created: 1_000, modified: 2_500, trashed: trashed, role: .editor, shared: false, attributes: nil)
+    item.keep = keep
+    return item
+}
+
+/// A memory of its own for each test.
+private func memory() -> KeptHere { KeptHere(UserDefaults(suiteName: "test \(UUID().uuidString)")!) }
+
+@MainActor @Suite struct KeepingTests {
+    let nowhere = Server(address: URL(string: "http://localhost:1")!)
+
+    // MARK: What the system is told
+
+    @Test func onlyWhatThisMacTookOnStays() {
+        let here = memory()
+        let before = FileItem(item("f1", true), here)
+        #expect(before.contentPolicy == .downloadLazily && before.decorations == nil, "not before its size was looked at")
+        here.take(["f1"], in: "a")
+        let kept = FileItem(item("f1", true), here)
+        #expect(kept.contentPolicy == .downloadEagerlyAndKeepDownloaded && kept.decorations?.count == 1)
+        #expect(kept.userInfo?["kept.inherited"] as? String == "yes")
+        let without = FileItem(item("f1", false), here), plain = FileItem(item(), here)
+        #expect(without.contentPolicy == .downloadLazily && without.userInfo?["kept.inherited"] as? String == "no")
+        #expect(plain.contentPolicy == .inherited && plain.userInfo == nil && plain.decorations == nil)
+        #expect(Set([before, kept, plain].map(\.itemVersion.metadataVersion)).count == 3)
+        #expect(!String(decoding: plain.itemVersion.metadataVersion, as: UTF8.self).contains("kept"), "nothing else looks changed")
+        let thrown = FileItem(item("f1", true, trashed: 1), here)
+        #expect(thrown.contentPolicy == .inherited && thrown.decorations == nil)
+        #expect(Container(.rootContainer).contentPolicy == .downloadLazily)
+    }
+
+    @Test func findersMenuOffersWhatThereIsToDo() throws {
+        let plist = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../Support/Files-Info.plist")
+        let info = try #require(NSDictionary(contentsOf: plist)?["NSExtension"] as? [String: Any])
+        #expect(info["NSExtensionFileProviderAllowsUserControlledEviction"] as? Bool == false)
+        let badges = try #require(info["NSFileProviderDecorations"] as? [[String: String]])
+        #expect(badges.contains { $0["Identifier"]?.hasSuffix(".kept") == true })
+        let actions = try #require(info["NSExtensionFileProviderActions"] as? [[String: String]])
+        func offers(isDownloaded: Bool = false, _ info: [String: String] = [:], own: [String: String] = [:], trashed: Bool = false, type: String = "public.folder") throws -> [String] {
+            let seen: [String: Any] = [
+                "isTrashed": trashed, "typeIdentifier": type, "isDownloaded": isDownloaded, "userInfo": own, "resolvedUserInfo": info,
+            ]
+            return try ["Keep Downloaded", "Remove Download"].filter { name in
+                let rule = try #require(actions.first { $0["NSExtensionFileProviderActionName"] == name }?["NSExtensionFileProviderActionActivationRule"])
+                return NSPredicate(format: rule).evaluate(with: ["fileproviderItems": [seen]], substitutionVariables: nil)
+            }
+        }
+        let kept = ["kept.inherited": "yes"]
+        #expect(try offers() == ["Keep Downloaded"])
+        #expect(try offers(isDownloaded: true) == ["Keep Downloaded", "Remove Download"])
+        #expect(try offers(kept) == ["Remove Download"] && offers(isDownloaded: true, kept) == ["Remove Download"])
+        #expect(try offers(["kept.inherited": "no"]) == ["Keep Downloaded"])
+        #expect(try offers(isDownloaded: true, trashed: true).isEmpty && offers(isDownloaded: true, type: "public.symlink").isEmpty)
+        #expect(try offers(isDownloaded: true, own: ["keep": "no"]).isEmpty, "the top")
+    }
+
+    @Test func eachPlaceHasItsOwn() {
+        let here = memory()
+        here.take(["1", "2"], in: "a")
+        here.take(["3"], in: "b")
+        #expect(here.taken(in: "a") == ["1", "2"] && here.contains("3") && !here.contains("4"))
+        #expect(here.untold(in: "a") == ["1", "2"])
+        here.tell(["1", "2"], in: "a")
+        #expect(here.untold(in: "a").isEmpty && here.untold(in: "b") == ["3"])
+        here.decline(["1"], in: "a")
+        #expect(here.declined(in: "a") == ["1"] && here.untold(in: "a") == ["1"] && !here.contains("1"))
+        here.forget(place: "a")
+        #expect(here.taken(in: "a").isEmpty && here.declined(in: "a").isEmpty && here.untold(in: "a").isEmpty)
+        #expect(here.taken(in: "b") == ["3"])
+    }
+
+    // MARK: Remove Download
+
+    private static let tree = [
+        Copy(id: "f", parent: "own", name: "Plans", isFolder: true), Copy(id: "g", parent: "f", name: "Old", isFolder: true),
+        Copy(id: "1", parent: "f", name: "a.txt", isFolder: false), Copy(id: "2", parent: "g", name: "b.txt", isFolder: false),
+        Copy(id: "3", parent: "g", name: "c.txt", isFolder: false), Copy(id: "4", parent: "f", name: "d.txt", isFolder: false),
+    ]
+
+    @Test func removingNeedsNoServerWhereNothingIsKept() async throws {
+        let copies = FakeCopies(Self.tree)
+        try await Keeping(server: nowhere, place: "a", copies: copies, here: memory()).remove(["f"])
+        #expect(copies.ids.isEmpty && copies.asked == ["remove f"])
+    }
+
+    @Test func whatHasToStayIsNamedAndTheRestGoes() async throws {
+        let copies = FakeCopies(Self.tree, stuck: ["2": 99])
+        let keeping = Keeping(server: nowhere, place: "a", copies: copies, here: memory())
+        let error = await #expect(throws: Refusal.self) { try await keeping.remove(["f"]) }
+        #expect(error?.errorDescription?.contains("“b.txt” couldn’t") == true)
+        #expect(Set(copies.ids) == ["f", "g", "2"])
+        #expect((providerError(error!).userInfo[NSLocalizedDescriptionKey] as? String)?.contains("b.txt") == true)
+    }
+
+    @Test func withoutAServerWhatIsKeptStays() async throws {
+        let copies = FakeCopies(Self.tree), here = memory()
+        here.take(["f"], in: "a")
+        let keeping = Keeping(server: nowhere, place: "a", copies: copies, here: here)
+        await #expect(throws: URLError.self) { try await keeping.remove(["f"]) }
+        #expect(copies.ids.count == 6 && here.contains("f"))
+        // Something else that is here.
+        try await keeping.remove(["4"])
+        #expect(!copies.ids.contains("4"))
+        await #expect(throws: URLError.self) { try await keeping.keep(["1"]) }
+        #expect(here.taken(in: "a") == ["f"])
+    }
+
+    // MARK: Whether it fits
+
+    private func kept(_ id: String, _ gigabytes: Int64, files: Int = 10) -> Kept {
+        Kept(item: item(id, true), path: [.init(id: "own", name: "Ann"), .init(id: id, name: id, keep: true)], files: files, bytes: gigabytes * 1_000_000_000)
+    }
+    private func disk(_ free: Int64, of total: Int64) -> @Sendable () -> KeptFolders.Disk? {
+        { KeptFolders.Disk(free: free * 1_000_000_000, total: total * 1_000_000_000) }
+    }
+
+    @Test func whatFitsComesByItself() async throws {
+        let copies = FakeCopies(), here = memory()
+        let folders = KeptFolders("a", copies, here: here, disk: disk(200, of: 1000))
+        try await folders.use([kept("f", 60), kept("g", 40)])
+        #expect(!folders.isAsking && here.taken(in: "a") == ["f", "g"] && folders.folders.allSatisfy(\.isTaken))
+        #expect(copies.asked == ["refresh", "download f", "download g"])
+        here.tell(["f", "g"], in: "a")
+        try await folders.use([kept("f", 60), kept("g", 40)])
+        #expect(copies.asked.count == 3, "asked once")
+        // Ended elsewhere, and later chosen again.
+        try await folders.use([kept("f", 60)])
+        #expect(here.taken(in: "a") == ["f"])
+    }
+
+    @Test func whatDoesNotFitIsAskedAbout() async throws {
+        for (free, total) in [(199, 1000), (119, 100)] as [(Int64, Int64)] {
+            let copies = FakeCopies(), here = memory()
+            let folders = KeptFolders("a", copies, here: here, disk: disk(free, of: total))
+            try await folders.use([kept("f", 60), kept("g", 40)])
+            #expect(folders.isAsking && here.taken(in: "a").isEmpty && copies.asked.isEmpty)
+            try await folders.use([kept("f", 60), kept("g", 40)])
+            #expect(folders.isAsking, "until someone answers")
+            await folders.set(folders.folders[1], true)
+            #expect(!folders.isAsking && here.taken(in: "a") == ["g"] && here.declined(in: "a") == ["f"])
+            #expect(copies.asked == ["refresh", "download g"])
+            try await folders.use([kept("f", 60), kept("g", 40)])
+            #expect(!folders.isAsking && folders.folders.map(\.isTaken) == [false, true])
+        }
+        let folders = KeptFolders("a", FakeCopies(), here: memory(), disk: { nil })
+        try await folders.use([kept("f", 1)])
+        #expect(folders.isAsking, "not without knowing")
+        folders.settle()
+        #expect(!folders.isAsking && folders.folders.first?.isTaken == false)
+    }
+
+    @Test func saysHowMuchIsHere() async throws {
+        let copies = FakeCopies(Self.tree), here = memory()
+        here.take(["f", "g"], in: "a")
+        let folders = KeptFolders("a", copies, here: here, disk: disk(23, of: 100))
+        try await folders.use([kept("f", 8, files: 4), kept("g", 1, files: 2)])
+        #expect(folders.folders.map(\.present) == [2, 2], "another kept folder counts for itself")
+        #expect(folders.folders.map(\.missing) == [4_000_000_000, 0] && folders.isTight)
+        #expect(copies.asked == ["refresh"], "both are here already")
+        await folders.set(folders.folders[0], false)
+        #expect(!folders.isTight && here.declined(in: "a") == ["f"] && copies.ids.count == 6, "the files stay")
+    }
+}
+
+/// Against the first server of `make test-live`.
+@MainActor @Suite(.serialized, .enabled(if: Live.account != nil)) struct KeepingLiveTests {
+    private let here = KeptHere.shared
+
+    private struct World {
+        let driver: FilesExtension, copies: FakeCopies, server: Server, place: String
+        let folder: Item, inner: Item, file: Item
+
+        /// What the system hears, without what other tests do meanwhile.
+        func changes(_ since: NSFileProviderSyncAnchor) async throws -> [Item] {
+            let all = try await ChangeEnumerator(server, place: place).changes(since: since).changed
+            return all.filter { [folder.id, inner.id, file.id].contains($0.id) }
+        }
+    }
+
+    private func world() async throws -> World {
+        let account = try #require(Live.other("ACCOUNT")), copies = FakeCopies()
+        let driver = FilesExtension(account: { account }, temporaryFolder: { .temporaryDirectory }, copies: { copies })
+        let own = try #require(try await driver.list(.rootContainer).first).id
+        let folder = try await driver.create(Live.item("Kept \(UUID().uuidString)", in: own, .folder)).item
+        let inner = try await driver.create(Live.item("Old", in: folder.id, .folder)).item
+        let file = try await driver.create(Live.item("a.txt", in: inner.id), Data("a".utf8)).item
+        copies.contents.withLock {
+            $0.all = [
+                Copy(id: folder.id, parent: own, name: folder.name, isFolder: true), Copy(id: inner.id, parent: folder.id, name: "Old", isFolder: true),
+                Copy(id: file.id, parent: inner.id, name: "a.txt", isFolder: false),
+            ]
+        }
+        return World(driver: driver, copies: copies, server: account.server, place: account.id, folder: folder, inner: inner, file: file)
+    }
+
+    private func act(_ driver: FilesExtension, _ action: String, _ ids: String...) async throws {
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
+            _ = driver.performAction(identifier: .init("com.twarge.filgruvan.\(action)"), onItemsWithIdentifiers: ids.map { .init($0) }) {
+                if let error = $0 { done.resume(throwing: error) } else { done.resume() }
+            }
+        }
+    }
+
+    private func cursor(_ server: Server) async throws -> NSFileProviderSyncAnchor {
+        NSFileProviderSyncAnchor(Data(try await server.call("GET", "/api/changes", as: Changes.self).cursor.utf8))
+    }
+
+    @Test func aFolderIsKeptAndLetGo() async throws {
+        let w = try await world(), since = try await cursor(w.server)
+        try await act(w.driver, "keep", w.folder.id)
+        #expect(here.contains(w.folder.id) && w.copies.asked == ["refresh", "download \(w.folder.id)"])
+        #expect(try await w.driver.see(w.folder.id).keep == true)
+        #expect(try await w.changes(since).map(\.keep) == [true])
+        #expect(try await w.server.kept()?.first { $0.item.id == w.folder.id }?.files == 1)
+
+        // One folder of it goes. The rest stays kept.
+        try await act(w.driver, "remove", w.inner.id)
+        #expect(try await w.driver.see(w.inner.id).keep == false)
+        #expect(try await w.driver.see(w.folder.id).keep == true)
+        #expect(here.contains(w.folder.id) && w.copies.ids == [w.folder.id])
+
+        // All of it, also before anything of it has come.
+        w.copies.contents.withLock { $0.all = [] }
+        try await act(w.driver, "remove", w.folder.id)
+        #expect(try await w.driver.see(w.folder.id).keep == nil)
+        #expect(try await w.driver.see(w.inner.id).keep == nil)
+        #expect(!here.contains(w.folder.id))
+        try await act(w.driver, "keep", w.folder.id)
+        #expect(here.contains(w.folder.id))
+        try await act(w.driver, "remove", w.folder.id)
+    }
+
+    @Test func aKeptFolderInsideIsLetGoToo() async throws {
+        let w = try await world()
+        try await act(w.driver, "keep", w.inner.id)
+        try await act(w.driver, "remove", w.folder.id)
+        #expect(try await w.driver.see(w.inner.id).keep == nil)
+        #expect(w.copies.ids.isEmpty)
+    }
+
+    @Test func whatThisMacLeavesOutIsNoOneElsesMatter() async throws {
+        let w = try await world()
+        try await w.server.keep(w.folder.id, true)
+        here.decline([w.folder.id], in: w.place)
+        try await act(w.driver, "remove", w.folder.id)
+        #expect(w.copies.ids.isEmpty)
+        #expect(try await w.driver.see(w.folder.id).keep == true, "the other Macs go on")
+        await #expect(throws: (any Error).self) { try await act(w.driver, "keep", w.inner.id) }
+        try await act(w.driver, "keep", w.folder.id)
+        #expect(here.contains(w.folder.id) && !here.declined(in: w.place).contains(w.folder.id))
+        try await act(w.driver, "remove", w.folder.id)
+    }
+
+    /// The server has nothing new to say then.
+    @Test func theSystemHearsWhatWasDecidedHere() async throws {
+        let w = try await world()
+        try await w.server.keep(w.folder.id, true)
+        var since = try await cursor(w.server)
+        #expect(try await w.changes(since).isEmpty)
+        let folders = KeptFolders(w.place, w.copies, disk: { .init(free: 900_000_000_000, total: 1_000_000_000_000) })
+        await folders.look(w.server)
+        #expect(folders.folders.first { $0.id == w.folder.id }?.present == 1 && here.contains(w.folder.id))
+        #expect(w.copies.asked.contains("refresh"))
+        #expect(try await w.changes(since).map(\.id) == [w.folder.id])
+        since = try await cursor(w.server)
+        #expect(try await w.changes(since).isEmpty, "once")
+        try await act(w.driver, "remove", w.folder.id)
+        await folders.look(w.server)
+        #expect(!folders.folders.contains { $0.id == w.folder.id })
+    }
+}

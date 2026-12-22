@@ -45,6 +45,9 @@ struct Item: Codable, Sendable, Equatable {
     /// It can't be moved or deleted by this person, as they can't change the
     /// folder it is in.
     var fixed: Bool?
+    /// Whether this person wants it downloaded on all their Macs, or not
+    /// though it is in a folder that is. None without a choice of its own.
+    var keep: Bool?
 }
 
 /// What a Mac knows about a file that other systems have no word for.

@@ -83,6 +83,7 @@ final class MemoryStore: AccountStore {
         func retry() async { try? ask("retry") }
         func pending() async throws -> [Pending] { finder.pending[id] ?? [] }
         func url(of item: NSFileProviderItemIdentifier) async -> URL? { nil }
+        var copies: any Copies { FakeCopies() }
     }
 }
 

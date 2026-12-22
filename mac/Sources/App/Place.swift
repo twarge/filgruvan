@@ -29,6 +29,8 @@ struct KnownPlace: Sendable, Equatable {
     func retry() async
     func pending() async throws -> [Pending]
     func url(of item: NSFileProviderItemIdentifier) async -> URL?
+    /// What of it is on this Mac.
+    var copies: any Copies { get }
 }
 
 struct SystemFinder: Finder {
@@ -52,6 +54,8 @@ private struct SystemPlace: Place {
     func remove() async throws -> URL? { try await NSFileProviderManager.remove(domain, mode: .preserveDirtyUserData) }
 
     func progress(_ kind: Progress.FileOperationKind) -> Progress? { manager?.globalProgress(for: kind) }
+
+    var copies: any Copies { SystemCopies(manager) }
 
     func refresh() async throws { try await manager?.signalEnumerator(for: .workingSet) }
 

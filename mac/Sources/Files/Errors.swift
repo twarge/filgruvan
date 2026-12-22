@@ -23,7 +23,7 @@ func providerError(_ error: any Error) -> NSError {
         case "forbidden", "invalid": return provider(.cannotSynchronize)
         default: return provider(.serverUnreachable)
         }
-    case is Package.Unsuitable:
+    case is Package.Unsuitable, is Refusal:
         let info: [String: Any] = [NSLocalizedDescriptionKey: error.localizedDescription, NSUnderlyingErrorKey: error as NSError]
         return NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.cannotSynchronize.rawValue, userInfo: info)
     case is URLError, is DecodingError:
@@ -37,12 +37,8 @@ func providerError(_ error: any Error) -> NSError {
     }
 }
 
-/// Completion handlers and observers come from Objective-C without a word on
-/// threads. File Provider documents that they can be called from any.
-struct Handed<Value>: @unchecked Sendable {
-    let value: Value
-    init(_ value: Value) { self.value = value }
-}
+/// Why a command in Finder's menu didn't do all it was asked to, for people.
+struct Refusal: LocalizedError { let errorDescription: String? }
 
 /// Does the work in a task that ends when the system cancels `progress`.
 func run<Answer>(

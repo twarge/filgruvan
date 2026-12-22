@@ -2,14 +2,20 @@ import FileProvider
 import UniformTypeIdentifiers
 
 /// An item as File Provider wants to see it.
-final class FileItem: NSObject, NSFileProviderItem, Sendable {
+final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
     let item: Item
     private let attributes: Attributes
+    /// Whether it stays downloaded on this Mac. None if that is up to its folder.
+    private let isKept: Bool?
 
-    init(_ item: Item) {
+    init(_ item: Item, _ here: KeptHere) {
         self.item = item
         attributes = Attributes(item.attributes)
+        // What this Mac leaves out isn't kept, whatever its folder is.
+        isKept = item.trashed == nil ? item.keep.map { $0 && here.contains(item.id) } : nil
     }
+
+    convenience init(_ item: Item) { self.init(item, .shared) }
 
     var itemIdentifier: NSFileProviderItemIdentifier { .init(item.id) }
 
@@ -56,7 +62,7 @@ final class FileItem: NSObject, NSFileProviderItem, Sendable {
     var itemVersion: NSFileProviderItemVersion {
         NSFileProviderItemVersion(
             contentVersion: Data("\(item.contentRev)".utf8),
-            metadataVersion: Data("\(item.metaRev).\(item.contentRev).\(item.role).\(item.shared)\(item.canShare == true ? ".share" : "")\(item.fixed == true ? ".fixed" : "")".utf8))
+            metadataVersion: Data("\(item.metaRev).\(item.contentRev).\(item.role).\(item.shared)\(item.canShare == true ? ".share" : "")\(item.fixed == true ? ".fixed" : "")\(isKept.map { $0 ? ".kept" : ".notkept" } ?? "")".utf8))
     }
 
     static func revision(of version: NSFileProviderItemVersion) -> Int64? {
@@ -78,10 +84,26 @@ final class FileItem: NSObject, NSFileProviderItem, Sendable {
     }
     /// Without a word on this, the system takes it that a downloaded file must
     /// stay, and “Remove Download” fails.
-    var contentPolicy: NSFileProviderContentPolicy { .inherited }
+    var contentPolicy: NSFileProviderContentPolicy {
+        switch isKept {
+        case true?: .downloadEagerlyAndKeepDownloaded
+        case false?: .downloadLazily
+        case nil: .inherited
+        }
+    }
     var isShared: Bool { item.shared }
-    /// For the rule in Info.plist that decides where Finder offers to share.
-    var userInfo: [AnyHashable: Any]? { item.canShare.map { ["share": $0 ? "yes" : "no"] } }
+    /// As in Info.plist.
+    var decorations: [NSFileProviderItemDecorationIdentifier]? {
+        isKept == true ? [.init("\(Bundle.main.bundleIdentifier ?? "").kept")] : nil
+    }
+    /// For the rules in Info.plist that decide what Finder's menu offers. The
+    /// system passes on what is called “inherited” to all that is in a folder.
+    var userInfo: [AnyHashable: Any]? {
+        var info: [AnyHashable: Any] = [:]
+        if let canShare = item.canShare { info["share"] = canShare ? "yes" : "no" }
+        if let isKept { info["kept.inherited"] = isKept ? "yes" : "no" }
+        return info.isEmpty ? nil : info
+    }
     var isUploaded: Bool { true }
 }
 
@@ -103,9 +125,9 @@ final class Container: NSObject, NSFileProviderItem, Sendable {
     }
     /// Files come when they are opened, and may go when space runs low.
     var contentPolicy: NSFileProviderContentPolicy { .downloadLazily }
-    var userInfo: [AnyHashable: Any]? { ["share": "no"] }
+    var userInfo: [AnyHashable: Any]? { ["share": "no", "keep": "no"] }
     var itemVersion: NSFileProviderItemVersion {
-        NSFileProviderItemVersion(contentVersion: Data("1".utf8), metadataVersion: Data("3".utf8))
+        NSFileProviderItemVersion(contentVersion: Data("1".utf8), metadataVersion: Data("4".utf8))
     }
 }
 

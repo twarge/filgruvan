@@ -36,6 +36,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         KeychainGroup: $(AppIdentifierPrefix)com.twarge.filgruvan
+        AppGroup: $(TeamIdentifierPrefix)com.twarge.filgruvan
         CFBundleURLTypes:
           - CFBundleURLName: com.twarge.filgruvan
             CFBundleURLSchemes: [filgruvan]
@@ -63,6 +64,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         KeychainGroup: $(AppIdentifierPrefix)com.twarge.filgruvan
+        AppGroup: $(TeamIdentifierPrefix)com.twarge.filgruvan
         NSAppTransportSecurity: *ats
         NSExtension:
           NSExtensionPointIdentifier: com.apple.fileprovider-nonui
@@ -72,6 +74,14 @@ targets:
           NSExtensionFileProviderSupportsFailingUploadOnConflict: true
           NSExtensionFileProviderDownloadPipelineDepth: 4
           NSExtensionFileProviderUploadPipelineDepth: 4
+          # Hides Finder's own “Remove Download”, which fails for what is kept
+          # and doesn't say that it was used.
+          NSExtensionFileProviderAllowsUserControlledEviction: false
+          NSFileProviderDecorations:
+            - Identifier: $(PRODUCT_BUNDLE_IDENTIFIER).kept
+              BadgeImageType: com.apple.icon-decoration.badge.pinned
+              Category: Badge
+              Label: Kept on your Macs
           NSExtensionFileProviderActions:
             - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.history
               NSExtensionFileProviderActionName: Browse History…
@@ -86,6 +96,12 @@ targets:
             - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.link
               NSExtensionFileProviderActionName: Copy Link
               NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO).@count == 1
+            - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.keep
+              NSExtensionFileProviderActionName: Keep Downloaded
+              NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.userInfo.keep != "no" AND $item.typeIdentifier != "public.symlink" AND $item.resolvedUserInfo."kept.inherited" != "yes").@count > 0
+            - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.remove
+              NSExtensionFileProviderActionName: Remove Download
+              NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.userInfo.keep != "no" AND $item.typeIdentifier != "public.symlink" AND ($item.isDownloaded == YES OR $item.resolvedUserInfo."kept.inherited" == "yes")).@count > 0
     entitlements:
       path: Support/Files.entitlements
       properties: *entitlements

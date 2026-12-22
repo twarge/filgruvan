@@ -126,12 +126,14 @@ private struct AccountsView: View {
                     LabeledContent("Status", value: sync.words)
                     if sync.state == .disabled { EnableHint().environment(sync) }
                 }
+                KeptSection(sync: sync, title: "Kept Downloaded")
             } else {
                 ForEach(servers.all) { sync in
                     Section {
                         AccountRow(sync: sync, signIn: signIn) { leave(sync) }
                         if sync.state == .disabled { EnableHint().environment(sync) }
                     }
+                    KeptSection(sync: sync, title: "Kept Downloaded from \(sync.account.name)")
                 }
             }
             Section {

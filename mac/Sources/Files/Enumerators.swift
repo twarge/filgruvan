@@ -53,10 +53,12 @@ final class FolderEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
 /// doubles as the File Provider sync anchor.
 final class ChangeEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
     private let server: Server
+    private let place: String
+    private let here: KeptHere
     private let startOver: @Sendable () async -> Void
 
-    init(_ server: Server, startOver: @escaping @Sendable () async -> Void = {}) {
-        (self.server, self.startOver) = (server, startOver)
+    init(_ server: Server, place: String = "", here: KeptHere = .shared, startOver: @escaping @Sendable () async -> Void = {}) {
+        (self.server, self.place, self.here, self.startOver) = (server, place, here, startOver)
     }
 
     func invalidate() {}
@@ -72,7 +74,8 @@ final class ChangeEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
             do {
                 let since = String(decoding: anchor.rawValue, as: UTF8.self)
                 let changes = try await server.call("GET", "/api/changes", query: ["since": since], as: Changes.self)
-                if !changes.changed.isEmpty { observer.value.didUpdate(changes.changed.map(FileItem.init)) }
+                let changed = changes.changed + (try await decidedHere(besides: Set(changes.changed.map(\.id))))
+                if !changed.isEmpty { observer.value.didUpdate(changed.map { FileItem($0, here) }) }
                 if !changes.deleted.isEmpty { observer.value.didDeleteItems(withIdentifiers: changes.deleted.map { .init($0) }) }
                 let reached = NSFileProviderSyncAnchor(Data(changes.cursor.utf8))
                 observer.value.finishEnumeratingChanges(upTo: reached, moreComing: changes.more)
@@ -87,6 +90,19 @@ final class ChangeEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
                 if expired { await startOver() }
             }
         }
+    }
+
+    /// Items that only this Mac treats in another way than before.
+    private func decidedHere(besides known: Set<String>) async throws -> [Item] {
+        let untold = here.untold(in: place)
+        var items: [Item] = []
+        for id in untold.subtracting(known) {
+            do {
+                items.append(try await server.visible(id))
+            } catch where (error as? Problem)?.code == "not_found" || (error as? NSFileProviderError)?.code == .noSuchItem {}
+        }
+        here.tell(untold, in: place)
+        return items
     }
 
     func currentSyncAnchor(completionHandler: @escaping (NSFileProviderSyncAnchor?) -> Void) {

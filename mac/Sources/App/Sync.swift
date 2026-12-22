@@ -56,6 +56,7 @@ final class Sync: Identifiable {
     private(set) var pendingProblem: String?
     /// Whether nothing of the account is left on this Mac.
     private(set) var isGone = false
+    let keeping: KeptFolders
     private let place: any Place
     private let finder: any Finder
     private let store: any AccountStore
@@ -68,6 +69,7 @@ final class Sync: Identifiable {
     init(_ account: Account, finder: any Finder, store: any AccountStore) {
         (self.account, self.finder, self.store) = (account, finder, store)
         (id, place) = (account.id, finder.place(for: account))
+        keeping = KeptFolders(account.id, place.copies)
     }
 
     // MARK: Signing in and out
@@ -80,6 +82,7 @@ final class Sync: Identifiable {
     /// Returns once nothing more happens by itself.
     func stop() async {
         deletions.stop()
+        keeping.stop()
         listening?.cancel()
         await listening?.value
         listening = nil
@@ -184,6 +187,7 @@ final class Sync: Identifiable {
             Self.log.error("The system wasn't told of a change: \(error)")
         }
         deletions.look(account.server, named: account.name)
+        keeping.lookSoon(account.server)
         await lookAtPending()
     }
 
@@ -203,6 +207,7 @@ final class Sync: Identifiable {
     private func end() async {
         state = .ended
         deletions.stop()
+        keeping.stop()
         do {
             try await removeFiles()
             try store.forget(account)
@@ -216,14 +221,18 @@ final class Sync: Identifiable {
     private func clear() {
         (state, isGone) = (.ended, true)
         (uploads, downloads, pending, pendingProblem) = (nil, nil, [], nil)
+        keeping.forget()
     }
 
     // MARK: What is still to be synced
 
-    var words: String { state.words(with: pending) }
+    var words: String {
+        let words = state.words(with: pending)
+        return words == State.connected.words && keeping.isAsking ? "Choose what to keep on this Mac" : words
+    }
 
     var symbol: String {
-        state == .connected && pending.contains(where: \.isStuck) ? State.disabled.symbol : state.symbol
+        state == .connected && (keeping.isAsking || pending.contains(where: \.isStuck)) ? State.disabled.symbol : state.symbol
     }
 
     /// Whether it takes someone to look at it.

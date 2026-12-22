@@ -9,6 +9,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
     private let account: @Sendable () -> Account?
     private let temporaryFolder: @Sendable () throws -> URL
     private let startOver: @Sendable () async -> Void
+    private let copies: any Copies
 
     required convenience init(domain: NSFileProviderDomain) {
         let (place, manager) = (domain.identifier.rawValue, Handed(NSFileProviderManager(for: domain)))
@@ -24,14 +25,16 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             } catch {
                 Logger(subsystem: "com.twarge.filgruvan", category: "files").error("Couldn't start over: \(error)")
             }
+        } copies: {
+            SystemCopies(manager.value)
         }
     }
 
     init(
         account: @escaping @Sendable () -> Account?, temporaryFolder: @escaping @Sendable () throws -> URL,
-        startOver: @escaping @Sendable () async -> Void = {}
+        startOver: @escaping @Sendable () async -> Void = {}, copies: () -> any Copies = { SystemCopies(nil) }
     ) {
-        (self.account, self.temporaryFolder, self.startOver) = (account, temporaryFolder, startOver)
+        (self.account, self.temporaryFolder, self.startOver, self.copies) = (account, temporaryFolder, startOver, copies())
         super.init()
         removeLeftovers()
     }
@@ -63,7 +66,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
     func enumerator(for container: NSFileProviderItemIdentifier, request: NSFileProviderRequest) throws -> any NSFileProviderEnumerator {
         do {
             let server = try server()
-            return container == .workingSet ? ChangeEnumerator(server, startOver: startOver) : FolderEnumerator(server, container)
+            return container == .workingSet ? ChangeEnumerator(server, place: account()?.id ?? "", startOver: startOver) : FolderEnumerator(server, container)
         } catch {
             throw providerError(error)
         }
@@ -578,6 +581,11 @@ extension FilesExtension: NSFileProviderCustomAction {
     ) -> Progress {
         run { _ in
             guard let item = items.first else { return }
+            if ["com.twarge.filgruvan.keep", "com.twarge.filgruvan.remove"].contains(identifier.rawValue) {
+                let keeping = Keeping(server: try self.server(), place: self.account()?.id ?? "", copies: self.copies)
+                let ids = items.map(\.rawValue)
+                return try await identifier.rawValue.hasSuffix(".keep") ? keeping.keep(ids) : keeping.remove(ids)
+            }
             var url = try self.server().url(item == .rootContainer ? "/" : "/open/\(item.rawValue)")
             if let page = AppLink.Page(rawValue: identifier.rawValue.replacing("com.twarge.filgruvan.", with: "")) {
                 url = AppLink(page, item: item == .rootContainer ? nil : item.rawValue, server: self.account()?.id).url

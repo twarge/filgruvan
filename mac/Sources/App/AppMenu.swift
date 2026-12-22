@@ -42,10 +42,12 @@ private struct Commands: View {
     let sync: Sync
     @Environment(Servers.self) private var servers
     @Environment(\.openURL) private var openURL
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         if let up = sync.uploads, up.fraction != nil { Text("Uploading \(up.words)") }
         if let down = sync.downloads, down.fraction != nil { Text("Downloading \(down.words)") }
+        if sync.keeping.isAsking { Button("Choose What to Keep on This Mac…") { show("account", openWindow) } }
         Divider()
         Button("Open in Finder") { Task { await sync.openInFinder() } }
         Button("Browse History") { servers.showHistory(of: nil, on: sync.id) }
