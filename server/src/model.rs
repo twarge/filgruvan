@@ -1,8 +1,12 @@
-//! Space membership, access checks and the change log used for sync.
+//! Who sees what, access checks and the change log used for sync.
 //!
-//! Each user has a personal space. Shared spaces grant membership directly
-//! or through Pocket ID groups. Admins can manage a space but need membership
-//! to read its contents.
+//! Each user has a personal space, and there are shared ones. A folder in any
+//! of them can be shared too. Grants say with whom: people, or groups. Admins
+//! manage all that, but need a grant to read what is there.
+//!
+//! A zone is all that has the same grants: a space or a shared folder, without
+//! the shared folders further down. Every item knows its zone, and `Access`
+//! knows the zones someone can see. See docs/sharing.md.
 //!
 //! All items touched by a change get the same sequence number. A single
 //! sequence across spaces lets a client ask “What changed since 41?” with
@@ -21,6 +25,7 @@ use unicode_normalization::UnicodeNormalization;
 
 pub mod history;
 pub mod package;
+pub mod sharing;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct User {
@@ -69,8 +74,9 @@ impl Kind {
 #[derive(Debug, Clone, Serialize)]
 pub struct Item {
     pub id: String,
+    /// The one at the top that it is in: a space, or a shared folder.
     pub space: String,
-    /// None for a space, which is at the top.
+    /// None for what is at the top.
     pub parent: Option<String>,
     pub name: String,
     pub kind: Kind,
@@ -82,8 +88,15 @@ pub struct Item {
     pub modified: i64,
     pub trashed: Option<i64>,
     pub role: Role,
-    /// In a space other people can see.
+    /// Other people can see it.
     pub shared: bool,
+    /// A folder that is itself shared. At the top, its kind is `Space`.
+    pub is_share: bool,
+    /// A folder that this person may share with others.
+    pub can_share: bool,
+    /// A shared folder that this person can't move or delete, as they can't
+    /// change the folder it is in.
+    pub fixed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attributes: Option<String>,
     /// Tells its contents from others, once worked out: see `content_hash`.
@@ -100,6 +113,27 @@ pub struct Item {
     /// The web shows it, see `all_trash`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// The folder it is in, even if this person can't see that.
+    #[serde(skip)]
+    within: Option<String>,
+    #[serde(skip)]
+    zone: String,
+    /// The space it lives in, and counts for.
+    #[serde(skip)]
+    home: String,
+}
+
+impl Item {
+    fn place(&self) -> Place {
+        Place { folder: self.id.clone(), zone: self.zone.clone(), space: self.home.clone() }
+    }
+}
+
+/// A folder to put things in.
+struct Place {
+    folder: String,
+    zone: String,
+    space: String,
 }
 
 /// The hash of some contents, from those of its `CHUNK`-long parts. Parts
@@ -108,65 +142,190 @@ pub fn content_hash<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
     hex(&sha256(&parts.into_iter().collect::<Vec<_>>().concat()))
 }
 
-/// By a space's id: what someone may do there, and whether others see it.
-type View = BTreeMap<String, (Role, bool)>;
+/// What someone may do in a zone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Seen {
+    role: Role,
+    /// Others see it too.
+    shared: bool,
+    /// They may change things here, but only through a share: not theirs to pass on.
+    #[serde(default)]
+    received: bool,
+    #[serde(default)]
+    root: Root,
+}
 
-/// The spaces a person can see, and what they may do in each.
+/// How the folder at the top of a zone shows. All of it is unset for a space.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Root {
+    /// They can't see the folder it is in.
+    top: bool,
+    /// See `Item::fixed`.
+    fixed: bool,
+    /// If something else at the top has its name.
+    name: Option<String>,
+}
+
+type View = BTreeMap<String, Seen>;
+
+/// The zones a person can see, and what they may do in each. Nothing else
+/// decides that.
 pub struct Access {
-    spaces: View,
-    user: String,
-    /// Stands for `spaces` in a cursor.
+    zones: View,
+    /// Of each zone, the one at the top that it is in.
+    tops: BTreeMap<String, String>,
+    user: User,
+    /// Stands for `zones` in a cursor.
     stamp: String,
+}
+
+/// A zone as the database has it.
+struct Zone {
+    id: String,
+    name: String,
+    space: String,
+    /// The zone of the folder it is in. None for a space.
+    above: Option<String>,
 }
 
 impl Access {
     pub fn of(db: &Connection, user: &User) -> Result<Self> {
-        let mut spaces = BTreeMap::new();
-        let mut own = db.prepare_cached("SELECT id FROM spaces WHERE owner = ?1")?;
-        for id in own.query_map([&user.id], |r| r.get::<_, String>(0))? {
-            spaces.insert(id?, (Role::Editor, false));
-        }
-        let mut memberships = db.prepare_cached(
-            "SELECT space, role = 'editor' FROM members
+        let mut query = db.prepare_cached(
+            "SELECT n.id, n.name, n.space, up.zone FROM nodes n LEFT JOIN nodes up ON up.id = n.parent
+             WHERE n.id IN (SELECT id FROM spaces UNION SELECT folder FROM grants)",
+        )?;
+        let zones = query.query_map((), |r| {
+            Ok((r.get(0)?, Zone { id: r.get(0)?, name: r.get(1)?, space: r.get(2)?, above: r.get(3)? }))
+        })?;
+        let zones: BTreeMap<String, Zone> = zones.collect::<rusqlite::Result<_>>()?;
+        let own: Option<String> = db
+            .prepare_cached("SELECT id FROM spaces WHERE owner = ?1")?
+            .query_row([&user.id], |r| r.get(0))
+            .optional()?;
+        let mut granted: BTreeMap<String, Role> = BTreeMap::new();
+        let mut grants = db.prepare_cached(
+            "SELECT folder, max(role = 'editor') FROM grants
              WHERE (kind = 'user' AND principal = ?1)
-                OR (kind = 'group' AND principal IN (SELECT value FROM json_each(?2)))",
+                OR (kind = 'group' AND principal IN (SELECT value FROM json_each(?2)))
+                OR (kind = 'local' AND principal IN (SELECT team FROM team_members WHERE user = ?1))
+             GROUP BY folder",
         )?;
         let groups = serde_json::to_string(&user.groups).unwrap();
-        for row in memberships.query_map((&user.id, groups), |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))? {
-            let (id, editor) = row?;
-            let role = if editor { Role::Editor } else { Role::Viewer };
-            let entry = spaces.entry(id).or_insert((role, true));
-            entry.0 = entry.0.max(role);
+        for row in grants.query_map((&user.id, groups), |r| Ok((r.get(0)?, r.get(1)?)))? {
+            let (folder, editor) = row?;
+            granted.insert(folder, if editor { Role::Editor } else { Role::Viewer });
         }
-        let mut text = meta(db, "epoch")?.unwrap_or_default();
-        spaces.iter().for_each(|(id, (role, shared))| text += &format!("{id}{role:?}{shared}"));
-        Ok(Self { spaces, user: user.id.clone(), stamp: hex(&sha256(text.as_bytes())[..6]) })
+        if let Some(own) = &own {
+            granted.insert(own.clone(), Role::Editor);
+        }
+        let mut access =
+            Self { zones: View::new(), tops: BTreeMap::new(), user: user.clone(), stamp: String::new() };
+        let mut done = BTreeSet::new();
+        for id in zones.keys() {
+            // From the space down, as access to a folder is access to all in it.
+            let (mut line, mut up) = (vec![], Some(id));
+            while let Some(zone) = up.filter(|id| !done.contains(*id)).and_then(|id| zones.get(id)) {
+                line.push(zone);
+                up = zone.above.as_ref();
+            }
+            for zone in line.into_iter().rev() {
+                done.insert(zone.id.clone());
+                access.look_at(db, zone, granted.get(&zone.id).copied(), own.as_ref())?;
+            }
+        }
+        access.name_apart(db, &zones)?;
+        let text = meta(db, "epoch")?.unwrap_or_default() + &serde_json::to_string(&access.zones).unwrap();
+        access.stamp = hex(&sha256(text.as_bytes())[..6]);
+        Ok(access)
     }
 
-    /// A JSON array of the spaces' ids, for `json_each`.
+    /// Adds a zone if it can be seen. The one above it has had its turn.
+    fn look_at(&mut self, db: &Connection, zone: &Zone, granted: Option<Role>, own: Option<&String>) -> Result<()> {
+        let above = zone.above.as_ref().and_then(|above| self.zones.get(above)).map(|seen| seen.role);
+        let Some(role) = granted.max(above) else { return Ok(()) };
+        let is_space = zone.above.is_none();
+        let top = !is_space && above.is_none();
+        // What is above it is out of sight, so they can't tell that it is in the trash.
+        if top && line_of(db, &zone.id)?.iter().any(|step| step.trashed) {
+            return Ok(());
+        }
+        let through_space = if is_space { Some(role) } else { self.zones.get(&zone.space).map(|seen| seen.role) };
+        let seen = Seen {
+            role,
+            shared: own != Some(&zone.id),
+            received: role > through_space.unwrap_or(Role::Viewer),
+            root: Root { top, fixed: !is_space && above != Some(Role::Editor), name: None },
+        };
+        self.zones.insert(zone.id.clone(), seen);
+        let within = zone.above.as_ref().and_then(|above| self.tops.get(above)).filter(|_| !top);
+        self.tops.insert(zone.id.clone(), within.unwrap_or(&zone.id).clone());
+        Ok(())
+    }
+
+    /// Gives a shared folder at the top another name if that one is taken there.
+    fn name_apart(&mut self, db: &Connection, zones: &BTreeMap<String, Zone>) -> Result<()> {
+        let at_top = |id: &&String| self.tops[*id] == **id;
+        let (shares, spaces): (Vec<&String>, Vec<&String>) =
+            self.zones.keys().filter(at_top).partition(|id| self.zones[*id].root.top);
+        let mut taken: BTreeSet<String> = spaces.iter().map(|id| name_key(&zones[*id].name)).collect();
+        // The one that was shared first keeps its name.
+        let mut since = db.prepare_cached("SELECT min(created_at) FROM grants WHERE folder = ?1")?;
+        let since = shares.into_iter().map(|id| Ok((since.query_row([id], |r| r.get::<_, i64>(0))?, id.clone())));
+        let mut shares: Vec<(i64, String)> = since.collect::<Result<_>>()?;
+        shares.sort();
+        for (_, id) in shares {
+            let zone = &zones[&id];
+            if taken.insert(name_key(&zone.name)) {
+                continue;
+            }
+            let from = sharing::home(db, &zone.space)?.name.replace('/', "-");
+            let mut names = (1..).map(|n| match n {
+                1 => at_end(&zone.name, &format!(" ({from})")),
+                n => at_end(&zone.name, &format!(" ({from} {n})")),
+            });
+            let name = names.find(|name| taken.insert(name_key(name))).unwrap();
+            self.zones.get_mut(&id).unwrap().root.name = Some(name);
+        }
+        Ok(())
+    }
+
+    /// A JSON array of the zones' ids, for `json_each`.
     fn ids(&self) -> String {
-        serde_json::to_string(&self.spaces.keys().collect::<Vec<_>>()).unwrap()
+        serde_json::to_string(&self.zones.keys().collect::<Vec<_>>()).unwrap()
+    }
+
+    fn sees(&self, zone: &str) -> bool {
+        self.zones.contains_key(zone)
+    }
+
+    /// Whether they decide with whom the folders there are shared.
+    fn may_share(&self, zone: &str) -> bool {
+        self.zones.get(zone).is_some_and(|seen| seen.role == Role::Editor && !seen.received)
     }
 
     fn item(&self, row: &Row) -> rusqlite::Result<Option<Item>> {
-        let space: String = row.get("space")?;
-        let Some(&(role, shared)) = self.spaces.get(&space) else { return Ok(None) };
-        let parent: Option<String> = row.get("parent")?;
+        let (id, zone): (String, String) = (row.get("id")?, row.get("zone")?);
+        let Some(seen) = self.zones.get(&zone) else { return Ok(None) };
+        let within: Option<String> = row.get("parent")?;
+        let is_share = id == zone && within.is_some();
+        let root = if is_share { seen.root.clone() } else { Root::default() };
         let trashed: Option<i64> = row.get("trashed_at")?;
         let by: Option<String> = row.get("trashed_by")?;
         let quietly: bool = row.get("trashed_quietly")?;
+        let parent = within.clone().filter(|_| !root.top);
+        let kind = match (&parent, row.get_ref("kind")?.as_str()?) {
+            (None, _) => Kind::Space,
+            (_, "folder") => Kind::Folder,
+            (_, "link") => Kind::Link,
+            (_, "package") => Kind::Package,
+            _ => Kind::File,
+        };
         Ok(Some(Item {
-            id: row.get("id")?,
-            space,
-            kind: match (&parent, row.get_ref("kind")?.as_str()?) {
-                (None, _) => Kind::Space,
-                (_, "folder") => Kind::Folder,
-                (_, "link") => Kind::Link,
-                (_, "package") => Kind::Package,
-                _ => Kind::File,
-            },
+            space: self.tops[&zone].clone(),
+            can_share: kind == Kind::Folder && trashed.is_none() && self.may_share(&zone),
+            kind,
             parent,
-            name: row.get("name")?,
+            name: root.name.map_or_else(|| row.get("name"), Ok)?,
             size: row.get("size")?,
             executable: row.get("executable")?,
             content_rev: row.get("content_rev")?,
@@ -174,13 +333,19 @@ impl Access {
             created: row.get("created_at")?,
             modified: row.get("modified_at")?,
             trashed,
-            hidden: trashed.is_some() && (quietly || shared && by.as_ref() != Some(&self.user)),
-            role,
-            shared,
+            hidden: trashed.is_some() && (quietly || seen.shared && by.as_ref() != Some(&self.user.id)),
+            role: seen.role,
+            shared: seen.shared,
+            is_share,
+            fixed: root.fixed,
             attributes: row.get("attributes")?,
             hash: row.get("hash")?,
             fork: row.get("fork_hash")?,
             target: row.get("target")?,
+            within,
+            home: row.get("space")?,
+            zone,
+            id,
         }))
     }
 
@@ -206,7 +371,7 @@ pub fn item(db: &Connection, access: &Access, id: &str) -> Result<Item> {
 fn editable(db: &Connection, access: &Access, id: &str) -> Result<Item> {
     let item = item(db, access, id)?;
     if item.role < Role::Editor {
-        return Err(Error::Forbidden("You can view this space, but not change it."));
+        return Err(Error::Forbidden("You can view this, but not change it."));
     }
     Ok(item)
 }
@@ -217,7 +382,7 @@ fn destination(db: &Connection, access: &Access, id: &str) -> Result<Item> {
     if !folder.kind.is_folder() {
         return Err(Error::Invalid("That isn’t a folder.".into()));
     }
-    if path(db, &folder.id)?.iter().any(|step| step.trashed) {
+    if is_gone(db, &folder.id)? {
         return Err(Error::NotFound);
     }
     Ok(folder)
@@ -228,19 +393,37 @@ pub struct Step {
     pub id: String,
     pub name: String,
     pub trashed: bool,
+    #[serde(skip)]
+    zone: String,
 }
 
-/// From the space down to the item itself.
-pub fn path(db: &Connection, id: &str) -> Result<Vec<Step>> {
+/// From the space down to the item itself, whoever may see that.
+fn line_of(db: &Connection, id: &str) -> Result<Vec<Step>> {
     let mut query = db.prepare_cached(
-        "WITH RECURSIVE up(id, parent, name, trashed, depth) AS (
-             SELECT id, parent, name, trashed_at IS NOT NULL, 0 FROM nodes WHERE id = ?1
-             UNION ALL SELECT n.id, n.parent, n.name, n.trashed_at IS NOT NULL, depth + 1
+        "WITH RECURSIVE up(id, parent, name, trashed, zone, depth) AS (
+             SELECT id, parent, name, trashed_at IS NOT NULL, zone, 0 FROM nodes WHERE id = ?1
+             UNION ALL SELECT n.id, n.parent, n.name, n.trashed_at IS NOT NULL, n.zone, depth + 1
              FROM nodes n JOIN up ON n.id = up.parent)
-         SELECT id, name, trashed FROM up ORDER BY depth DESC",
+         SELECT id, name, trashed, zone FROM up ORDER BY depth DESC",
     )?;
-    let steps = query.query_map([id], |r| Ok(Step { id: r.get(0)?, name: r.get(1)?, trashed: r.get(2)? }))?;
+    let steps =
+        query.query_map([id], |r| Ok(Step { id: r.get(0)?, name: r.get(1)?, trashed: r.get(2)?, zone: r.get(3)? }))?;
     Ok(steps.collect::<rusqlite::Result<_>>()?)
+}
+
+/// From what this person has at the top down to the item itself.
+pub fn path(db: &Connection, access: &Access, id: &str) -> Result<Vec<Step>> {
+    let steps = line_of(db, id)?.into_iter().skip_while(|step| !access.sees(&step.zone));
+    let named = steps.map(|step| match access.zones.get(&step.id).and_then(|seen| seen.root.name.clone()) {
+        Some(name) => Step { name, ..step },
+        None => step,
+    });
+    Ok(named.collect())
+}
+
+/// In the trash, by itself or with a folder.
+fn is_gone(db: &Connection, id: &str) -> Result<bool> {
+    Ok(line_of(db, id)?.iter().any(|step| step.trashed))
 }
 
 #[derive(Serialize)]
@@ -250,13 +433,12 @@ pub struct Page {
     pub next: Option<String>,
 }
 
+/// All that someone has at the top: spaces, and folders shared with them.
 pub fn spaces(db: &Connection, access: &Access) -> Result<Vec<Item>> {
-    let mut query = db.prepare_cached(&format!(
-        "{ITEM} WHERE n.parent IS NULL AND n.space IN (SELECT value FROM json_each(?1)) ORDER BY n.name_key"
-    ))?;
-    let items = query.query_map([access.ids()], |r| access.item(r))?;
-    let mut items: Vec<Item> = items.filter_map(|i| i.transpose()).collect::<rusqlite::Result<_>>()?;
-    items.sort_by_key(|i| i.shared); // The personal space first.
+    let tops = access.tops.iter().filter(|(id, top)| id == top);
+    let mut items = tops.map(|(id, _)| item(db, access, id)).collect::<Result<Vec<_>>>()?;
+    // The personal space first, and folders after spaces.
+    items.sort_by_cached_key(|i| (i.shared, i.is_share, name_key(&i.name)));
     Ok(items)
 }
 
@@ -292,10 +474,10 @@ pub struct Deletions {
 
 fn deleted_since(db: &Connection, access: &Access, since: i64) -> Result<Vec<Item>> {
     let mut query = db.prepare_cached(&format!(
-        "{ITEM} WHERE n.trashed_at > ?2 AND n.trashed_by = ?3 AND n.space IN (SELECT value FROM json_each(?1))
+        "{ITEM} WHERE n.trashed_at > ?2 AND n.trashed_by = ?3 AND n.zone IN (SELECT value FROM json_each(?1))
          ORDER BY n.trashed_at DESC"
     ))?;
-    let rows = query.query_map((access.ids(), since, &access.user), |r| access.item(r))?;
+    let rows = query.query_map((access.ids(), since, &access.user.id), |r| access.item(r))?;
     Ok(rows.filter_map(|i| i.transpose()).collect::<rusqlite::Result<_>>()?)
 }
 
@@ -334,16 +516,16 @@ pub struct Trashed {
     pub mine: bool,
 }
 
-/// All that was deleted in the spaces someone can see, by anyone and in any way.
+/// All that was deleted where someone can see it, by anyone and in any way.
 pub fn all_trash(db: &Connection, access: &Access) -> Result<Vec<Trashed>> {
     let mut query = db.prepare_cached(&format!(
         "SELECT i.*, u.name AS by_name FROM ({ITEM} WHERE n.trashed_at IS NOT NULL
-             AND n.space IN (SELECT value FROM json_each(?1))) i LEFT JOIN users u ON u.id = i.trashed_by
+             AND n.zone IN (SELECT value FROM json_each(?1))) i LEFT JOIN users u ON u.id = i.trashed_by
          ORDER BY i.trashed_at DESC"
     ))?;
     let rows = query.query_map([access.ids()], |r| {
         let Some(item) = access.item(r)? else { return Ok(None) };
-        let mine = !item.shared || r.get::<_, Option<String>>("trashed_by")?.as_ref() == Some(&access.user);
+        let mine = !item.shared || r.get::<_, Option<String>>("trashed_by")?.as_ref() == Some(&access.user.id);
         Ok(Some(Trashed { mine: mine && item.role == Role::Editor, by: r.get("by_name")?, item }))
     })?;
     Ok(rows.filter_map(|i| i.transpose()).collect::<rusqlite::Result<_>>()?)
@@ -352,7 +534,7 @@ pub fn all_trash(db: &Connection, access: &Access) -> Result<Vec<Trashed>> {
 /// What the Trash in Finder holds.
 pub fn trash(db: &Connection, access: &Access) -> Result<Vec<Item>> {
     let mut query = db.prepare_cached(&format!(
-        "{ITEM} WHERE n.trashed_at IS NOT NULL AND n.space IN (SELECT value FROM json_each(?1))
+        "{ITEM} WHERE n.trashed_at IS NOT NULL AND n.zone IN (SELECT value FROM json_each(?1))
          ORDER BY n.trashed_at DESC"
     ))?;
     let rows = query.query_map([access.ids()], |r| shown(access, r))?;
@@ -373,7 +555,7 @@ pub fn search(db: &Connection, access: &Access, text: &str, limit: usize) -> Res
     }
     let conditions = " AND instr(n.name_key, ?) > 0".repeat(words.len());
     let mut query = db.prepare(&format!(
-        "{ITEM} WHERE n.parent IS NOT NULL AND n.space IN (SELECT value FROM json_each(?)) {conditions}
+        "{ITEM} WHERE n.parent IS NOT NULL AND n.zone IN (SELECT value FROM json_each(?)) {conditions}
          ORDER BY n.modified_at DESC LIMIT ?"
     ))?;
     // More than asked for, as some may be in the trash.
@@ -382,7 +564,7 @@ pub fn search(db: &Connection, access: &Access, text: &str, limit: usize) -> Res
     let mut found = vec![];
     for item in rows.filter_map(|i| i.transpose()) {
         let item = item?;
-        let path = path(db, &item.id)?;
+        let path = path(db, access, &item.id)?;
         if !path.iter().any(|step| step.trashed) {
             found.push(Found { item, path });
         }
@@ -414,14 +596,14 @@ pub fn cursor(db: &Connection, access: &Access) -> Result<String> {
 fn remember(db: &Connection, access: &Access) -> Result<()> {
     let known = db.prepare_cached("SELECT 1 FROM views WHERE stamp = ?1")?.exists([&access.stamp])?;
     if !known {
-        let spaces = serde_json::to_string(&access.spaces).unwrap();
-        db.execute("INSERT INTO views VALUES (?1, ?2)", (&access.stamp, spaces))?;
+        let zones = serde_json::to_string(&access.zones).unwrap();
+        db.execute("INSERT INTO views VALUES (?1, ?2)", (&access.stamp, zones))?;
     }
     Ok(())
 }
 
 /// What changed since a cursor, which is `stamp-seq`. While someone hears of
-/// spaces they gained or lost it is `stamp-seq-new stamp-progress`.
+/// zones they gained or lost it is `stamp-seq-new stamp-progress`.
 ///
 /// Macs keep a deleted folder until they have heard of the deletion of each
 /// thing in it, so all of those are named as well, and before the folder:
@@ -449,7 +631,7 @@ pub fn changes(db: &Connection, access: &Access, since: &str, limit: usize) -> R
     }
     let mut events: Vec<(i64, Event)> = vec![];
     let mut query = db.prepare_cached(&format!(
-        "{ITEM} WHERE n.space IN (SELECT value FROM json_each(?1)) AND n.seq > ?2 ORDER BY n.seq LIMIT ?3"
+        "{ITEM} WHERE n.zone IN (SELECT value FROM json_each(?1)) AND n.seq > ?2 ORDER BY n.seq LIMIT ?3"
     ))?;
     let rows = query.query_map((&ids, since, limit as i64 + 1), |r| {
         Ok((r.get::<_, i64>("seq")?, shown(access, r)?, r.get::<_, String>("id")?))
@@ -458,11 +640,11 @@ pub fn changes(db: &Connection, access: &Access, since: &str, limit: usize) -> R
         let (seq, item, id) = row?;
         events.push((seq, item.map_or(Event::Hidden(id), |item| Event::Changed(Box::new(item)))));
     }
-    // Something moved between two visible spaces left one but isn't gone.
+    // Something moved between two visible zones left one but isn't gone.
     let mut query = db.prepare_cached(
         "SELECT t.seq, t.node FROM tombstones t
-         WHERE t.space IN (SELECT value FROM json_each(?1)) AND t.seq > ?2 AND NOT EXISTS (
-             SELECT 1 FROM nodes n WHERE n.id = t.node AND n.space IN (SELECT value FROM json_each(?1)))
+         WHERE t.zone IN (SELECT value FROM json_each(?1)) AND t.seq > ?2 AND NOT EXISTS (
+             SELECT 1 FROM nodes n WHERE n.id = t.node AND n.zone IN (SELECT value FROM json_each(?1)))
          ORDER BY t.seq LIMIT ?3",
     )?;
     let rows = query.query_map((&ids, since, limit as i64 + 1), |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -512,7 +694,7 @@ pub fn in_gone_folder(db: &Connection, access: &Access, item: &Item) -> Result<b
     if item.trashed.is_some() {
         return Ok(false);
     }
-    match path(db, &item.id)?.iter().rev().find(|step| step.trashed) {
+    match path(db, access, &item.id)?.iter().rev().find(|step| step.trashed) {
         Some(folder) => Ok(self::item(db, access, &folder.id)?.hidden),
         None => Ok(false),
     }
@@ -525,13 +707,16 @@ fn changes_of_view(
     db: &Connection, access: &Access, stamp: &str, since: i64, progress: i64, limit: usize,
 ) -> Result<Changes> {
     let old: Option<String> =
-        db.query_row("SELECT spaces FROM views WHERE stamp = ?1", [stamp], |r| r.get(0)).optional()?;
+        db.query_row("SELECT zones FROM views WHERE stamp = ?1", [stamp], |r| r.get(0)).optional()?;
     let old: View = old.and_then(|text| serde_json::from_str(&text).ok()).ok_or(Error::CursorExpired)?;
     // Another role changes what may be done with every single item.
-    let differs = |id: &&String| old.get(*id).is_some_and(|before| *before != access.spaces[*id]);
-    let differing = serde_json::to_string(&access.spaces.keys().filter(differs).collect::<Vec<_>>()).unwrap();
+    let differs = |(id, seen): &(&String, &Seen)| {
+        old.get(*id).is_some_and(|before| Seen { root: seen.root.clone(), ..before.clone() } != **seen)
+    };
+    let differing: Vec<&String> = access.zones.iter().filter(differs).map(|(id, _)| id).collect();
+    let differing = serde_json::to_string(&differing).unwrap();
     let mut query = db.prepare_cached(&format!(
-        "{ITEM} WHERE n.space IN (SELECT value FROM json_each(?1)) AND n.seq > ?2 ORDER BY n.seq LIMIT ?3"
+        "{ITEM} WHERE n.zone IN (SELECT value FROM json_each(?1)) AND n.seq > ?2 ORDER BY n.seq LIMIT ?3"
     ))?;
     let rows = query.query_map((differing, progress, limit as i64), |r| {
         Ok((r.get::<_, i64>("seq")?, shown(access, r)?))
@@ -550,22 +735,45 @@ fn changes_of_view(
         let cursor = format!("{stamp}-{since}-{}-{last}", access.stamp);
         return Ok(Changes { changed, deleted: vec![], cursor, more: true });
     }
-    // What is in a new space gets listed when someone opens it.
-    for id in access.spaces.keys().filter(|id| !old.contains_key(*id)) {
-        changed.push(item(db, access, id)?);
+    // What is in a new one gets listed when someone opens it. One that isn't at
+    // the top is found in the same way.
+    for (id, seen) in &access.zones {
+        let moved = match old.get(id) {
+            Some(before) => before.root != seen.root,
+            None => access.tops[id] == *id,
+        };
+        if !moved {
+            continue;
+        }
+        // With the folders it is in, which may be new as well.
+        for step in path(db, access, id)? {
+            if !changed.iter().any(|item| item.id == step.id)
+                && let Some(item) = Some(item(db, access, &step.id)?).filter(|item| !item.hidden)
+                && !in_gone_folder(db, access, &item)?
+            {
+                changed.push(item);
+            }
+        }
     }
     // A lost one goes with all that was in it, whether or not it still exists.
     let mut deleted: Vec<String> = vec![];
     let mut query = db.prepare_cached(
-        "SELECT node FROM tombstones t WHERE space = ?1 AND seq > ?2 AND NOT EXISTS (
-             SELECT 1 FROM nodes n WHERE n.id = t.node AND n.space IN (SELECT value FROM json_each(?3)))
+        "SELECT node FROM tombstones t WHERE zone = ?1 AND seq > ?2 AND NOT EXISTS (
+             SELECT 1 FROM nodes n WHERE n.id = t.node AND n.zone IN (SELECT value FROM json_each(?3)))
          ORDER BY seq",
     )?;
-    for space in old.into_keys().filter(|id| !access.spaces.contains_key(id)) {
-        for id in query.query_map((&space, since, access.ids()), |r| r.get(0))? {
+    let ids = access.ids();
+    let mut lost = db.prepare_cached(&format!(
+        "{SUBTREE} SELECT down.id FROM down LEFT JOIN nodes n ON n.id = down.id
+         WHERE n.id IS NULL OR n.zone NOT IN (SELECT value FROM json_each(?2))"
+    ))?;
+    for zone in old.into_keys().filter(|id| !access.sees(id)) {
+        for id in query.query_map((&zone, since, &ids), |r| r.get(0))? {
             deleted.push(id?);
         }
-        deleted.extend(subtree(db, &space)?.into_iter().rev());
+        let mut all = lost.query_map((&zone, &ids), |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        all.reverse();
+        deleted.append(&mut all);
     }
     once(&mut deleted);
     remember(db, access)?;
@@ -602,13 +810,16 @@ fn clean_name(name: &str) -> Result<String> {
 /// The name with something added before its extension, and shortened if it
 /// would become too long.
 pub fn with_suffix(name: &str, suffix: &str) -> String {
-    let (stem, extension) = match name.rfind('.') {
-        Some(dot) if dot > 0 && length(&name[dot..]) < 100 => name.split_at(dot),
-        _ => (name, ""),
-    };
-    let mut stem = stem.to_owned();
-    while length(&stem) + length(suffix) + length(extension) > LONGEST_NAME && stem.pop().is_some() {}
-    format!("{stem}{suffix}{extension}")
+    match name.rfind('.') {
+        Some(dot) if dot > 0 && length(&name[dot..]) < 100 => at_end(&name[..dot], &format!("{suffix}{}", &name[dot..])),
+        _ => at_end(name, suffix),
+    }
+}
+
+fn at_end(name: &str, suffix: &str) -> String {
+    let mut name = name.to_owned();
+    while length(&name) + length(suffix) > LONGEST_NAME && name.pop().is_some() {}
+    name + suffix
 }
 
 fn sibling(db: &Connection, access: &Access, parent: &str, name: &str) -> Result<Option<Item>> {
@@ -617,14 +828,21 @@ fn sibling(db: &Connection, access: &Access, parent: &str, name: &str) -> Result
     Ok(query.query_row((parent, name_key(name)), |r| access.item(r)).optional()?.flatten())
 }
 
+/// What has that name there, even if this person can't see it.
+fn taken(db: &Connection, parent: &str, name: &str) -> Result<Option<String>> {
+    let mut query =
+        db.prepare_cached("SELECT id FROM nodes WHERE parent = ?1 AND name_key = ?2 AND trashed_at IS NULL")?;
+    Ok(query.query_row((parent, name_key(name)), |r| r.get(0)).optional()?)
+}
+
 /// `name`, or `name 2`, `name 3` and so on if it is taken.
-fn free_name(db: &Connection, access: &Access, parent: &str, name: &str) -> Result<String> {
-    if sibling(db, access, parent, name)?.is_none() {
+fn free_name(db: &Connection, parent: &str, name: &str) -> Result<String> {
+    if taken(db, parent, name)?.is_none() {
         return Ok(name.to_owned());
     }
     for n in 2..10_000 {
         let candidate = with_suffix(name, &format!(" {n}"));
-        if sibling(db, access, parent, &candidate)?.is_none() {
+        if taken(db, parent, &candidate)?.is_none() {
             return Ok(candidate);
         }
     }
@@ -656,12 +874,12 @@ fn insert(
     details.check()?;
     let (id, now) = (new_id(), now());
     db.execute(
-        "INSERT INTO nodes (id, space, parent, name, name_key, kind, executable, seq, content_rev, meta_rev, created_at,
-             modified_at, attributes)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?8, ?9, ?10, ?11)",
+        "INSERT INTO nodes (id, space, zone, parent, name, name_key, kind, executable, seq, content_rev, meta_rev,
+             created_at, modified_at, attributes)
+         VALUES (?1, ?2, ?12, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?8, ?9, ?10, ?11)",
         params![
-            id, parent.space, parent.id, name, name_key(name), kind.in_db(), executable, next_seq(db)?,
-            details.created.unwrap_or(now), details.modified.unwrap_or(now), details.attributes
+            id, parent.home, parent.id, name, name_key(name), kind.in_db(), executable, next_seq(db)?,
+            details.created.unwrap_or(now), details.modified.unwrap_or(now), details.attributes, parent.zone
         ],
     )?;
     Ok(id)
@@ -717,42 +935,73 @@ impl Patch {
     }
 }
 
+const FIXED: &str = "Only those who can change the folder this is in can move or delete it.";
+const SHARED: &str = "This is shared with others, or something in it is. Only those who may share things, both where it is and there, can move it there.";
+
+/// The zone of the folder that something is in.
+fn zone_around(db: &Connection, item: &Item) -> Result<String> {
+    if !item.is_share {
+        return Ok(item.zone.clone());
+    }
+    Ok(db.query_row("SELECT zone FROM nodes WHERE id = ?1", [&item.within], |r| r.get(0))?)
+}
+
+/// The shared folder that something is in, or else what it is in at the top.
+fn top_of(db: &Connection, access: &Access, item: &Item) -> Result<Item> {
+    destination(db, access, &zone_around(db, item)?).or_else(|_| destination(db, access, &item.space))
+}
+
 pub fn update(db: &Connection, access: &Access, id: &str, patch: &Patch) -> Result<Item> {
     let old = editable(db, access, id)?;
-    if old.kind == Kind::Space {
+    let Some(was_in) = &old.within else {
         return Err(Error::Forbidden("Only an administrator can change a space itself."));
-    }
+    };
     patch.details.check()?;
+    if old.fixed && (patch.parent.is_some() || patch.trashed.is_some()) {
+        return Err(Error::Forbidden(FIXED));
+    }
     let trash = patch.trashed == Some(true) && old.trashed.is_none();
     if trash && patch.only_moves_to_trash() {
         return put_in_trash(db, access, id, false);
     }
     let restoring = old.trashed.is_some() && (patch.trashed == Some(false) || patch.parent.is_some());
-    let was_in = old.parent.as_deref().unwrap();
+    let around = zone_around(db, &old)?;
     let parent = match &patch.parent {
-        Some(parent) => destination(db, access, parent)?,
-        // Its folder may be gone too; then the space itself takes it back.
-        None if restoring => destination(db, access, was_in).or_else(|_| destination(db, access, &old.space))?,
-        None => item(db, access, was_in)?,
+        Some(parent) => destination(db, access, parent)?.place(),
+        // Its folder may be gone too.
+        None if restoring => destination(db, access, was_in).or_else(|_| top_of(db, access, &old))?.place(),
+        None => Place { folder: was_in.clone(), zone: around.clone(), space: old.home.clone() },
     };
-    if path(db, &parent.id)?.iter().any(|step| step.id == id) {
+    if line_of(db, &parent.folder)?.iter().any(|step| step.id == id) {
         return Err(Error::Cycle);
+    }
+    // Or an editor could share a folder elsewhere and then bring it back, or
+    // take one away with its shares and then decide about those.
+    let may_share = access.may_share(&around) && access.may_share(&parent.zone);
+    if around != parent.zone && !may_share && takes_share(db, id)? {
+        return Err(Error::Forbidden(SHARED));
     }
     let target = patch.target.as_deref().map(clean_target).transpose()?;
     if target.is_some() && old.kind != Kind::Link {
         return Err(Error::Invalid("Only a link points somewhere.".into()));
     }
-    let mut name = clean_name(patch.name.as_deref().unwrap_or(&old.name))?;
-    if old.trashed.is_none() || restoring {
-        match sibling(db, access, &parent.id, &name)? {
-            Some(taken) if taken.id != id && restoring => name = free_name(db, access, &parent.id, &name)?,
-            Some(taken) if taken.id != id => return Err(Error::NameTaken(taken.into())),
-            _ => {}
+    let mut name: String = db.query_row("SELECT name FROM nodes WHERE id = ?1", [id], |r| r.get(0))?;
+    if let Some(new) = patch.name.as_deref().map(clean_name).transpose()?
+        && new != old.name
+    {
+        name = new;
+    }
+    if (old.trashed.is_none() || restoring)
+        && let Some(other) = taken(db, &parent.folder, &name)?.filter(|other| other != id)
+    {
+        match item(db, access, &other) {
+            Ok(other) if !restoring => return Err(Error::NameTaken(other.into())),
+            // Whoever renames a shared folder may not see what else is there.
+            Ok(_) | Err(Error::NotFound) => name = free_name(db, &parent.folder, &name)?,
+            Err(e) => return Err(e),
         }
     }
-    if parent.space != old.space {
-        change_space(db, id, &old.space, &parent.space)?;
-    }
+    move_into(db, id, &parent)?;
     db.execute(
         "UPDATE nodes SET parent = ?2, name = ?3, name_key = ?4, executable = ?5, created_at = ?6, modified_at = ?7,
              trashed_at = iif(?8, NULL, trashed_at), trashed_by = iif(?8, NULL, trashed_by),
@@ -761,7 +1010,7 @@ pub fn update(db: &Connection, access: &Access, id: &str, patch: &Patch) -> Resu
              content_rev = iif(?11 IS NULL, content_rev, ?9) WHERE id = ?1",
         params![
             id,
-            parent.id,
+            parent.folder,
             name,
             name_key(&name),
             patch.executable.unwrap_or(old.executable),
@@ -774,13 +1023,17 @@ pub fn update(db: &Connection, access: &Access, id: &str, patch: &Patch) -> Resu
         ],
     )?;
     note_details(db, id)?;
-    if trash { put_in_trash(db, access, id, false) } else { item(db, access, id) }
+    if trash {
+        return put_in_trash(db, access, id, false);
+    }
+    // Where a shared folder shows, and as what, may be different now.
+    if old.is_share { item(db, &Access::of(db, &access.user)?, id) } else { item(db, access, id) }
 }
 
 fn put_in_trash(db: &Connection, access: &Access, id: &str, quietly: bool) -> Result<Item> {
     db.execute(
         "UPDATE nodes SET trashed_at = ?2, trashed_by = ?3, trashed_quietly = ?4, meta_rev = ?5, seq = ?5 WHERE id = ?1",
-        (id, now(), &access.user, quietly, next_seq(db)?),
+        (id, now(), &access.user.id, quietly, next_seq(db)?),
     )?;
     item(db, access, id)
 }
@@ -789,18 +1042,55 @@ fn put_in_trash(db: &Connection, access: &Access, id: &str, quietly: bool) -> Re
 const SUBTREE: &str = "WITH RECURSIVE down(id) AS (
     SELECT ?1 UNION ALL SELECT n.id FROM nodes n JOIN down ON n.parent = down.id) ";
 
+/// The same without what is in the trash there.
+const KEPT: &str = "WITH RECURSIVE down(id) AS (
+    SELECT ?1 UNION ALL SELECT n.id FROM nodes n JOIN down ON n.parent = down.id WHERE n.trashed_at IS NULL) ";
+
 fn subtree(db: &Connection, id: &str) -> Result<Vec<String>> {
     let mut query = db.prepare_cached(&format!("{SUBTREE} SELECT id FROM down"))?;
     Ok(query.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
 }
 
-fn change_space(db: &Connection, id: &str, from: &str, to: &str) -> Result<()> {
-    check_quota(db, to, subtree_size(db, id)?)?;
-    for node in subtree(db, id)? {
-        // Each its own number, so that a page of changes can end anywhere.
-        let seq = next_seq(db)?;
-        db.execute("INSERT INTO tombstones VALUES (?1, ?2, ?3)", (seq, from, &node))?;
-        db.execute("UPDATE nodes SET space = ?2, seq = ?3 WHERE id = ?1", (&node, to, seq))?;
+/// An item and everything below it that is moved takes on the zone and space of
+/// where it goes. Shared folders in it, or itself, stay zones. What was thrown
+/// away in it before stays behind: others may see things where it goes.
+fn move_into(db: &Connection, id: &str, to: &Place) -> Result<()> {
+    let (space, zone, above): (String, String, String) = db.query_row(
+        "SELECT n.space, n.zone, up.zone FROM nodes n JOIN nodes up ON up.id = n.parent WHERE n.id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let around = if zone == id { above } else { zone };
+    if around != to.zone {
+        leave_trash(db, id, &around, None)?;
+    }
+    if space != to.space {
+        check_quota(db, &to.space, subtree_size(db, id)?)?;
+        for node in subtree(db, id)? {
+            db.execute("UPDATE nodes SET space = ?2 WHERE id = ?1", (node, &to.space))?;
+        }
+    }
+    if around != to.zone {
+        let mut query = db.prepare_cached(&format!(
+            "{SUBTREE} SELECT n.id, n.zone FROM down CROSS JOIN nodes n ON n.id = down.id WHERE n.zone NOT IN (SELECT id FROM down)"
+        ))?;
+        let nodes = query.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        change_zone(db, nodes, &to.zone)?;
+    }
+    Ok(())
+}
+
+/// `nodes` come with the zones they are in, folders before what is in them. A
+/// query for them needs `CROSS JOIN`, or SQLite may put them in another order.
+fn change_zone(db: &Connection, mut nodes: Vec<(String, String)>, to: &str) -> Result<()> {
+    nodes.retain(|(_, zone)| zone != to);
+    // Each its own number, so that a page of changes can end anywhere. They go
+    // before their folders and come after them, as Macs want to hear it.
+    for (node, zone) in nodes.iter().rev() {
+        db.execute("INSERT INTO tombstones VALUES (?1, ?2, ?3)", (next_seq(db)?, zone, node))?;
+    }
+    for (node, _) in &nodes {
+        db.execute("UPDATE nodes SET zone = ?2, seq = ?3 WHERE id = ?1", (node, to, next_seq(db)?))?;
     }
     Ok(())
 }
@@ -842,52 +1132,86 @@ pub fn delete(
     db: &Connection, access: &Access, id: &str, base: Option<i64>, seen: Option<i64>, for_good: bool,
 ) -> Result<(Item, Deleted)> {
     let old = editable(db, access, id)?;
-    if old.kind == Kind::Space {
+    if old.within.is_none() {
         return Err(Error::Forbidden("Only an administrator can delete a space."));
+    }
+    if old.fixed {
+        return Err(Error::Forbidden(FIXED));
     }
     if base.is_some_and(|base| base != old.content_rev) {
         return Err(Error::Changed);
     }
-    let above: Vec<String> = path(db, id)?.into_iter().filter(|step| step.trashed).map(|step| step.id).collect();
+    // Others may see something in it, too.
+    let shared = old.shared || holds_share(db, id)?;
+    let above: Vec<String> = line_of(db, id)?.into_iter().filter(|step| step.trashed).map(|step| step.id).collect();
     if !for_good && above.is_empty() && !is_passing(db, &old)? {
         return Ok((put_in_trash(db, access, id, true)?, Deleted::Quietly));
     }
     let mut whose = db.prepare_cached("SELECT trashed_by, trashed_quietly FROM nodes WHERE id = ?1")?;
     let whose = above.iter().map(|id| Ok(whose.query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?));
     let whose: Vec<(Option<String>, bool)> = whose.collect::<Result<_>>()?;
-    if for_good && old.shared && above.is_empty() {
+    if for_good && shared && above.is_empty() {
         return Err(Error::Forbidden("What others can see has to go in the trash first."));
     }
-    if for_good && old.shared && whose.iter().any(|(by, _)| by.as_ref() != Some(&access.user)) {
+    if for_good && shared && whose.iter().any(|(by, _)| by.as_ref() != Some(&access.user.id)) {
         return Err(Error::Forbidden("Only the person who deleted this can delete it for good. After a while it goes by itself."));
     }
     let unseen = old.trashed.is_some() && seen.is_some_and(|seen| seen != old.meta_rev);
-    if !for_good && (unseen || whose.iter().any(|(by, quietly)| *quietly || by.as_ref() != Some(&access.user))) {
+    if !for_good && (unseen || whose.iter().any(|(by, quietly)| *quietly || by.as_ref() != Some(&access.user.id))) {
         // A Mac asks again if it didn't hear the answer, or deletes what it
         // doesn't know to be in the trash already.
         return Ok((old, Deleted::Before));
     }
-    if old.shared {
-        save_from(db, access, &old)?;
+    if shared {
+        // It is still theirs to put back.
+        leave_trash(db, id, &zone_around(db, &old)?, Some(&access.user.id))?;
     }
-    delete_tree(db, id, &old.space)?;
+    delete_tree(db, id)?;
     Ok((old, Deleted::ForGood))
 }
 
-/// Moves what others threw away earlier out of a folder that is to be deleted
-/// for good. It is still theirs to put back.
-fn save_from(db: &Connection, access: &Access, folder: &Item) -> Result<()> {
+fn holds_share(db: &Connection, id: &str) -> Result<bool> {
+    Ok(db.prepare_cached(&format!("{SUBTREE} SELECT 1 FROM down JOIN grants g ON g.folder = down.id"))?.exists([id])?)
+}
+
+/// Whether something shared would move along with it.
+fn takes_share(db: &Connection, id: &str) -> Result<bool> {
+    Ok(db.prepare_cached(&format!("{KEPT} SELECT 1 FROM down JOIN grants g ON g.folder = down.id"))?.exists([id])?)
+}
+
+/// Takes what was thrown away in a folder out of it, except by `user`, without
+/// showing it to anyone who couldn't see it. `around` is the zone the folder is in.
+fn leave_trash(db: &Connection, folder: &str, around: &str, user: Option<&str>) -> Result<()> {
+    let within: HashSet<String> = subtree(db, folder)?.into_iter().collect();
     let mut query = db.prepare_cached(
         "WITH RECURSIVE down(id, theirs) AS (
              SELECT ?1, 0
-             UNION ALL SELECT n.id, n.trashed_at IS NOT NULL AND n.trashed_by IS NOT ?2
+             UNION ALL SELECT n.id, n.trashed_at IS NOT NULL AND (?2 IS NULL OR n.trashed_by IS NOT ?2)
                  FROM nodes n JOIN down ON n.parent = down.id WHERE NOT down.theirs)
-         SELECT id FROM down WHERE theirs",
+         SELECT n.id, iif(n.zone = n.id, up.zone, n.zone) FROM down JOIN nodes n ON n.id = down.id
+         JOIN nodes up ON up.id = n.parent WHERE theirs",
     )?;
-    let theirs = query.query_map((&folder.id, &access.user), |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
-    for id in theirs {
-        db.execute("UPDATE nodes SET parent = ?2, meta_rev = ?3, seq = ?3 WHERE id = ?1", (id, &folder.parent, next_seq(db)?))?;
+    // What moves out can leave things behind in the folder in turn.
+    loop {
+        let theirs = query.query_map((folder, user), |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let theirs: Vec<(String, String)> = theirs.collect::<rusqlite::Result<_>>()?;
+        if theirs.is_empty() {
+            return Ok(());
+        }
+        for (id, zone) in theirs {
+            leave_above(db, &id, folder, if within.contains(&zone) { around } else { &zone })?;
+        }
     }
+}
+
+/// Moves something in the trash to the nearest folder above `folder` that is in this zone.
+fn leave_above(db: &Connection, id: &str, folder: &str, zone: &str) -> Result<()> {
+    let line = line_of(db, folder)?;
+    let to = line.iter().rev().skip(1).find(|step| step.zone == zone);
+    let to = &to.ok_or_else(|| Error::Internal(format!("{folder} is not in zone {zone}")))?.id;
+    let space = db.query_row("SELECT space FROM nodes WHERE id = ?1", [to], |r| r.get(0))?;
+    move_into(db, id, &Place { folder: to.clone(), zone: zone.into(), space })?;
+    db.execute("UPDATE nodes SET parent = ?2, meta_rev = ?3, seq = ?3 WHERE id = ?1", (id, to, next_seq(db)?))?;
     Ok(())
 }
 
@@ -899,7 +1223,7 @@ fn is_passing(db: &Connection, item: &Item) -> Result<bool> {
     Ok(made.is_some_and(|made| made > now() - PASSING))
 }
 
-fn delete_tree(db: &Connection, id: &str, space: &str) -> Result<()> {
+fn delete_tree(db: &Connection, id: &str) -> Result<()> {
     let mut objects = BTreeSet::new();
     let mut held = db.prepare_cached(
         "SELECT object FROM versions WHERE node = ?1 UNION SELECT object FROM uses WHERE node = ?1",
@@ -909,8 +1233,11 @@ fn delete_tree(db: &Connection, id: &str, space: &str) -> Result<()> {
         for object in held.query_map([node], |r| r.get::<_, String>(0))? {
             objects.insert(object?);
         }
-        db.execute("DELETE FROM nodes WHERE id = ?1", [node])?;
-        db.execute("INSERT INTO tombstones VALUES (?1, ?2, ?3)", (next_seq(db)?, space, node))?;
+        let zone: Option<String> =
+            db.query_row("DELETE FROM nodes WHERE id = ?1 RETURNING zone", [node], |r| r.get(0)).optional()?;
+        if let Some(zone) = zone {
+            db.execute("INSERT INTO tombstones VALUES (?1, ?2, ?3)", (next_seq(db)?, zone, node))?;
+        }
     }
     release(db, &objects)
 }
@@ -1039,7 +1366,7 @@ pub struct Committed {
 pub fn answered(db: &Connection, access: &Access, key: &str) -> Result<Option<Committed>> {
     let query = "SELECT item, copy FROM answers WHERE key = ?1 AND user = ?2";
     let found: Option<(String, Option<String>)> =
-        db.query_row(query, (key, &access.user), |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        db.query_row(query, (key, &access.user.id), |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
     let Some((id, copy)) = found else { return Ok(None) };
     let conflict_copy = copy.map(|copy| item(db, access, &copy)).transpose()?;
     Ok(Some(Committed { item: item(db, access, &id)?, conflict_copy }))
@@ -1048,7 +1375,7 @@ pub fn answered(db: &Connection, access: &Access, key: &str) -> Result<Option<Co
 /// Someone's own upload that is complete and in its place in the store.
 pub fn finished_upload(db: &Connection, access: &Access, id: &str) -> Result<NewObject> {
     let query = "SELECT size, hash FROM uploads WHERE id = ?1 AND user = ?2 AND state = 1";
-    let found = db.prepare_cached(query)?.query_row((id, &access.user), |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    let found = db.prepare_cached(query)?.query_row((id, &access.user.id), |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
     // Another save may just have taken it. The client has to send it again.
     let (size, hash) = found.ok_or(Error::UploadGone)?;
     Ok(NewObject { id: id.to_owned(), size, hash })
@@ -1078,7 +1405,7 @@ pub fn check_commit(db: &Connection, access: &Access, commit: &Commit, kind: Kin
         }
         _ => return Err(Error::Invalid("An upload needs an item, or a parent and a name.".into())),
     };
-    check_quota(db, &target.space, size)
+    check_quota(db, &target.home, size)
 }
 
 /// Gives contents their place, with their name and all else about them. `key`
@@ -1128,7 +1455,7 @@ pub fn commit(
     };
     release(db, contents.new.iter().map(|new| &new.id))?;
     let copy = done.conflict_copy.as_ref().map(|copy| &copy.id);
-    db.execute("INSERT INTO answers VALUES (?1, ?2, ?3, ?4, ?5)", (key, &access.user, &done.item.id, copy, now()))?;
+    db.execute("INSERT INTO answers VALUES (?1, ?2, ?3, ?4, ?5)", (key, &access.user.id, &done.item.id, copy, now()))?;
     Ok(done)
 }
 
@@ -1148,8 +1475,8 @@ impl Saving<'_> {
         for object in self.contents.parts.iter().chain([&self.contents.object]) {
             size += db.prepare_cached("SELECT size FROM objects WHERE id = ?1")?.query_row([object], |r| r.get::<_, u64>(0))?;
         }
-        check_quota(db, &parent.space, size)?;
-        let name = free_name(db, access, &parent.id, name)?;
+        check_quota(db, &parent.home, size)?;
+        let name = free_name(db, &parent.id, name)?;
         let id = insert(db, parent, &name, self.contents.kind(), executable.unwrap_or(false), details)?;
         put_version(db, &id, self.contents, self.user, details.modified)?;
         item(db, access, &id)
@@ -1170,7 +1497,7 @@ impl Saving<'_> {
         let (db, access, commit) = (self.db, self.access, self.commit);
         let parent = match &commit.parent {
             Some(parent) => destination(db, access, parent)?,
-            None => destination(db, access, &living_folder(db, item)?)?,
+            None => destination(db, access, &living_folder(db, access, item)?)?,
         };
         let name = clean_name(commit.name.as_deref().unwrap_or(&item.name))?;
         let day = jiff::Zoned::now().date();
@@ -1195,14 +1522,14 @@ impl Saving<'_> {
             details: commit.details.clone(),
             ..Patch::default()
         };
-        let gone = path(db, &item.id)?.iter().any(|step| step.trashed);
+        let gone = is_gone(db, &item.id)?;
         if commit.trashed {
             patch.trashed = (!gone).then_some(true);
         } else if gone {
-            let parent = patch.parent.take().map_or_else(|| living_folder(db, item), Ok)?;
+            let parent = patch.parent.take().map_or_else(|| living_folder(db, access, item), Ok)?;
             let name = clean_name(patch.name.as_deref().unwrap_or(&item.name))?;
             if item.parent.as_ref() != Some(&parent) || item.trashed.is_some() {
-                patch.name = Some(free_name(db, access, &parent, &name)?);
+                patch.name = Some(free_name(db, &parent, &name)?);
             }
             (patch.parent, patch.trashed) = (Some(parent), Some(false));
         }
@@ -1214,8 +1541,8 @@ impl Saving<'_> {
 }
 
 /// The nearest folder above an item that isn't in the trash.
-fn living_folder(db: &Connection, item: &Item) -> Result<String> {
-    let mut above = path(db, &item.id)?;
+fn living_folder(db: &Connection, access: &Access, item: &Item) -> Result<String> {
+    let mut above = path(db, access, &item.id)?;
     above.pop();
     let living = above.iter().position(|step| step.trashed).unwrap_or(above.len());
     above.truncate(living);
@@ -1373,8 +1700,8 @@ pub fn create_space(db: &Connection, name: &str, owner: Option<&str>, quota: Opt
     let (id, name, now) = (new_id(), clean_name(name)?, now());
     db.execute("INSERT INTO spaces VALUES (?1, ?2, ?3, ?4)", (&id, owner, quota, now))?;
     db.execute(
-        "INSERT INTO nodes (id, space, parent, name, name_key, kind, seq, created_at, modified_at)
-         VALUES (?1, ?1, NULL, ?2, ?3, 'folder', ?4, ?5, ?5)",
+        "INSERT INTO nodes (id, space, zone, parent, name, name_key, kind, seq, created_at, modified_at)
+         VALUES (?1, ?1, ?1, NULL, ?2, ?3, 'folder', ?4, ?5, ?5)",
         (&id, &name, name_key(&name), next_seq(db)?, now),
     )?;
     Ok(id)
@@ -1394,7 +1721,7 @@ pub fn delete_space(db: &Connection, id: &str) -> Result<()> {
     if owner.is_some() {
         return Err(Error::Forbidden("A personal space goes with its owner."));
     }
-    delete_tree(db, id, id)?;
+    delete_tree(db, id)?;
     db.execute("DELETE FROM spaces WHERE id = ?1", [id])?;
     Ok(())
 }
@@ -1403,12 +1730,11 @@ pub fn delete_space(db: &Connection, id: &str) -> Result<()> {
 
 /// Deletes what has been in the trash since before `before`.
 pub fn empty_old_trash(db: &Connection, before: i64) -> Result<usize> {
-    let mut query = db.prepare("SELECT id, space FROM nodes WHERE trashed_at < ?1")?;
-    let old: Vec<(String, String)> =
-        query.query_map([before], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-    for (id, space) in &old {
+    let mut query = db.prepare("SELECT id FROM nodes WHERE trashed_at < ?1")?;
+    let old: Vec<String> = query.query_map([before], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    for id in &old {
         // One may have been inside another, and gone with it.
-        delete_tree(db, id, space)?;
+        delete_tree(db, id)?;
     }
     Ok(old.len())
 }
@@ -1465,21 +1791,21 @@ mod tests {
                 .run_blocking(|tx| {
                     for user in [&ann, &bob] {
                         tx.execute(
-                            "INSERT INTO users VALUES (?1, ?1, ?2, '', '[]', 0, 0, 0)",
+                            "INSERT INTO users VALUES (?1, ?1, ?2, '', '[\"team\"]', 0, 0, 0)",
                             (&user.id, &user.name),
                         )?;
                     }
                     let own = create_space(tx, "Ann", Some("ann"), None)?;
                     create_space(tx, "Bob", Some("bob"), None)?;
                     let team = create_space(tx, "Team", None, Some(1000))?;
-                    tx.execute("INSERT INTO members VALUES (?1, 'group', 'team', 'editor')", [&team])?;
+                    tx.execute("INSERT INTO grants VALUES (?1, 'group', 'team', 'editor', 0, NULL)", [&team])?;
                     Ok((own, team))
                 })
                 .unwrap();
             Self { _dir: dir, db, ann, bob, own, team }
         }
 
-        fn as_user<T>(&self, user: &User, work: impl FnOnce(&Connection, &Access) -> Result<T>) -> Result<T> {
+        pub fn as_user<T>(&self, user: &User, work: impl FnOnce(&Connection, &Access) -> Result<T>) -> Result<T> {
             self.db.run_blocking(|tx| work(tx, &Access::of(tx, user)?))
         }
 
@@ -1567,7 +1893,7 @@ mod tests {
     fn viewers_only_view() {
         let w = World::new();
         let file = w.file(&w.team, "plan");
-        w.db.run_blocking(|tx| Ok(tx.execute("UPDATE members SET role = 'viewer'", ())?)).unwrap();
+        w.db.run_blocking(|tx| Ok(tx.execute("UPDATE grants SET role = 'viewer'", ())?)).unwrap();
         assert_eq!(w.bob(|db, a| item(db, a, &file.id)).unwrap().role, Role::Viewer);
         assert!(matches!(w.bob(|db, a| update(db, a, &file.id, &trashed(true))), Err(Error::Forbidden(_))));
         assert!(matches!(w.bob(|db, a| delete(db, a, &file.id, None, None, true)), Err(Error::Forbidden(_))));
@@ -1859,7 +2185,7 @@ mod tests {
     }
 
     /// Follows the feed in pages of `limit`, as a client does.
-    fn follow(w: &World, user: &User, mut since: String, limit: usize) -> (Vec<String>, Vec<String>) {
+    pub fn follow(w: &World, user: &User, mut since: String, limit: usize) -> (Vec<String>, Vec<String>) {
         let (mut changed, mut deleted) = (vec![], vec![]);
         loop {
             let page = w.as_user(user, |db, a| changes(db, a, &since, limit)).unwrap();
@@ -1959,8 +2285,8 @@ mod tests {
         for limit in [1, 3, 8, 100] {
             let start = w.bob(cursor).unwrap();
             // Lost, along with something else happening.
-            set("DELETE FROM members");
-            let bobs: String = w.bob(|_, a| Ok(a.spaces.keys().next().unwrap().clone())).unwrap();
+            set("DELETE FROM grants");
+            let bobs: String = w.bob(|_, a| Ok(a.zones.keys().next().unwrap().clone())).unwrap();
             let other = w.as_user(&w.bob, |db, a| create_folder(db, a, &bobs, &format!("{limit}"), &Details::default())).unwrap();
             let (changed, mut deleted) = follow(&w, &w.bob, start, limit);
             let mut all: Vec<_> = files.iter().chain([&w.team]).cloned().collect();
@@ -1969,35 +2295,35 @@ mod tests {
             assert_eq!((changed, deleted), (vec![other.id], all));
             // Gained: only the space itself, as nobody has looked inside.
             let without = w.bob(cursor).unwrap();
-            set(&format!("INSERT INTO members VALUES ('{}', 'group', 'team', 'viewer')", w.team));
+            set(&format!("INSERT INTO grants VALUES ('{}', 'group', 'team', 'viewer', 0, NULL)", w.team));
             assert_eq!(follow(&w, &w.bob, without, limit), (vec![w.team.clone()], vec![]));
             // Another role: everything in it.
             let viewer = w.bob(cursor).unwrap();
-            set("UPDATE members SET role = 'editor'");
+            set("UPDATE grants SET role = 'editor'");
             let (mut changed, deleted) = follow(&w, &w.bob, viewer.clone(), limit);
             let mut all: Vec<_> = files.iter().chain([&w.team]).cloned().collect();
             (changed.sort(), all.sort());
             assert_eq!((changed, deleted), (all, vec![]));
             // There and back between two questions is no change.
-            set("UPDATE members SET role = 'viewer'");
+            set("UPDATE grants SET role = 'viewer'");
             assert_eq!(follow(&w, &w.bob, viewer, limit), (vec![], vec![]));
-            set("UPDATE members SET role = 'editor'");
+            set("UPDATE grants SET role = 'editor'");
         }
         // What Bob threw away there leaves his trash too.
         let binned = w.file(&w.team, "binned").id;
         w.bob(|db, a| update(db, a, &binned, &trashed(true))).unwrap();
         let before = w.bob(cursor).unwrap();
-        set("DELETE FROM members");
+        set("DELETE FROM grants");
         let deleted = follow(&w, &w.bob, before, 9).1;
         assert!(deleted.contains(&w.team) && deleted.contains(&binned));
-        set(&format!("INSERT INTO members VALUES ('{}', 'group', 'team', 'viewer')", w.team));
+        set(&format!("INSERT INTO grants VALUES ('{}', 'group', 'team', 'viewer', 0, NULL)", w.team));
         // Lost again halfway through hearing about it.
-        set("UPDATE members SET role = 'viewer'");
+        set("UPDATE grants SET role = 'viewer'");
         let viewer = w.bob(cursor).unwrap();
-        set("UPDATE members SET role = 'editor'");
+        set("UPDATE grants SET role = 'editor'");
         let half = w.bob(|db, a| changes(db, a, &viewer, 3)).unwrap();
         assert!(half.more && half.changed.len() == 3);
-        set("DELETE FROM members");
+        set("DELETE FROM grants");
         let mut all: Vec<_> = files.iter().chain([&w.team, &binned]).cloned().collect();
         all.sort();
         let (changed, mut deleted) = follow(&w, &w.bob, half.cursor, 3);

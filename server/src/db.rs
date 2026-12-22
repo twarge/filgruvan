@@ -220,7 +220,49 @@ CREATE TABLE answers (
 ) WITHOUT ROWID;
 ";
 
-const VERSION: i64 = 3;
+/// What version 4 added: sharing any folder, not only spaces, and groups made
+/// here. See docs/sharing.md.
+const SHARING: &str = "
+-- The nearest shared folder at or above a node, else its space. It decides who
+-- sees the node; the space is where it lives, and whose quota it counts for.
+ALTER TABLE nodes ADD COLUMN zone TEXT NOT NULL DEFAULT '';
+UPDATE nodes SET zone = space;
+CREATE INDEX nodes_by_zone ON nodes(zone, seq);
+DROP INDEX nodes_by_change;
+CREATE INDEX nodes_by_space ON nodes(space);
+ALTER TABLE tombstones RENAME COLUMN space TO zone;
+ALTER TABLE views RENAME COLUMN spaces TO zones;  -- JSON: id -> what may be done in it
+
+CREATE TABLE grants (
+    folder TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,  -- or a space
+    kind TEXT NOT NULL CHECK (kind IN ('user', 'group', 'local')),
+    principal TEXT NOT NULL,           -- a user's id, a name of a group in Pocket ID, or a team's id
+    role TEXT NOT NULL CHECK (role IN ('viewer', 'editor')),
+    created_at INTEGER NOT NULL,
+    created_by TEXT,
+    PRIMARY KEY (folder, kind, principal)
+) WITHOUT ROWID;
+CREATE INDEX grants_by_principal ON grants(kind, principal);
+INSERT INTO grants SELECT m.space, m.kind, m.principal, m.role, s.created_at, NULL
+    FROM members m JOIN spaces s ON s.id = m.space;
+DROP TABLE members;
+
+-- Groups that administrators make here, besides those from Pocket ID.
+CREATE TABLE teams (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    name_key TEXT NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE team_members (
+    team TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (team, user)
+) WITHOUT ROWID;
+CREATE INDEX team_members_by_user ON team_members(user);
+";
+
+const VERSION: i64 = 4;
 
 /// Names are compared as a Mac's file system does since version 3. Two that
 /// were different until then may now be the same.
@@ -277,6 +319,7 @@ impl Db {
                 tx.execute_batch(SCHEMA)?;
                 tx.execute_batch(HISTORY)?;
                 tx.execute_batch(WHOLE)?;
+                tx.execute_batch(SHARING)?;
                 tx.pragma_update(None, "user_version", VERSION)?;
                 for (key, value) in [("store", store), ("epoch", &new_id())] {
                     tx.execute("INSERT INTO meta VALUES (?1, ?2)", (key, value))?;
@@ -299,6 +342,13 @@ impl Db {
                 tx.pragma_update(None, "user_version", 3)?;
                 tx.commit()?;
                 version = 3;
+            }
+            if version == 3 {
+                let tx = connection.transaction()?;
+                tx.execute_batch(SHARING)?;
+                tx.pragma_update(None, "user_version", 4)?;
+                tx.commit()?;
+                version = 4;
             }
             let seq = if version == VERSION { seq(&connection)? } else { -1 };
             Ok::<_, rusqlite::Error>((connection, seq))

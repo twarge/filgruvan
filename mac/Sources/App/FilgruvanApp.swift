@@ -39,6 +39,14 @@ struct FilgruvanApp: App {
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .handlesExternalEvents(matching: [])
+
+        Window("Share", id: "share") {
+            ShareView().environment(servers)
+        }
+        .windowResizability(.contentSize)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .handlesExternalEvents(matching: [])
     }
 }
 
@@ -62,9 +70,10 @@ private struct MenuBarLabel: View {
                 if servers.all.isEmpty, servers.problem == nil { show("account", openWindow) }
             }
             .onChange(of: servers.past?.turn, initial: true) {
-                guard servers.past != nil else { return }
-                openWindow(id: "history")
-                NSApp.activate()
+                if servers.past != nil { show("history", openWindow) }
+            }
+            .onChange(of: servers.toShare?.turn, initial: true) {
+                if servers.toShare != nil { show("share", openWindow) }
             }
     }
 }

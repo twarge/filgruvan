@@ -41,11 +41,19 @@
 			</dict>
 			<dict>
 				<key>NSExtensionFileProviderActionActivationRule</key>
+				<string>SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.typeIdentifier == "public.folder" AND $item.userInfo.share != "no").@count == 1</string>
+				<key>NSExtensionFileProviderActionIdentifier</key>
+				<string>com.twarge.filgruvan.share</string>
+				<key>NSExtensionFileProviderActionName</key>
+				<string>Share with…</string>
+			</dict>
+			<dict>
+				<key>NSExtensionFileProviderActionActivationRule</key>
 				<string>SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO).@count == 1</string>
 				<key>NSExtensionFileProviderActionIdentifier</key>
 				<string>com.twarge.filgruvan.show</string>
 				<key>NSExtensionFileProviderActionName</key>
-				<string>Versions and Sharing…</string>
+				<string>Open on the Web</string>
 			</dict>
 			<dict>
 				<key>NSExtensionFileProviderActionActivationRule</key>

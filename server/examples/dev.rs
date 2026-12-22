@@ -16,7 +16,8 @@ async fn main() -> Result<(), String> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(std::env::args().nth(1).unwrap_or("target/dev".into()));
     let port: u16 = std::env::args().nth(2).map_or(Ok(8443), |p| p.parse()).map_err(|_| "That isn’t a port.")?;
     let people: &[(&str, &[&str])] =
-        &[("Ann Berg", &["filgruvan-users", "filgruvan-admins"]), ("Bob Lind", &["filgruvan-users", "design"]), ("Eve Strand", &["family"])];
+        &[("Ann Berg", &["filgruvan-users", "filgruvan-admins"]), ("Bob Lind", &["filgruvan-users", "design"]),
+          ("Cleo Dahl", &["filgruvan-users"]), ("Eve Strand", &["family"])];
     let idp = idp::Idp::start(port + 1, people).await;
     fs::create_dir_all(dir.join("nas")).map_err(|e| e.to_string())?;
     fs::write(dir.join("secret"), idp::SECRET).map_err(|e| e.to_string())?;

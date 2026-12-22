@@ -1,0 +1,101 @@
+import Foundation
+import Observation
+
+/// A person or a group, as the server lists them to choose from.
+struct Person: Codable, Sendable, Hashable, Identifiable {
+    enum Kind: String, Codable, Sendable { case user, group, local }
+    let kind: Kind
+    let principal: String
+    let name: String
+    /// An email address.
+    var detail: String?
+
+    var id: String { "\(kind) \(principal)" }
+    var symbol: String { kind == .user ? "person" : "person.2" }
+    /// Tells a group from a person in one list.
+    var more: String { detail.flatMap { $0.isEmpty ? nil : $0 } ?? [.group: "Group in Pocket ID", .local: "Group"][kind] ?? "" }
+}
+
+/// Who can see a folder, as far as the one who asks may know.
+struct Shares: Decodable, Sendable {
+    struct Grant: Decodable, Sendable, Identifiable {
+        let kind: Person.Kind, principal: String, name: String, role: Item.Role
+        /// The folder above that gives this.
+        let through: String?
+
+        var person: Person { Person(kind: kind, principal: principal, name: name) }
+        var id: String { "\(person.id) \(through ?? "")" }
+    }
+    struct Home: Decodable, Sendable { let owner: String?, name: String }
+
+    let canShare: Bool
+    let home: Home
+    let grants: [Grant]
+    let inherited: [Grant]
+}
+
+/// The folder in the sharing window. Each change counts at once.
+@MainActor @Observable
+final class Sharing {
+    let server: Server
+    private(set) var folder: Item?
+    private(set) var shares: Shares?
+    /// Those that fit `text` and don't have access yet. None before asking.
+    private(set) var found: [Person]?
+    private(set) var hasLeft = false
+    private(set) var problem: String?
+    var text = ""
+    var role = Item.Role.viewer
+
+    init(server: Server) { self.server = server }
+
+    func open(_ id: String) async {
+        await work {
+            let folder = try await server.call("GET", "/api/items/\(id)", as: Item.self)
+            self.folder = folder
+            guard folder.canShare != nil else {
+                throw Problem(status: 0, code: "old", message: "This server can’t share folders yet. It needs a newer version of Filgruvan.")
+            }
+            shares = try await server.call("GET", "/api/items/\(id)/sharing", as: Shares.self)
+        }
+    }
+
+    /// Looks for people and groups, once no more is typed for a moment.
+    func look() async {
+        let text = text.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return found = nil }
+        await work {
+            try await Task.sleep(for: .milliseconds(200))
+            let all = try await server.call("GET", "/api/people", query: ["q": text], as: [Person].self)
+            try Task.checkCancellation()
+            found = all.filter { one in one.principal != shares?.home.owner && shares?.grants.contains { $0.person.id == one.id } != true }
+        }
+    }
+
+    func share(with person: Person) async {
+        (text, found) = ("", nil)
+        await set(person, role)
+    }
+
+    /// With no role, it is no longer shared with them.
+    func set(_ person: Person, _ role: Item.Role?) async {
+        struct Change: Encodable { let kind: Person.Kind, principal: String, role: Item.Role? }
+        guard let folder else { return }
+        await work {
+            let change = Change(kind: person.kind, principal: person.principal, role: role)
+            let now = try await server.call("PUT", "/api/items/\(folder.id)/sharing", body: change, as: Shares?.self)
+            (shares, hasLeft) = (now ?? shares, now == nil)
+        }
+    }
+
+    private func work(_ work: () async throws -> Void) async {
+        do {
+            try await work()
+            problem = nil
+        } catch is CancellationError {
+        } catch URLError.cancelled {
+        } catch {
+            problem = error is URLError ? "The server can’t be reached." : error.localizedDescription
+        }
+    }
+}

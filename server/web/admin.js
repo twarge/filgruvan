@@ -2,6 +2,7 @@
 
 import { api, attempt, button, confirm, count, date, dialog, empty, h, icon, menu, meter, quiet, size, toast } from "./ui.js";
 import { loadSpaces, render, state, toggle } from "./app.js";
+import { face, roles, sort } from "./share.js";
 
 const GB = 1e9;
 const page = (title, actions, ...body) => ({ title, keep: true, body: h("div", {}, h("div", { className: "bar" }, toggle(), h("h1", { className: "grow" }, title), actions), body) });
@@ -61,9 +62,10 @@ const setLimit = async (space, name, quota) => {
 };
 
 export async function people() {
-  const users = await api("GET", "/api/admin/users");
+  const [users, { local }] = await Promise.all([api("GET", "/api/admin/users"), api("GET", "/api/admin/groups")]);
+  const groupsOf = (user) => [...user.groups, ...local.filter((g) => g.members.includes(user.id)).map((g) => g.name)].join(", ");
   const remove = async (user) => {
-    if (await confirm(`Remove ${user.name}?`, `This deletes their own space, ${size(user.used)} in all, and signs out their devices. What they added to shared spaces stays. To keep them from signing in again, remove them from the group in Pocket ID.`, "Remove and delete files"))
+    if (await confirm(`Remove ${user.name}?`, `This deletes their own space, ${size(user.used)} in all, for everyone they shared folders in it with, and signs out their devices. What they added to other people’s folders and to shared spaces stays. To keep them from signing in again, remove them from the group in Pocket ID.`, "Remove and delete files"))
       await attempt(() => api("DELETE", `/api/admin/users/${user.id}`)), render();
   };
   return page("People", null,
@@ -71,7 +73,7 @@ export async function people() {
     h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", { className: "w-mid" }, "Groups"), h("th", { className: "w-date" }, "Last seen"), h("th", { className: "w-mid end" }, "Own files"), h("th", { className: "act" }))),
       h("tbody", {}, users.map((user) => h("tr", {},
         h("td", {}, user.name, " ", user.is_admin && h("span", { className: "tag red" }, "Administrator"), " ", h("span", { className: "soft" }, user.email)),
-        h("td", { className: "w-mid soft", title: user.groups.join(", ") }, user.groups.join(", ")), h("td", { className: "w-date soft" }, date(user.seen)),
+        h("td", { className: "w-mid soft", title: groupsOf(user) }, groupsOf(user)), h("td", { className: "w-date soft" }, date(user.seen)),
         h("td", { className: "w-mid end num soft" }, used(user.used, user.quota)),
         h("td", { className: "act" }, quiet(`Actions for ${user.name}`, "more", (e) => menu(e.currentTarget, [
           user.space && ["Storage limit…", "gauge", () => setLimit(user.space, user.name, user.quota)],
@@ -79,10 +81,10 @@ export async function people() {
 }
 
 export async function spaces() {
-  const [{ spaces, groups }, users] = await Promise.all([api("GET", "/api/admin/spaces"), api("GET", "/api/admin/users")]);
+  const [{ spaces, groups, teams }, users] = await Promise.all([api("GET", "/api/admin/spaces"), api("GET", "/api/admin/users")]);
   const refresh = async () => { await loadSpaces(); render(); };
   const edit = async (space) => {
-    const result = await editor(space, groups, users);
+    const result = await editor(space, groups, teams, users);
     if (!result) return;
     await attempt(async () => {
       if (!space) return api("POST", "/api/admin/spaces", result);
@@ -106,7 +108,7 @@ export async function spaces() {
         ["Name and sharing…", "people", () => edit(space)], ["Storage limit…", "gauge", () => setLimit(space.id, space.name, space.quota)], null, ["Delete…", "trash", () => remove(space), true]]))))))));
 }
 
-const editor = (space, groups, users) => dialog((close) => {
+const editor = (space, groups, teams, users) => dialog((close) => {
   let members = space ? space.members.map((m) => ({ ...m })) : [];
   const name = h("input", { type: "text", value: space?.name ?? "", required: true, maxLength: 255, autofocus: true });
   const list = h("div", { className: "versions" });
@@ -114,23 +116,71 @@ const editor = (space, groups, users) => dialog((close) => {
     const has = (kind, id) => members.some((m) => m.kind === kind && m.principal === id);
     const add = h("select", { "aria-label": "Share with", onchange: () => {
       const [kind, ...rest] = add.value.split(":"), principal = rest.join(":");
-      members.push({ kind, principal, role: "editor", name: kind === "user" ? users.find((u) => u.id === principal).name : principal });
+      const known = { user: users, local: teams }[kind]?.find((x) => x.id === principal);
+      members.push({ kind, principal, role: "editor", name: known?.name ?? principal });
       draw();
     } }, h("option", { value: "" }, "Add a group or person…"),
     h("optgroup", { label: "Groups in Pocket ID" }, groups.filter((g) => !has("group", g)).map((g) => h("option", { value: `group:${g}` }, g))),
+    h("optgroup", { label: "Groups made here" }, teams.filter((t) => !has("local", t.id)).map((t) => h("option", { value: `local:${t.id}` }, t.name))),
     h("optgroup", { label: "People" }, users.filter((u) => !has("user", u.id)).map((u) => h("option", { value: `user:${u.id}` }, u.name))));
-    list.replaceChildren(...members.map((m) => {
-      const role = h("select", { "aria-label": `What ${m.name} can do`, onchange: () => { m.role = role.value; } }, h("option", { value: "editor" }, "Can edit"), h("option", { value: "viewer" }, "Can view"));
-      role.value = m.role;
-      return h("div", {}, icon(m.kind === "group" ? "people" : "home"), h("span", { className: "grow" }, m.name, m.kind === "group" && h("span", { className: "soft" }, " group")), role,
-        quiet(`Stop sharing with ${m.name}`, "close", () => { members = members.filter((x) => x !== m); draw(); }));
-    }), h("div", {}, add));
+    list.replaceChildren(...members.map((m) => h("div", {}, face(m.kind), h("span", { className: "grow cut" }, m.name, " ", h("span", { className: "soft" }, sort(m.kind))),
+      roles(m.role, `What ${m.name} can do`, (role) => { m.role = role; }),
+      quiet(`Stop sharing with ${m.name}`, "close", () => { members = members.filter((x) => x !== m); draw(); }))), h("div", {}, add));
   };
   draw();
   return h("form", { onsubmit: (e) => { e.preventDefault(); if (name.value.trim()) close({ name: name.value.trim(), members }); } },
     h("h2", {}, space ? `Edit “${space.name}”` : "New shared space"), h("label", { className: "field" }, "Name", name),
-    h("div", {}, h("b", {}, "Shared with"), h("p", { className: "soft" }, "Groups follow Pocket ID: whoever joins or leaves one gains or loses the space within the hour."), h("br"), list),
+    h("div", {}, h("b", {}, "Shared with"), h("p", { className: "soft" }, "Groups in Pocket ID are followed: whoever joins or leaves one gains or loses the space within the hour."), h("br"), list),
     h("div", { className: "buttons" }, button("Cancel", () => close()), h("button", { className: "button main" }, space ? "Save" : "Create")));
+});
+
+/** Every folder that people share. Administrators see that, not what is in it. */
+export async function shares() {
+  const all = await api("GET", "/api/admin/shares");
+  const end = async (s) => {
+    if (await confirm(`Stop sharing “${s.folder_name}” with ${s.name}?`, `They lose access at once. The folder stays with ${s.home.name}.`, "Stop sharing"))
+      await attempt(() => api("DELETE", `/api/admin/shares/${s.folder}?kind=${s.kind}&principal=${encodeURIComponent(s.principal)}`)), render();
+  };
+  if (!all.length) return page("Shared folders", null, empty("No shared folders", "Folders that people share with each other show up here."));
+  return page("Shared folders", null, h("p", { className: "soft" }, "You see who shares what, but not what is in it."), h("br"), h("table", {},
+    h("thead", {}, h("tr", {}, h("th", {}, "Folder"), h("th", { className: "w-small" }, "Of"), h("th", {}, "Shared with"), h("th", { className: "w-small hide" }, "Role"), h("th", { className: "w-date" }, "Since"), h("th", { className: "act" }))),
+    h("tbody", {}, all.map((s) => h("tr", {}, h("td", {}, h("div", { className: "name" }, icon("folder", "folder"), h("span", { className: "cut", title: s.folder_name }, s.folder_name))),
+      h("td", { className: "w-small soft", title: s.home.name }, s.home.name), h("td", { title: sort(s.kind) ?? "" }, h("div", { className: "name" }, face(s.kind), h("span", { className: "cut" }, s.name))),
+      h("td", { className: "w-small soft hide" }, s.role === "editor" ? "Can edit" : "Can view"), h("td", { className: "w-date soft", title: s.by ? `Shared by ${s.by}` : "" }, date(s.since)),
+      h("td", { className: "act" }, quiet(`Stop sharing ${s.folder_name} with ${s.name}`, "close", () => end(s))))))));
+}
+
+export async function groups() {
+  const [{ local, provider }, users] = await Promise.all([api("GET", "/api/admin/groups"), api("GET", "/api/admin/users")]);
+  const names = (members) => users.filter((u) => members.includes(u.id)).map((u) => u.name).join(", ") || "Nobody";
+  const edit = async (group) => {
+    const result = await groupEditor(group, users);
+    if (result) await attempt(() => group ? api("PUT", `/api/admin/groups/${group.id}`, result) : api("POST", "/api/admin/groups", result)), await loadSpaces(), render();
+  };
+  const remove = async (group) => {
+    if (await confirm(`Delete “${group.name}”?`, "Whatever is shared with this group is no longer shared with the people in it. No files are deleted.", "Delete group"))
+      await attempt(() => api("DELETE", `/api/admin/groups/${group.id}`)), await loadSpaces(), render();
+  };
+  const table = (head, rows) => h("table", {}, h("thead", {}, h("tr", {}, h("th", { className: "w-mid" }, head), h("th", {}, "People"), h("th", { className: "act" }))), h("tbody", {}, rows));
+  return page("Groups", button("New group", () => edit(null), { icon: "plus", kind: "main" }),
+    local.length ? table("Made here", local.map((g) => h("tr", {}, h("td", {}, h("div", { className: "name" }, icon("people"), h("button", { type: "button", onclick: () => edit(g) }, g.name))),
+      h("td", { className: "soft", title: names(g.members) }, names(g.members)),
+      h("td", { className: "act" }, quiet(`Actions for ${g.name}`, "more", (e) => menu(e.currentTarget, [["Name and people…", "people", () => edit(g)], null, ["Delete…", "trash", () => remove(g), true]]))))))
+      : h("p", { className: "soft" }, "No groups made here yet. Folders and spaces can be shared with a group, and everyone in it gets them."), h("br"), h("br"),
+    table("In Pocket ID", provider.map((name) => h("tr", {}, h("td", {}, h("div", { className: "name" }, icon("people"), h("span", { className: "cut" }, name))), h("td", { className: "soft" }, names(users.filter((u) => u.groups.includes(name)).map((u) => u.id))), h("td")))), h("br"),
+    h("p", { className: "soft" }, "Who is in these is decided in Pocket ID. They appear here once someone in them has signed in."));
+}
+
+const groupEditor = (group, users) => dialog((close) => {
+  const members = new Set(group?.members);
+  const name = h("input", { type: "text", value: group?.name ?? "", required: true, maxLength: 255, autofocus: true });
+  const list = h("div", { className: "versions" }, users.map((u) => {
+    const box = h("input", { type: "checkbox", checked: members.has(u.id), onchange: () => box.checked ? members.add(u.id) : members.delete(u.id) });
+    return h("div", {}, h("label", { className: "row grow" }, box, h("span", { className: "cut" }, u.name, " ", h("span", { className: "soft" }, u.email))));
+  }));
+  return h("form", { onsubmit: (e) => { e.preventDefault(); if (name.value.trim()) close({ name: name.value.trim(), members: [...members] }); } },
+    h("h2", {}, group ? `Edit “${group.name}”` : "New group"), h("label", { className: "field" }, "Name", name), h("div", {}, h("b", {}, "People"), list),
+    h("div", { className: "buttons" }, button("Cancel", () => close()), h("button", { className: "button main" }, group ? "Save" : "Create")));
 });
 
 function sessionTable(sessions, withPerson) {
@@ -151,6 +201,7 @@ export const myDevices = async () => page("Your devices", null,
   h("p", { className: "soft" }, "Every Mac and browser signed in as you. Sign out any you don’t recognize."), h("br"), sessionTable(await api("GET", "/api/sessions"), false));
 
 const DONE = {
+  share: "Shared", unshare: "Ended a share", create_group: "Made a group", change_group: "Changed a group", delete_group: "Deleted a group",
   sign_in: "Signed in", sign_out: "Signed out", sign_in_refused: "Was refused", session_ended: "Session ended", end_session: "Signed out a device",
   download: "Downloaded", trash: "Moved to trash", restore: "Put back", delete: "Deleted for good", empty_trash: "Emptied the trash", restore_version: "Restored a version", restore_past: "Restored from history",
   create_space: "Made a space", rename_space: "Renamed a space", share_space: "Changed sharing", set_quota: "Changed a limit", delete_space: "Deleted a space", delete_user: "Removed a person", back_up: "Backed up",

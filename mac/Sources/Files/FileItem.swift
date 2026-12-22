@@ -36,7 +36,8 @@ final class FileItem: NSObject, NSFileProviderItem, Sendable {
 
     var capabilities: NSFileProviderItemCapabilities {
         guard item.role == .editor else { return .allowsReading }
-        if item.kind == .space { return [.allowsReading, .allowsWriting] }
+        if item.kind == .space { return item.isShare == true ? [.allowsReading, .allowsWriting, .allowsRenaming] : [.allowsReading, .allowsWriting] }
+        if item.fixed == true { return [.allowsReading, .allowsWriting, .allowsRenaming] }
         return [.allowsReading, .allowsWriting, .allowsReparenting, .allowsRenaming, .allowsTrashing, .allowsDeleting]
     }
 
@@ -55,7 +56,7 @@ final class FileItem: NSObject, NSFileProviderItem, Sendable {
     var itemVersion: NSFileProviderItemVersion {
         NSFileProviderItemVersion(
             contentVersion: Data("\(item.contentRev)".utf8),
-            metadataVersion: Data("\(item.metaRev).\(item.contentRev).\(item.role).\(item.shared)".utf8))
+            metadataVersion: Data("\(item.metaRev).\(item.contentRev).\(item.role).\(item.shared)\(item.canShare == true ? ".share" : "")\(item.fixed == true ? ".fixed" : "")".utf8))
     }
 
     static func revision(of version: NSFileProviderItemVersion) -> Int64? {
@@ -79,6 +80,8 @@ final class FileItem: NSObject, NSFileProviderItem, Sendable {
     /// stay, and “Remove Download” fails.
     var contentPolicy: NSFileProviderContentPolicy { .inherited }
     var isShared: Bool { item.shared }
+    /// For the rule in Info.plist that decides where Finder offers to share.
+    var userInfo: [AnyHashable: Any]? { item.canShare.map { ["share": $0 ? "yes" : "no"] } }
     var isUploaded: Bool { true }
 }
 
@@ -100,8 +103,9 @@ final class Container: NSObject, NSFileProviderItem, Sendable {
     }
     /// Files come when they are opened, and may go when space runs low.
     var contentPolicy: NSFileProviderContentPolicy { .downloadLazily }
+    var userInfo: [AnyHashable: Any]? { ["share": "no"] }
     var itemVersion: NSFileProviderItemVersion {
-        NSFileProviderItemVersion(contentVersion: Data("1".utf8), metadataVersion: Data("2".utf8))
+        NSFileProviderItemVersion(contentVersion: Data("1".utf8), metadataVersion: Data("3".utf8))
     }
 }
 

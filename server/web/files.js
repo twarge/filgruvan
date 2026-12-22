@@ -2,6 +2,7 @@
 
 import { api, ask, attempt, button, confirm, count, date, dialog, empty, h, icon, menu, quiet, size, toast } from "./ui.js";
 import { go, render, state, toggle } from "./app.js";
+import { share } from "./share.js";
 
 let here = null;
 let chosen = new Map();
@@ -42,16 +43,19 @@ export async function folder(id) {
     item.path.slice(0, -1).map((step) => [droppable(h("a", { href: `/files/${step.id}` }, step.name), step.id, editor), h("i", {}, "›")]),
     h("h1", {}, item.name));
   const bar = h("div", { className: "bar" });
-  const drawBar = () => bar.replaceChildren(toggle(), ...(chosen.size ? selection(editor) : [
+  const drawBar = () => bar.replaceChildren(toggle(), ...(chosen.size ? selection() : [
     crumbs, searchField(),
     h("a", { className: "quiet", href: `/history/${id}`, title: "History", "aria-label": "History" }, icon("clock")),
+    shares(item) && quiet(shares(item), "share", () => share(item)),
+    // At the top there is no list that it could be renamed in.
+    item.is_share && !item.parent && editor && quiet("Rename…", "pencil", () => rename(item)),
     editor && button("New folder", newFolder, { icon: "plus" }),
     editor && button("Upload", chooseFiles, { icon: "upload", kind: "main" }),
     !editor && h("span", { className: "tag" }, "View only"),
   ]).filter(Boolean));
   drawBar();
 
-  const rows = items.map((i) => row(i, editor, drawBar));
+  const rows = items.map((i) => row(i, drawBar));
   const all = h("input", { type: "checkbox", "aria-label": "Select everything", checked: items.length > 0 && chosen.size === items.length, onchange: () => {
     chosen = new Map(all.checked ? items.map((i) => [i.id, i]) : []);
     render();
@@ -75,37 +79,44 @@ async function list(id) {
   }
 }
 
-function row(item, editor, onselect) {
+function row(item, onselect) {
+  const editor = item.role === "editor";
   const box = h("input", { type: "checkbox", checked: chosen.has(item.id), "aria-label": `Select ${item.name}`, onchange: () => {
     if (box.checked) chosen.set(item.id, item); else chosen.delete(item.id);
     node.classList.toggle("chosen", box.checked);
     onselect();
   } });
-  const node = h("tr", { className: chosen.has(item.id) ? "chosen" : "", draggable: editor,
-    oncontextmenu: (e) => { e.preventDefault(); actions({ x: e.clientX, y: e.clientY }, item, editor); },
+  const node = h("tr", { className: chosen.has(item.id) ? "chosen" : "", draggable: canMove(item),
+    oncontextmenu: (e) => { e.preventDefault(); actions({ x: e.clientX, y: e.clientY }, item); },
     ondragstart: (e) => { dragging = chosen.has(item.id) ? [...chosen.values()] : [item]; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", item.name); },
     ondragend: () => { dragging = null; } },
     h("td", { className: "check" }, box),
-    h("td", {}, h("div", { className: "name" }, glyph(item), named(item, editor))),
+    h("td", {}, h("div", { className: "name" }, glyph(item), named(item, editor), item.is_share && h("span", { className: "tag" }, "Shared"))),
     h("td", { className: "w-date soft" }, date(item.modified)),
     h("td", { className: "w-size end soft num" }, isFile(item) ? size(item.size) : "—"),
-    h("td", { className: "act" }, quiet(`Actions for ${item.name}`, "more", (e) => actions(e.currentTarget, item, editor))));
+    h("td", { className: "act" }, quiet(`Actions for ${item.name}`, "more", (e) => actions(e.currentTarget, item))));
   return !isFolder(item) ? node : droppable(node, item.id, editor);
 }
 
-const actions = (at, item, editor) => menu(at, [
-  isFile(item) && ["Open", "file", () => details(item, editor)],
+/** Moving and deleting is up to those who can change the folder it is in. */
+const canMove = (item) => item.role === "editor" && !item.fixed;
+/** What sharing is called for this item, if there is any. */
+const shares = (item) => item.can_share ? "Share with…" : item.is_share && "Sharing…";
+
+const actions = (at, item) => menu(at, [
+  isFile(item) && ["Open", "file", () => details(item, item.role === "editor")],
   isFile(item) && ["Download", "download", () => download(item)],
   isFolder(item) && ["Browse history", "clock", () => go(`/history/${item.id}`)],
+  shares(item) && [shares(item), "share", () => share(item)],
   ["Copy link", "link", () => copyLink(item)],
-  editor && ["Rename…", "pencil", () => rename(item)],
-  editor && ["Move…", "move", () => move([item])],
-  editor && null,
-  editor && ["Move to Trash", "trash", () => toTrash([item]), true],
+  item.role === "editor" && ["Rename…", "pencil", () => rename(item)],
+  canMove(item) && ["Move…", "move", () => move([item])],
+  canMove(item) && null,
+  canMove(item) && ["Move to Trash", "trash", () => toTrash([item]), true],
 ]);
 
-const selection = (editor) => {
-  const items = [...chosen.values()];
+const selection = () => {
+  const items = [...chosen.values()], editor = items.every(canMove);
   const onlyFiles = items.every(isFile);
   const clear = () => { chosen.clear(); render(); };
   return [
@@ -133,10 +144,10 @@ export async function search() {
       h("tbody", {}, found.map((item) => {
         const parent = item.path.at(-2);
         return h("tr", {}, h("td", {}, h("div", { className: "name" }, glyph(item), named(item, item.role === "editor"))),
-        h("td", { className: "w-mid soft" }, h("a", { href: `/files/${parent.id}`, title: item.path.slice(0, -1).map((s) => s.name).join(" › ") }, parent.name)),
+        h("td", { className: "w-mid soft" }, parent && h("a", { href: `/files/${parent.id}`, title: item.path.slice(0, -1).map((s) => s.name).join(" › ") }, parent.name)),
         h("td", { className: "w-date soft" }, date(item.modified)), h("td", { className: "w-size end soft num" }, isFile(item) ? size(item.size) : "—"));
       })))
-      : empty("Nothing found", "Search looks at the names of files and folders in every space you can see.")) };
+      : empty("Nothing found", "Search looks at the names of files and folders that you can see.")) };
 }
 
 /** A copied link: shows the file in its folder. */
@@ -172,7 +183,7 @@ export async function trash() {
           h("td", { className: "w-date soft" }, date(item.trashed)), h("td", { className: "w-size end soft num" }, isFile(item) ? size(item.size) : "—"),
           h("td", { className: "act" }, item.role === "editor" && quiet(`Actions for ${item.name}`, "more", (e) => menu(e.currentTarget, [
             ["Put back", "back", () => restore(item)], ...(item.mine ? [null, ["Delete for good…", "trash", () => forever(item), true]] : [])])))))))]
-      : empty("The trash is empty", "What anyone deletes in your spaces waits here before it’s gone, also what a Mac deleted at once.")) };
+      : empty("The trash is empty", "What anyone deletes where you can see it waits here before it’s gone, also what a Mac deleted at once.")) };
 }
 
 // MARK: Doing things
@@ -186,7 +197,7 @@ export function download(item, query = "") {
 
 const copyLink = (item) => attempt(async () => {
   await navigator.clipboard.writeText(`${location.origin}/open/${item.id}`);
-  toast(item.shared ? "Link copied. It works for people who share this space." : "Link copied. Only you can open it: this is your own space.");
+  toast(item.shared ? "Link copied. It works for everyone who can see this here." : "Link copied. Only you can open it: this isn’t shared.");
 });
 
 const rename = (item) => attempt(async () => {
@@ -234,7 +245,7 @@ async function move(items) {
         ...inside.map((f) => h("button", { type: "button", onclick: () => show(f.id, f.name, () => show(id, name, up)) }, icon("folder"), f.name)),
         ...(inside.length ? [] : [h("p", { className: "empty" }, "No folders in here")]));
     });
-    show(null, "Choose a space");
+    show(null, "Choose a place");
     return h("div", { className: "body" }, h("h2", {}, items.length === 1 ? `Move “${items[0].name}”` : `Move ${count(items.length, "item")}`),
       title, listing, h("div", { className: "buttons" }, button("Cancel", () => close()), go));
   });

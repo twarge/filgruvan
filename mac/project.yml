@@ -76,8 +76,12 @@ targets:
             - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.history
               NSExtensionFileProviderActionName: Browse History…
               NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO).@count == 1
+            - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.share
+              NSExtensionFileProviderActionName: Share with…
+              # Also where it isn't known, as of a folder that came before the app or the server could share.
+              NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.typeIdentifier == "public.folder" AND $item.userInfo.share != "no").@count == 1
             - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.show
-              NSExtensionFileProviderActionName: Versions and Sharing…
+              NSExtensionFileProviderActionName: Open on the Web
               NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO).@count == 1
             - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.link
               NSExtensionFileProviderActionName: Copy Link

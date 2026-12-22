@@ -137,6 +137,12 @@ dt { color: var(--soft); } dd { margin: 0; }
 .tag.red { background: var(--red-wash); color: var(--red-ink); }
 .note { padding: 10px 12px; border-radius: 8px; background: var(--warn-wash); display: flex; gap: 8px; align-items: flex-start; }
 .note svg { color: var(--warn); margin-top: 1px; }
+.cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.found { display: grid; margin-top: 6px; padding: 5px; max-height: 200px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; }
+.found button { display: flex; align-items: center; gap: 9px; min-height: 34px; padding: 0 8px; border: 0; border-radius: 6px; background: none; cursor: pointer; text-align: left; }
+.found button:hover { background: var(--hover); }
+.found svg { color: var(--soft); }
+.found p { padding: 6px 8px; }
 .stack { display: grid; gap: 14px; }
 
 /* Things on top */
