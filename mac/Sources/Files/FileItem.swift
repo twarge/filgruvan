@@ -56,7 +56,7 @@ final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
     var itemVersion: NSFileProviderItemVersion {
         NSFileProviderItemVersion(
             contentVersion: Data("\(item.contentRev)".utf8),
-            metadataVersion: Data("\(item.metaRev).\(item.contentRev).\(item.role).\(item.shared)\(item.canShare == true ? ".share" : "")\(item.fixed == true ? ".fixed" : "")\(isSharedFolder ? ".badge" : "")".utf8))
+            metadataVersion: Data("\(item.metaRev).\(item.contentRev).\(item.role).\(item.shared)\(item.canShare == true ? ".share" : "")\(item.fixed == true ? ".fixed" : "")\(isSharedFolder ? ".badge" : "")\(item.owner ?? "")".utf8))
     }
 
     static func revision(of version: NSFileProviderItemVersion) -> Int64? {
@@ -79,7 +79,11 @@ final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
     /// Without a word on this, the system takes it that a downloaded file must
     /// stay, and “Remove Download” fails.
     var contentPolicy: NSFileProviderContentPolicy { .inherited }
-    var isShared: Bool { item.shared }
+    /// Finder writes this beside the name, and with whom. As it takes what has
+    /// no owner for this person's, it isn't told of a space of several people.
+    var isShared: Bool { item.isShare == true }
+    var isSharedByCurrentUser: Bool { isShared && item.owner == nil }
+    var ownerNameComponents: PersonNameComponents? { item.owner.map { PersonNameComponents(givenName: $0) } }
     /// The folder that others were given, or a space of several people. Not
     /// what is in it, or everything there would have a badge.
     private var isSharedFolder: Bool { item.isShare == true || item.kind == .space && item.shared }

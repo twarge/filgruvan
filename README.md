@@ -206,6 +206,8 @@ deeper, and end the share in the same place.
 - **When access ends**, the files disappear from that person's Mac. Changes
   that hadn't been sent yet go to *Recovered* in their *My Files*.
 - **Storage** counts towards the folder's owner.
+- **In Finder**, a shared folder has two people on its icon, and beside its name
+  whose it is.
 
 People and Pocket ID groups can be chosen once someone has signed in.
 Administrators can make more groups under *Groups*, and see or end every share

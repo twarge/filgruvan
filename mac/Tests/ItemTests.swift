@@ -70,6 +70,11 @@ private func item(_ change: (inout Item) -> Void = { _ in }) -> Item {
         {
             #expect(other.decorations == nil)
         }
+        // Whose it is. Finder takes what has no owner for this person's.
+        let hers = FileItem(item { ($0.kind, $0.parent, $0.shared, $0.isShare, $0.owner) = (.space, nil, true, true, "Ann Berg") })
+        #expect(mine.isShared && mine.isSharedByCurrentUser && mine.ownerNameComponents == nil)
+        #expect(hers.isShared && !hers.isSharedByCurrentUser && hers.ownerNameComponents?.formatted() == "Ann Berg")
+        #expect(!FileItem(item { ($0.kind, $0.parent, $0.shared) = (.space, nil, true) }).isShared)
         // Finder only knows those in Info.plist.
         let plist = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../Support/Files-Info.plist")
         let info = try #require(NSDictionary(contentsOf: plist)?["NSExtension"] as? [String: Any])

@@ -42,6 +42,8 @@ struct Item: Codable, Sendable, Equatable {
     /// A shared folder. If this person can't see where it is, it has no
     /// parent and counts as a space.
     var isShare: Bool?
+    /// Whose shared folder it is, if not this person's.
+    var owner: String?
     /// It can't be moved or deleted by this person, as they can't change the
     /// folder it is in.
     var fixed: Bool?
