@@ -1,0 +1,148 @@
+//! What the web interface and the Mac app call. JSON in and out, except for
+//! files' contents.
+
+mod admin;
+mod files;
+
+use crate::{
+    app::App,
+    auth::{Admin, Client, Session},
+    db,
+    error::{Error, Result},
+    model::{self, Access},
+};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    response::{
+        IntoResponse, Response, Sse,
+        sse::{Event, KeepAlive},
+    },
+    routing::{any, delete, get},
+};
+use rusqlite::Connection;
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::time::Duration;
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/api/me", get(me))
+        .route("/api/sessions", get(sessions))
+        .route("/api/sessions/{id}", delete(end_session))
+        .route("/api/events", get(events))
+        .merge(files::routes())
+        .merge(admin::routes())
+        .route("/api/{*unknown}", any(async || Error::NotFound))
+}
+
+/// Runs `work` in a transaction, with what this person may see.
+async fn with_access<T: Send + 'static>(
+    app: &App, session: &Session, work: impl FnOnce(&Connection, &Access) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let user = session.user.clone();
+    app.db.run(move |tx| work(tx, &Access::of(tx, &user)?)).await
+}
+
+async fn me(State(app): State<App>, session: Session) -> Json<Value> {
+    Json(json!({
+        "user": session.user,
+        "session": session.id,
+        "server": env!("CARGO_PKG_VERSION"),
+        "part_size": crate::store::CHUNK,
+        "trash_days": app.config.retention.trash_days,
+    }))
+}
+
+#[derive(Serialize)]
+struct SessionRow {
+    id: String,
+    user: String,
+    user_name: String,
+    kind: String,
+    name: String,
+    created: i64,
+    used: i64,
+}
+
+fn list_sessions(db: &Connection, user: Option<&str>) -> Result<Vec<SessionRow>> {
+    let mut query = db.prepare_cached(
+        "SELECT s.id, u.id, u.name, s.kind, s.name, s.created_at, s.used_at FROM sessions s JOIN users u ON u.id = s.user
+         WHERE s.expires_at > ?1 AND (?2 IS NULL OR u.id = ?2) ORDER BY s.used_at DESC",
+    )?;
+    let rows = query.query_map((db::now(), user), |r| {
+        Ok(SessionRow {
+            id: r.get(0)?,
+            user: r.get(1)?,
+            user_name: r.get(2)?,
+            kind: r.get(3)?,
+            name: r.get(4)?,
+            created: r.get(5)?,
+            used: r.get(6)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+async fn sessions(State(app): State<App>, session: Session) -> Result<Json<Vec<SessionRow>>> {
+    app.db.run(move |tx| list_sessions(tx, Some(&session.user.id))).await.map(Json)
+}
+
+/// One's own session, or anyone's for an administrator.
+async fn end_session(
+    State(app): State<App>, session: Session, client: Client, Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    app.db
+        .run(move |tx| {
+            let query = "DELETE FROM sessions WHERE id = ?1 AND (?2 OR user = ?3) RETURNING name";
+            let name: String = tx.query_row(query, (id, session.user.is_admin, &session.user.id), |r| r.get(0))?;
+            db::audit(tx, Some(&session.user.id), "end_session", &name, &client.0)
+        })
+        .await?;
+    Ok(Json(json!({})))
+}
+
+/// Tells a client when something it can see has changed, so that it needn't
+/// keep asking. It then asks for the changes themselves.
+async fn events(State(app): State<App>, session: Session) -> Result<Response> {
+    let user = session.user.clone();
+    let start = app.db.run(move |tx| model::cursor(tx, &Access::of(tx, &user)?)).await?;
+    let wake = app.db.changes();
+    let first = futures_util::stream::iter([Ok::<_, std::convert::Infallible>(Event::default().event("ready").data(&start))]);
+    let rest = futures_util::stream::unfold((app, session, wake, start), |(app, session, mut wake, since)| async move {
+        loop {
+            // A session can end while its stream is open, so look now and then.
+            match tokio::time::timeout(Duration::from_secs(30), wake.changed()).await {
+                Ok(Err(_)) => return None,
+                // Let a burst of changes gather.
+                Ok(Ok(())) => tokio::time::sleep(Duration::from_millis(300)).await,
+                Err(_) => {}
+            }
+            wake.mark_unchanged();
+            let (id, from) = (session.id.clone(), since.clone());
+            let state = app.db.run(move |tx| {
+                let user = "SELECT u.id, u.groups FROM sessions s JOIN users u ON u.id = s.user WHERE s.id = ?1";
+                let (id, groups): (String, String) = tx.query_row(user, [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                let groups = serde_json::from_str(&groups).unwrap_or_default();
+                let user = model::User { id, groups, name: String::new(), email: String::new(), is_admin: false };
+                let access = Access::of(tx, &user)?;
+                let changed = match model::changes(tx, &access, &from, 1) {
+                    Ok(page) => page.more || !page.changed.is_empty() || !page.deleted.is_empty(),
+                    Err(Error::CursorExpired) => true,
+                    Err(e) => return Err(e),
+                };
+                Ok((changed, model::cursor(tx, &access)?))
+            });
+            match state.await {
+                Err(_) => return None,
+                Ok((false, _)) => {}
+                Ok((true, cursor)) => {
+                    let event = Event::default().event("changed").data(&cursor);
+                    return Some((Ok(event), (app, session, wake, cursor)));
+                }
+            }
+        }
+    });
+    let stream = futures_util::StreamExt::chain(first, rest);
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(20))).into_response())
+}

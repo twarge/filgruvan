@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Mounts the NAS at startup, before anyone logs in, and again within a
+     minute if it was away. The server notices by itself when it is back. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.twarge.filgruvan.mount</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>/sbin/mount | /usr/bin/grep -q " on $1 (nfs" || exec /sbin/mount_nfs -o soft,resvport,nosuid,nodev "$0" "$1"</string>
+		<string>NAS_SHARE</string>
+		<string>/usr/local/var/filgruvan/nas</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StartInterval</key>
+	<integer>60</integer>
+	<key>StandardErrorPath</key>
+	<string>/usr/local/var/log/filgruvan-mount.log</string>
+</dict>
+</plist>

@@ -1,0 +1,141 @@
+//! `filgruvan.toml`. `filgruvan.example.toml` explains each setting.
+
+use serde::Deserialize;
+use std::{
+    fs,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
+use url::Url;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub public_url: Url,
+    pub listen: SocketAddr,
+    /// Where the database lives: a local disk, never the NAS.
+    pub data: PathBuf,
+    /// The mounted NAS share.
+    pub storage: PathBuf,
+    pub master_key: PathBuf,
+    pub tls: Option<TlsFiles>,
+    pub sign_in: SignIn,
+    #[serde(default)]
+    pub retention: Retention,
+    /// Refuse to start on Linux unless OpenSSL is in FIPS mode.
+    #[serde(default = "yes")]
+    pub require_fips: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsFiles {
+    pub certificate: PathBuf,
+    pub key: PathBuf,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignIn {
+    /// Pocket ID's address, exactly as its `APP_URL`.
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret_file: PathBuf,
+    /// Only members of this group, or of the next, may sign in.
+    pub user_group: String,
+    pub admin_group: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Retention {
+    /// Versions kept of each file.
+    pub versions: usize,
+    pub trash_days: u32,
+    /// How long an encrypted file outlives its deletion, so that a restored
+    /// backup of the database still finds it.
+    pub purge_days: u32,
+    /// Hourly backups of the database kept on the NAS.
+    pub backups: usize,
+    pub audit_days: u32,
+}
+
+impl Default for Retention {
+    fn default() -> Self {
+        Self { versions: 50, trash_days: 30, purge_days: 7, backups: 72, audit_days: 365 }
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let at = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let mut config: Self = toml::from_str(&fs::read_to_string(path).map_err(|e| at(&e))?).map_err(|e| at(&e))?;
+        let folder = path.parent().unwrap_or(Path::new("."));
+        for file in [&mut config.data, &mut config.storage, &mut config.master_key, &mut config.sign_in.client_secret_file]
+        {
+            *file = folder.join(&*file);
+        }
+        if let Some(tls) = &mut config.tls {
+            tls.certificate = folder.join(&tls.certificate);
+            tls.key = folder.join(&tls.key);
+        }
+        config.check().map_err(|e| at(&e))?;
+        Ok(config)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.tls.is_none() && !self.listen.ip().is_loopback() {
+            return Err("without [tls], the server may only listen on 127.0.0.1 or [::1]".into());
+        }
+        let local = |url: &Url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        let issuer = Url::parse(&self.sign_in.issuer).map_err(|e| format!("sign_in.issuer: {e}"))?;
+        for (name, url) in [("public_url", &self.public_url), ("sign_in.issuer", &issuer)] {
+            if url.scheme() != "https" && !local(url) {
+                return Err(format!("{name} must be an https address"));
+            }
+        }
+        if self.public_url.path() != "/" || self.public_url.query().is_some() {
+            return Err("public_url must be a whole host, without a path".into());
+        }
+        if self.sign_in.user_group.is_empty() || self.sign_in.admin_group.is_empty() {
+            return Err("sign_in.user_group and sign_in.admin_group must both be named".into());
+        }
+        if self.master_key.starts_with(&self.storage) || self.data.starts_with(&self.storage) {
+            return Err("the master key and the database must not be kept on the NAS".into());
+        }
+        if self.retention.versions == 0 || self.retention.backups == 0 {
+            return Err("retention must keep at least one version and one backup".into());
+        }
+        Ok(())
+    }
+
+    pub fn database(&self) -> PathBuf {
+        self.data.join("filgruvan.db")
+    }
+
+    /// An absolute address on this server.
+    pub fn url(&self, path: &str) -> String {
+        self.public_url.join(path).unwrap().into()
+    }
+
+    pub fn is_https(&self) -> bool {
+        self.public_url.scheme() == "https"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_example_is_a_good_start() {
+        let config = Config::load(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/filgruvan.example.toml"))).unwrap();
+        assert!(config.require_fips && config.tls.is_some() && config.is_https());
+        // It says that these are what they are anyway.
+        assert_eq!(format!("{:?}", config.retention), format!("{:?}", Retention::default()));
+    }
+}

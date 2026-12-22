@@ -1,0 +1,146 @@
+import FileProvider
+import Foundation
+import Testing
+import UniformTypeIdentifiers
+
+private func item(_ change: (inout Item) -> Void = { _ in }) -> Item {
+    var item = Item(
+        id: "f1", space: "s1", parent: "p1", name: "Plan.txt", kind: .file, size: 12, executable: false, contentRev: 3,
+        metaRev: 5, created: 1_000, modified: 2_500, trashed: nil, role: .editor, shared: false, attributes: nil)
+    change(&item)
+    return item
+}
+
+@Suite struct ItemTests {
+    @Test func readsWhatTheServerSends() throws {
+        let json = #"""
+            {"id":"a","space":"s","parent":null,"name":"Å","kind":"space","size":0,"executable":false,"content_rev":1,
+             "meta_rev":2,"created":1,"modified":2,"trashed":null,"role":"viewer","shared":true}
+            """#
+        let read = try Server.decoder.decode(Item.self, from: Data(json.utf8))
+        #expect(read.metaRev == 2 && read.kind == .space && read.parent == nil && read.attributes == nil)
+    }
+
+    @Test func belongsWhereItIs() {
+        #expect(FileItem(item()).parentItemIdentifier.rawValue == "p1")
+        #expect(FileItem(item { $0.trashed = 9 }).parentItemIdentifier == .trashContainer)
+        #expect(FileItem(item { ($0.kind, $0.parent) = (.space, nil) }).parentItemIdentifier == .rootContainer)
+    }
+
+    @Test func viewersOnlyRead() {
+        let seen = FileItem(item { $0.role = .viewer })
+        #expect(seen.capabilities == .allowsReading)
+        #expect(!seen.fileSystemFlags.contains(.userWritable))
+        let space = FileItem(item { ($0.kind, $0.parent) = (.space, nil) })
+        #expect(space.capabilities.contains(.allowsAddingSubItems) && !space.capabilities.contains(.allowsRenaming))
+    }
+
+    @Test func renamingDoesNotDownloadAgain() {
+        let (before, after) = (FileItem(item()).itemVersion, FileItem(item { $0.metaRev = 6 }).itemVersion)
+        #expect(before.contentVersion == after.contentVersion && before.metadataVersion != after.metadataVersion)
+        #expect(FileItem.revision(of: after) == 3)
+        #expect(FileItem.revision(of: .init(contentVersion: NSFileProviderItemVersion.beforeFirstSyncComponent, metadataVersion: Data())) == nil)
+    }
+
+    @Test func foldersAreFoldersAndPackagesAreDocuments() {
+        #expect(FileItem(item { ($0.kind, $0.name) = (.folder, "Photos 2.0") }).contentType == .folder)
+        #expect(FileItem(item { ($0.kind, $0.name) = (.folder, "Text.rtfd") }).contentType == .rtfd)
+        #expect(FileItem(item()).contentType == .plainText)
+    }
+
+    @Test func downloadsCanBeRemoved() {
+        #expect(Container(.rootContainer).contentPolicy == .downloadLazily)
+        #expect(FileItem(item()).contentPolicy == .inherited)
+    }
+
+    @Test func tagsSurviveTheTrip() {
+        var kept = Attributes()
+        (kept.tags, kept.extended) = (Data([1, 2]), ["com.example.x#S": Data([3])])
+        let shown = FileItem(item { $0.attributes = kept.text })
+        #expect(shown.tagData == Data([1, 2]) && shown.extendedAttributes == ["com.example.x#S": Data([3])])
+        #expect(Attributes().updated(from: shown, .attributes) == kept)
+        #expect(Attributes("nonsense") == Attributes())
+    }
+
+    // MARK: Changes from the Mac
+
+    @Test func sendsOnlyWhatChanged() {
+        let mine = FileItem(item { ($0.name, $0.modified, $0.executable) = ("New.txt", 9_000, true) })
+        #expect(FilesExtension.patch(item(), mine, .filename) == Patch(name: "New.txt"))
+        #expect(FilesExtension.patch(item(), mine, [.contentModificationDate, .fileSystemFlags]) == Patch(executable: true, modified: 9_000))
+        #expect(FilesExtension.patch(item(), mine, .lastUsedDate) == Patch())
+        #expect(FilesExtension.patch(item(), FileItem(item()), [.filename, .parentItemIdentifier, .tagData]) == Patch())
+    }
+
+    @Test func trashesAndPutsBack() {
+        let binned = item { $0.trashed = 1 }
+        #expect(FilesExtension.patch(item(), FileItem(binned), .parentItemIdentifier) == Patch(trashed: true))
+        #expect(FilesExtension.patch(binned, FileItem(item()), .parentItemIdentifier) == Patch(parent: "p1", trashed: false))
+        #expect(FilesExtension.patch(binned, FileItem(binned), .parentItemIdentifier) == Patch())
+    }
+}
+
+@Suite struct RangeTests {
+    let part = Int64(Server.partSize)
+
+    @Test func fetchesWholeParts() {
+        let size = 100 * part
+        #expect(FilesExtension.widen(NSRange(location: Int(5 * part) + 7, length: 10), to: 16384, size: size) == 5 * part..<6 * part)
+        #expect(FilesExtension.widen(NSRange(location: Int(6 * part) - 1, length: 2), to: 16384, size: size) == 5 * part..<7 * part)
+        #expect(FilesExtension.widen(NSRange(location: Int(size) - 5, length: 5), to: 16384, size: size + 3) == 99 * part..<100 * part)
+    }
+
+    @Test func fetchesEverythingWhenThatIsSimpler() {
+        #expect(FilesExtension.widen(NSRange(location: 0, length: 10), to: 16384, size: 3 * part) == 0..<3 * part)
+        #expect(FilesExtension.widen(NSRange(location: 0, length: Int(60 * part)), to: 16384, size: 100 * part) == 0..<100 * part)
+        #expect(FilesExtension.widen(NSRange(location: Int(200 * part), length: 10), to: 16384, size: 100 * part) == 0..<100 * part)
+        #expect(FilesExtension.widen(NSRange(location: 0, length: 0), to: 16384, size: 0) == 0..<0)
+    }
+}
+
+@Suite struct ErrorTests {
+    @Test(arguments: [
+        ("signed_out", NSFileProviderError.notAuthenticated), ("not_found", .noSuchItem), ("cursor_expired", .syncAnchorExpired),
+        ("over_quota", .insufficientQuota), ("forbidden", .cannotSynchronize), ("unavailable", .serverUnreachable),
+        ("internal", .serverUnreachable), ("name_taken", .filenameCollision),
+    ])
+    func speaksTheSystemsLanguage(code: String, expected: NSFileProviderError.Code) {
+        let error = providerError(Problem(status: 0, code: code, message: ""))
+        #expect(error.domain == NSFileProviderErrorDomain && error.code == expected.rawValue)
+    }
+
+    @Test func namesWhatIsInTheWay() {
+        let error = providerError(Problem(status: 409, code: "name_taken", message: "", item: item()))
+        #expect(error.code == NSFileProviderError.filenameCollision.rawValue)
+        #expect((error.userInfo[NSFileProviderErrorItemKey] as? FileItem)?.item.id == "f1")
+    }
+
+    @Test func onlyUsesTheTwoAllowedDomains() {
+        #expect(providerError(CancellationError()).code == NSUserCancelledError)
+        #expect(providerError(URLError(.timedOut)).code == NSFileProviderError.serverUnreachable.rawValue)
+        #expect(providerError(POSIXError(.EIO)).domain == NSCocoaErrorDomain)
+    }
+}
+
+@Suite struct ServerTests {
+    @Test(arguments: [
+        ("files.example.com", "https://files.example.com"), (" https://files.example.com:8443/files/x ", "https://files.example.com:8443"),
+        ("http://localhost:8443", "http://localhost:8443"),
+    ])
+    func readsAddresses(typed: String, address: String) { #expect(Server.address(from: typed)?.absoluteString == address) }
+
+    @Test(arguments: ["", "http://files.example.com", "ftp://x", "https://ann:secret@files.example.com", "http://localhost.example.com"])
+    func refusesOthers(typed: String) { #expect(Server.address(from: typed) == nil) }
+
+    @Test func escapesQuestions() {
+        let server = Server(address: URL(string: "https://x")!)
+        #expect(server.url("/api/search", ["q": "a+b & c/å"]).absoluteString == "https://x/api/search?q=a%2Bb%20%26%20c/%C3%A5")
+    }
+
+    @Test func refusesSomeoneElsesCallback() async {
+        let server = Server(address: URL(string: "https://x")!)
+        let asked = Server.SignIn(server, name: "Mac")
+        #expect(URLComponents(url: asked.url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "challenge" }?.value?.count == 43)
+        await #expect(throws: URLError.self) { try await asked.finish(server, URL(string: "filgruvan://signed-in?code=x&state=y")!) }
+    }
+}

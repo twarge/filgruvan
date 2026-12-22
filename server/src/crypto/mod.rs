@@ -1,0 +1,276 @@
+//! The one place the server does cryptography.
+//!
+//! Two modules stand behind the same functions, chosen when the server is
+//! built: Apple's corecrypto on macOS and the system's OpenSSL on Linux, which
+//! under Ubuntu Pro is Canonical's validated FIPS provider. What
+//! they write is identical, so a store moves between hosts unchanged. Only
+//! approved algorithms are offered: AES-256-GCM with nonces the module makes
+//! itself, AES key wrap, SHA-2, ECDSA and RSA.
+
+#[cfg(all(target_os = "macos", not(feature = "openssl")))]
+mod apple;
+#[cfg(all(target_os = "macos", not(feature = "openssl")))]
+use apple as module;
+
+#[cfg(any(target_os = "linux", feature = "openssl", test))]
+#[cfg_attr(not(any(target_os = "linux", feature = "openssl")), allow(dead_code))]
+mod ossl;
+#[cfg(any(target_os = "linux", feature = "openssl"))]
+use ossl as module;
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+compile_error!("filgruvan runs on macOS and Linux");
+
+use serde::Serialize;
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+pub use module::{Tls, TlsStream, fetch, verify_es256, verify_rs256};
+
+/// Bytes a sealed message is longer than its plaintext: nonce and tag.
+pub const OVERHEAD: usize = NONCE + TAG;
+const NONCE: usize = 12;
+const TAG: usize = 16;
+pub const WRAPPED: usize = 40;
+
+/// The module failed, or a message was not what this key sealed. Which is
+/// deliberately not said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refused;
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the data was altered, or belongs to another key")
+    }
+}
+impl std::error::Error for Refused {}
+
+/// A 256-bit AES key, wiped from memory when dropped.
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct Key([u8; 32]);
+
+impl std::fmt::Debug for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Key(…)")
+    }
+}
+
+impl Key {
+    pub fn generate() -> Self {
+        Self(random())
+    }
+
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// Nonce, ciphertext and tag. `context` is authenticated, not stored.
+    pub fn seal(&self, context: &[u8], plain: &[u8]) -> Vec<u8> {
+        let mut out = vec![0; plain.len() + OVERHEAD];
+        module::seal(&self.0, context, plain, &mut out).expect("the cryptographic module failed to encrypt");
+        out
+    }
+
+    pub fn open(&self, context: &[u8], sealed: &[u8]) -> Result<Vec<u8>, Refused> {
+        if sealed.len() < OVERHEAD {
+            return Err(Refused);
+        }
+        let mut plain = vec![0; sealed.len() - OVERHEAD];
+        module::open(&self.0, context, sealed, &mut plain)?;
+        Ok(plain)
+    }
+
+    pub fn wrap(&self, inner: &Key) -> [u8; WRAPPED] {
+        module::wrap(&self.0, &inner.0).expect("the cryptographic module failed to wrap a key")
+    }
+
+    pub fn unwrap_key(&self, wrapped: &[u8; WRAPPED]) -> Result<Key, Refused> {
+        module::unwrap(&self.0, wrapped).map(Key)
+    }
+}
+
+/// Bytes from the module's approved random generator.
+pub fn random<const N: usize>() -> [u8; N] {
+    let mut bytes = [0; N];
+    module::random(&mut bytes).expect("the cryptographic module has no random bytes to give");
+    bytes
+}
+
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    module::sha256(data)
+}
+
+/// A new random identifier: 128 bits in hex.
+pub fn new_id() -> String {
+    hex(&random::<16>())
+}
+
+/// A new secret to hand to a client: 256 bits, URL-safe.
+pub fn new_secret() -> String {
+    use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
+    BASE64_URL_SAFE_NO_PAD.encode(random::<32>())
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
+        _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+pub fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
+    let text = text.as_bytes();
+    if text.len() != N * 2 {
+        return None;
+    }
+    let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let mut out = [0; N];
+    for (i, pair) in text.chunks_exact(2).enumerate() {
+        out[i] = digit(pair[0])? << 4 | digit(pair[1])?;
+    }
+    Some(out)
+}
+
+/// What the server can truthfully say about its module on this machine.
+#[derive(Debug, Clone, Serialize)]
+pub struct Status {
+    pub module: String,
+    /// The module enforces its approved mode. On Linux the server refuses to
+    /// start without this, unless told otherwise.
+    pub fips_mode: bool,
+    pub platform: String,
+    /// The CMVP certificate naming this module, if one does.
+    pub certificate: Option<u32>,
+    /// `validated`: a certificate covers this module on this operating system.
+    /// `updated`: it did, until security fixes were made to the module.
+    /// `untested_platform`: the module is validated, but not on this platform.
+    /// `none`: no certificate covers it.
+    pub validation: Validation,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Validation {
+    Validated,
+    Updated,
+    UntestedPlatform,
+    None,
+}
+
+pub fn status() -> Status {
+    module::status()
+}
+
+/// Checks the module against published answers before it is trusted with
+/// anything. The modules run their own self-tests too; this also proves this
+/// server's bindings to them.
+pub fn self_test() -> Result<(), String> {
+    let check = |ok: bool, what: &str| if ok { Ok(()) } else { Err(format!("{what} self-test failed")) };
+    check(
+        hex(&sha256(b"abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "SHA-256",
+    )?;
+    // RFC 3394, section 4.6: 256 bits of key data with a 256-bit key.
+    let kek = Key(unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f").unwrap());
+    let inner = Key(unhex("00112233445566778899aabbccddeeff000102030405060708090a0b0c0d0e0f").unwrap());
+    let wrapped = kek.wrap(&inner);
+    check(
+        hex(&wrapped) == "28c9f404c4b810f4cbccb35cfb87f8263f5786e2d80ed326cbc7f0e71a99f43bfb988b9b7a02dd21",
+        "AES key wrap",
+    )?;
+    check(kek.unwrap_key(&wrapped).as_ref() == Ok(&inner), "AES key unwrap")?;
+    // NIST's GCM test case 15: a zero nonce ahead of the ciphertext and tag.
+    let key = Key(unhex("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308").unwrap());
+    let mut sealed = unhex::<12>("cafebabefacedbaddecaf888").unwrap().to_vec();
+    sealed.extend(unhex::<64>(concat!(
+        "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa",
+        "8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662898015ad"
+    )).unwrap());
+    sealed.extend(unhex::<16>("b094dac5d93471bdec1a502270e3cc6c").unwrap());
+    let plain = key.open(b"", &sealed).map_err(|_| "AES-GCM self-test failed")?;
+    check(hex(&plain[..16]) == "d9313225f88406e5a55909c5aff5269a", "AES-GCM")?;
+    sealed[20] ^= 1;
+    check(key.open(b"", &sealed).is_err(), "AES-GCM tamper")?;
+    check(random::<32>() != random::<32>(), "random generator")
+}
+
+/// An answer from the identity provider.
+pub struct Response {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_module_passes_its_known_answers() {
+        self_test().unwrap();
+    }
+
+    #[test]
+    fn sealing_binds_the_context_and_never_repeats() {
+        let key = Key::generate();
+        let sealed = key.seal(b"here", b"secret");
+        assert_eq!(key.open(b"here", &sealed).unwrap(), b"secret");
+        assert_eq!(key.open(b"there", &sealed), Err(Refused));
+        assert_eq!(Key::generate().open(b"here", &sealed), Err(Refused));
+        assert_ne!(key.seal(b"here", b"secret"), sealed);
+        assert_eq!(key.open(b"", &key.seal(b"", b"")).unwrap(), b"");
+        assert_eq!(key.open(b"", b"short"), Err(Refused));
+    }
+
+    /// A store written on a Mac must open on Linux, and the other way round.
+    #[cfg(all(target_os = "macos", not(feature = "openssl")))]
+    #[test]
+    fn apple_and_openssl_read_each_other() {
+        let (key, inner) = (random::<32>(), random::<32>());
+        for len in [0, 1, 15, 16, 17, 4096, 1 << 20] {
+            let plain = vec![7; len];
+            let (mut a, mut b) = (vec![0; len + OVERHEAD], vec![0; len + OVERHEAD]);
+            apple::seal(&key, b"ctx", &plain, &mut a).unwrap();
+            ossl::seal(&key, b"ctx", &plain, &mut b).unwrap();
+            let (mut from_a, mut from_b) = (vec![0; len], vec![0; len]);
+            ossl::open(&key, b"ctx", &a, &mut from_a).unwrap();
+            apple::open(&key, b"ctx", &b, &mut from_b).unwrap();
+            assert!(from_a == plain && from_b == plain);
+        }
+        let wrapped = apple::wrap(&key, &inner).unwrap();
+        assert_eq!(wrapped, ossl::wrap(&key, &inner).unwrap());
+        assert_eq!(ossl::unwrap(&key, &wrapped).unwrap(), inner);
+        assert_eq!(apple::sha256(b"x"), ossl::sha256(b"x"));
+    }
+
+    #[test]
+    fn signatures_verify_and_forgeries_do_not() {
+        use openssl::{ec, hash::MessageDigest, nid::Nid, pkey::PKey, rsa::Rsa, sign::Signer};
+        let rsa = Rsa::generate(2048).unwrap();
+        let (n, e) = (&rsa.n().to_vec()[..], &rsa.e().to_vec()[..]);
+        let key = PKey::from_rsa(rsa.clone()).unwrap();
+        let mut sig = Signer::new(MessageDigest::sha256(), &key).unwrap().sign_oneshot_to_vec(b"token").unwrap();
+        assert!(verify_rs256(n, e, b"token", &sig));
+        assert!(!verify_rs256(n, e, b"tokem", &sig));
+        sig[9] ^= 1;
+        assert!(!verify_rs256(n, e, b"token", &sig));
+
+        let group = ec::EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        let ec = ec::EcKey::generate(&group).unwrap();
+        let signature = openssl::ecdsa::EcdsaSig::sign(&sha256(b"token"), &ec).unwrap();
+        let both = |a: &openssl::bn::BigNumRef, b: &openssl::bn::BigNumRef| -> [u8; 64] {
+            [a.to_vec_padded(32).unwrap(), b.to_vec_padded(32).unwrap()].concat().try_into().unwrap()
+        };
+        let sig = both(signature.r(), signature.s());
+        let mut context = openssl::bn::BigNumContext::new().unwrap();
+        let (mut x, mut y) = (openssl::bn::BigNum::new().unwrap(), openssl::bn::BigNum::new().unwrap());
+        ec.public_key().affine_coordinates(&group, &mut x, &mut y, &mut context).unwrap();
+        let point = both(&x, &y);
+        assert!(verify_es256(&point, b"token", &sig));
+        assert!(!verify_es256(&point, b"tokem", &sig));
+    }
+}

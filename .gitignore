@@ -1,0 +1,15 @@
+target/
+DerivedData/
+build/
+xcuserdata/
+*.xcuserstate
+.swiftpm/
+.build/
+.DS_Store
+# Never commit a live configuration, key or certificate
+*.key
+*.pem
+filgruvan.toml
+.env
+/deploy/pocket-id/data/
+/deploy/pocket-id/tls/

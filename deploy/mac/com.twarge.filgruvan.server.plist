@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.twarge.filgruvan.server</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/filgruvan</string>
+		<string>--config</string>
+		<string>/usr/local/etc/filgruvan/filgruvan.toml</string>
+		<string>serve</string>
+	</array>
+	<key>UserName</key>
+	<string>_filgruvan</string>
+	<key>GroupName</key>
+	<string>_filgruvan</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>HardResourceLimits</key>
+	<dict>
+		<key>Core</key>
+		<integer>0</integer>
+	</dict>
+	<key>StandardErrorPath</key>
+	<string>/usr/local/var/log/filgruvan.log</string>
+	<key>StandardOutPath</key>
+	<string>/usr/local/var/log/filgruvan.log</string>
+</dict>
+</plist>

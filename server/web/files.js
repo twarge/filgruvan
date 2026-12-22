@@ -1,0 +1,417 @@
+// Folders, files, uploads and the trash.
+
+import { api, ask, attempt, button, confirm, count, date, dialog, empty, h, icon, menu, quiet, size, toast } from "./ui.js";
+import { go, render, state, toggle } from "./app.js";
+
+let here = null;
+let chosen = new Map();
+let dragging = null;
+export const current = () => here;
+export const busy = () => chosen.size > 0 || dragging !== null;
+
+const content = (item, query = "") => `/api/items/${item.id}/content${query}`;
+const SHOWN = {
+  image: /\.(png|jpe?g|gif|webp|avif)$/i, pdf: /\.pdf$/i, video: /\.(mp4|m4v|mov|webm)$/i, audio: /\.(mp3|m4a|wav)$/i,
+  text: /\.(txt|md|log|csv|json|toml|ya?ml|xml|swift|rs|py|c|h|js|css|sh)$/i,
+};
+const shownAs = (item) => Object.keys(SHOWN).find((kind) => SHOWN[kind].test(item.name));
+const glyph = (item) => icon(item.kind === "file" ? (shownAs(item) === "image" ? "image" : "file") : "folder", item.kind === "file" ? "" : "folder");
+
+// MARK: Pages
+
+export async function folder(id) {
+  const changed = here?.id !== id;
+  const [item, items] = await Promise.all([api("GET", `/api/items/${id}`), list(id)]);
+  if (item.kind === "file") return go(`/open/${id}`, true);
+  if (changed) chosen.clear();
+  here = item;
+  const editor = item.role === "editor";
+  items.sort((a, b) => (a.kind === "file") - (b.kind === "file") || a.name.localeCompare(b.name, undefined, { numeric: true }));
+  chosen = new Map(items.filter((i) => chosen.has(i.id)).map((i) => [i.id, i]));
+
+  const crumbs = h("nav", { className: "crumbs", "aria-label": "Path" },
+    item.path.slice(0, -1).map((step) => [droppable(h("a", { href: `/files/${step.id}` }, step.name), step.id, editor), h("i", {}, "›")]),
+    h("h1", {}, item.name));
+  const bar = h("div", { className: "bar" });
+  const drawBar = () => bar.replaceChildren(toggle(), ...(chosen.size ? selection(editor) : [
+    crumbs, searchField(),
+    editor && button("New folder", newFolder, { icon: "plus" }),
+    editor && button("Upload", chooseFiles, { icon: "upload", kind: "main" }),
+    !editor && h("span", { className: "tag" }, "View only"),
+  ]).filter(Boolean));
+  drawBar();
+
+  const rows = items.map((i) => row(i, editor, drawBar));
+  const all = h("input", { type: "checkbox", "aria-label": "Select everything", checked: items.length > 0 && chosen.size === items.length, onchange: () => {
+    chosen = new Map(all.checked ? items.map((i) => [i.id, i]) : []);
+    render();
+  } });
+  const body = h("div", {}, bar, items.length
+    ? h("table", {}, h("thead", {}, h("tr", {}, h("th", { className: "check" }, all), h("th", {}, "Name"),
+        h("th", { className: "w-date" }, "Modified"), h("th", { className: "w-size end" }, "Size"), h("th", { className: "act" }))),
+      h("tbody", {}, rows))
+    : editor ? empty("Nothing here yet", "Drop files or folders anywhere on this page, or choose them.", button("Choose files", chooseFiles, { icon: "upload", kind: "main" }))
+      : empty("Nothing here yet", "Files that others add will show up here."));
+  if (editor) receive(body, id);
+  return { title: item.name, body, keep: !changed };
+}
+
+async function list(id) {
+  const items = [];
+  for (let after = null; ;) {
+    const page = await api("GET", `/api/items/${id}/children?limit=2000${after ? `&after=${encodeURIComponent(after)}` : ""}`);
+    items.push(...page.items);
+    if (!(after = page.next)) return items;
+  }
+}
+
+function row(item, editor, onselect) {
+  const box = h("input", { type: "checkbox", checked: chosen.has(item.id), "aria-label": `Select ${item.name}`, onchange: () => {
+    if (box.checked) chosen.set(item.id, item); else chosen.delete(item.id);
+    node.classList.toggle("chosen", box.checked);
+    onselect();
+  } });
+  const isFile = item.kind === "file";
+  const node = h("tr", { className: chosen.has(item.id) ? "chosen" : "", draggable: editor,
+    oncontextmenu: (e) => { e.preventDefault(); actions({ x: e.clientX, y: e.clientY }, item, editor); },
+    ondragstart: (e) => { dragging = chosen.has(item.id) ? [...chosen.values()] : [item]; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", item.name); },
+    ondragend: () => { dragging = null; } },
+    h("td", { className: "check" }, box),
+    h("td", {}, h("div", { className: "name" }, glyph(item),
+      isFile ? h("button", { type: "button", onclick: () => details(item, editor) }, item.name) : h("a", { href: `/files/${item.id}` }, item.name))),
+    h("td", { className: "w-date soft" }, date(item.modified)),
+    h("td", { className: "w-size end soft num" }, isFile ? size(item.size) : "—"),
+    h("td", { className: "act" }, quiet(`Actions for ${item.name}`, "more", (e) => actions(e.currentTarget, item, editor))));
+  return isFile ? node : droppable(node, item.id, editor);
+}
+
+const actions = (at, item, editor) => menu(at, [
+  item.kind === "file" && ["Open", "file", () => details(item, editor)],
+  item.kind === "file" && ["Download", "download", () => download(item)],
+  ["Copy link", "link", () => copyLink(item)],
+  editor && ["Rename…", "pencil", () => rename(item)],
+  editor && ["Move…", "move", () => move([item])],
+  editor && null,
+  editor && ["Move to Trash", "trash", () => toTrash([item]), true],
+]);
+
+const selection = (editor) => {
+  const items = [...chosen.values()];
+  const onlyFiles = items.every((i) => i.kind === "file");
+  const clear = () => { chosen.clear(); render(); };
+  return [
+    h("b", { className: "grow" }, `${count(items.length, "item")} selected`),
+    onlyFiles && button("Download", () => { items.forEach((i, n) => setTimeout(() => download(i), n * 400)); clear(); }, { icon: "download" }),
+    editor && button("Move…", () => move(items), { icon: "move" }),
+    editor && button("Move to Trash", () => toTrash(items), { icon: "trash", kind: "danger" }),
+    quiet("Clear selection", "close", clear),
+  ];
+};
+
+function searchField(value = "") {
+  const field = h("input", { type: "search", className: "search", placeholder: "Search", "aria-label": "Search all files", value,
+    onkeydown: (e) => { if (e.key === "Enter" && field.value.trim()) go(`/search?q=${encodeURIComponent(field.value.trim())}`); } });
+  return field;
+}
+
+export async function search() {
+  const text = new URLSearchParams(location.search).get("q") ?? "";
+  const found = await api("GET", `/api/search?q=${encodeURIComponent(text)}`);
+  here = null;
+  return { title: "Search", body: h("div", {},
+    h("div", { className: "bar" }, toggle(), h("h1", { className: "grow" }, `Results for “${text}”`), searchField(text)),
+    found.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", { className: "w-mid" }, "Where"), h("th", { className: "w-date" }, "Modified"), h("th", { className: "w-size end" }, "Size"))),
+      h("tbody", {}, found.map((item) => {
+        const parent = item.path.at(-2);
+        return h("tr", {}, h("td", {}, h("div", { className: "name" }, glyph(item), item.kind === "file"
+          ? h("button", { type: "button", onclick: () => details(item, item.role === "editor") }, item.name) : h("a", { href: `/files/${item.id}` }, item.name))),
+        h("td", { className: "w-mid soft" }, h("a", { href: `/files/${parent.id}`, title: item.path.slice(0, -1).map((s) => s.name).join(" › ") }, parent.name)),
+        h("td", { className: "w-date soft" }, date(item.modified)), h("td", { className: "w-size end soft num" }, item.kind === "file" ? size(item.size) : "—"));
+      })))
+      : empty("Nothing found", "Search looks at the names of files and folders in every space you can see.")) };
+}
+
+/** A copied link: shows the file in its folder. */
+export async function open(id) {
+  const item = await api("GET", `/api/items/${id}`);
+  await go(`/files/${item.kind === "file" ? item.path.at(-2).id : id}`, true);
+  if (item.kind === "file") details(item, item.role === "editor");
+}
+
+export async function trash() {
+  here = null;
+  const items = await api("GET", "/api/trash");
+  const restore = (item) => attempt(async () => {
+    const back = await api("PATCH", `/api/items/${item.id}`, { trashed: false });
+    toast(`“${back.name}” is back.`, { label: "Show", run: () => go(`/files/${back.parent}`) });
+    render();
+  });
+  const forever = async (item) => {
+    if (await confirm(`Delete “${item.name}” for good?`, "Every version of it goes too. This can’t be undone.", "Delete"))
+      await attempt(() => api("DELETE", `/api/items/${item.id}`)), render();
+  };
+  const all = async () => {
+    if (await confirm(`Delete ${count(items.length, "item")} for good?`, "This can’t be undone.", "Empty Trash"))
+      await attempt(() => api("DELETE", "/api/trash")), render();
+  };
+  return { title: "Trash", body: h("div", {},
+    h("div", { className: "bar" }, toggle(), h("h1", { className: "grow" }, "Trash"), items.length > 0 && button("Empty Trash", all, { kind: "danger" })),
+    items.length ? [h("p", { className: "soft" }, `Items are deleted for good after ${count(state.me.trash_days, "day")}.`), h("br"),
+      h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", { className: "w-date" }, "Deleted"), h("th", { className: "w-size end" }, "Size"), h("th", { className: "act" }))),
+        h("tbody", {}, items.map((item) => h("tr", {}, h("td", {}, h("div", { className: "name" }, glyph(item), h("span", {}, item.name))),
+          h("td", { className: "w-date soft" }, date(item.trashed)), h("td", { className: "w-size end soft num" }, item.kind === "file" ? size(item.size) : "—"),
+          h("td", { className: "act" }, quiet(`Actions for ${item.name}`, "more", (e) => menu(e.currentTarget, [
+            ["Put back", "back", () => restore(item)], null, ["Delete for good…", "trash", () => forever(item), true]])))))))]
+      : empty("The trash is empty", "What you delete here or on your Mac waits here before it’s gone.")) };
+}
+
+// MARK: Doing things
+
+function download(item, query = "") {
+  const link = h("a", { href: content(item, query), download: item.name });
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
+const copyLink = (item) => attempt(async () => {
+  await navigator.clipboard.writeText(`${location.origin}/open/${item.id}`);
+  toast(item.shared ? "Link copied. It works for people who share this space." : "Link copied. Only you can open it: this is your own space.");
+});
+
+const rename = (item) => attempt(async () => {
+  const name = await ask("Rename", "Name", item.name, "Rename");
+  if (name && name !== item.name) await api("PATCH", `/api/items/${item.id}`, { name }), render();
+});
+
+const newFolder = () => attempt(async () => {
+  const name = await ask("New folder", "Name", "", "Create");
+  if (name) await api("POST", "/api/folders", { parent: here.id, name }), render();
+});
+
+const toTrash = (items) => attempt(async () => {
+  for (const item of items) await api("PATCH", `/api/items/${item.id}`, { trashed: true });
+  chosen.clear();
+  toast(items.length === 1 ? `“${items[0].name}” is in the trash.` : `${count(items.length, "item")} are in the trash.`, {
+    label: "Undo", run: () => attempt(async () => {
+      for (const item of items) await api("PATCH", `/api/items/${item.id}`, { trashed: false });
+      render();
+    }),
+  });
+  render();
+});
+
+const moveTo = (items, parent) => attempt(async () => {
+  try {
+    for (const item of items) if (item.parent !== parent && item.id !== parent) await api("PATCH", `/api/items/${item.id}`, { parent });
+  } finally {
+    chosen.clear();
+    render();
+  }
+});
+
+async function move(items) {
+  const target = await dialog((close) => {
+    const listing = h("div", { className: "folders" }), title = h("b"), go = button("Move here", () => close(at), { kind: "main" });
+    let at = null;
+    const show = (id, name, up) => attempt(async () => {
+      at = id;
+      title.textContent = name;
+      go.disabled = id === null;
+      const inside = id === null ? state.spaces.filter((s) => s.role === "editor") : (await list(id)).filter((i) => i.kind !== "file" && !items.some((m) => m.id === i.id));
+      listing.replaceChildren(
+        ...(up ? [h("button", { type: "button", onclick: up }, icon("back"), "Back")] : []),
+        ...inside.map((f) => h("button", { type: "button", onclick: () => show(f.id, f.name, () => show(id, name, up)) }, icon("folder"), f.name)),
+        ...(inside.length ? [] : [h("p", { className: "empty" }, "No folders in here")]));
+    });
+    show(null, "Choose a space");
+    return h("div", { className: "body" }, h("h2", {}, items.length === 1 ? `Move “${items[0].name}”` : `Move ${count(items.length, "item")}`),
+      title, listing, h("div", { className: "buttons" }, button("Cancel", () => close()), go));
+  });
+  if (target) moveTo(items, target);
+}
+
+async function details(item, editor) {
+  const versions = await attempt(() => api("GET", `/api/items/${item.id}/versions`));
+  if (!versions) return;
+  const kind = shownAs(item), address = content(item, "?inline=1");
+  const view = { image: () => h("img", { src: address, alt: item.name }), video: () => h("video", { src: address, controls: true }),
+    audio: () => h("audio", { src: address, controls: true }), pdf: () => h("iframe", { src: address, title: item.name }),
+    text: () => item.size < 1_000_000 && textOf(address) }[kind]?.();
+  await dialog((close) => h("div", { className: "body" },
+    h("div", { className: "row" }, h("div", { className: "grow" }, h("h2", {}, item.name),
+      h("p", { className: "soft" }, `${size(item.size)}, changed `, date(item.modified))),
+    button("Download", () => download(item), { icon: "download", kind: "main" }), quiet("Close", "close", () => close())),
+    view && h("div", { className: "preview" }, view),
+    h("div", {}, h("h2", {}, "Versions"), h("br"), h("div", { className: "versions" }, versions.map((v) =>
+      h("div", {}, h("span", { className: "grow" }, date(v.created), h("span", { className: "soft" }, ` by ${v.by ?? "someone who has left"}`)),
+        h("span", { className: "soft num" }, size(v.size)), v.current ? h("span", { className: "tag red" }, "Current") : [
+          quiet("Download this version", "download", () => download(item, `?version=${v.id}`)),
+          editor && button("Restore", () => attempt(async () => {
+            await api("POST", `/api/items/${item.id}/versions/${v.id}/restore`);
+            close();
+            toast("Restored. The newer version is still in the list.");
+            render();
+          }))]))))), { large: true });
+}
+
+function textOf(address) {
+  const node = h("pre", { tabIndex: 0 });
+  attempt(async () => {
+    const answer = await fetch(address);
+    node.textContent = answer.ok ? await answer.text() : "This file couldn’t be read.";
+  });
+  return node;
+}
+
+// MARK: Dropping and uploading
+
+function droppable(node, id, editor) {
+  if (!editor) return node;
+  const ours = () => dragging && !dragging.some((i) => i.id === id);
+  node.addEventListener("dragover", (e) => { if (ours()) { e.preventDefault(); e.stopPropagation(); node.classList.add("over"); } });
+  node.addEventListener("dragleave", () => node.classList.remove("over"));
+  node.addEventListener("drop", (e) => {
+    if (!ours()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const items = dragging;
+    dragging = null;
+    moveTo(items, id);
+  });
+  return node;
+}
+
+function receive(node, parent) {
+  node.style.minHeight = "calc(100dvh - 100px)";
+  const files = (e) => e.dataTransfer.types.includes("Files");
+  node.addEventListener("dragover", (e) => { if (files(e)) { e.preventDefault(); node.classList.add("drop"); } });
+  node.addEventListener("dragleave", (e) => { if (!node.contains(e.relatedTarget)) node.classList.remove("drop"); });
+  node.addEventListener("drop", (e) => {
+    if (!files(e)) return;
+    e.preventDefault();
+    node.classList.remove("drop");
+    // Must be read before this handler returns.
+    const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry()).filter(Boolean);
+    attempt(() => add(entries, parent));
+  });
+}
+
+/** Queues dropped files and folders, making the folders on the way. */
+async function add(entries, parent) {
+  for (const entry of entries) {
+    if (entry.isFile) {
+      queue(await new Promise((ok, no) => entry.file(ok, no)), parent);
+    } else {
+      const made = await api("POST", "/api/folders", { parent, name: entry.name })
+        .catch((e) => { if (e.code === "name_taken" && e.item.kind !== "file") return e.item; throw e; });
+      const reader = entry.createReader();
+      for (let some; (some = await new Promise((ok, no) => reader.readEntries(ok, no))).length;) await add(some, made.id);
+    }
+  }
+}
+
+function chooseFiles() {
+  const parent = here.id;
+  const input = h("input", { type: "file", multiple: true, onchange: () => [...input.files].forEach((f) => queue(f, parent)) });
+  input.click();
+}
+
+const uploads = [];
+let running = 0, panel, asking = Promise.resolve();
+
+function queue(file, parent) {
+  const bar = h("div", { className: "meter" }, h("i")), note = h("span", { className: "soft num" }, "Waiting"), stop = new AbortController();
+  const cancel = quiet(`Stop uploading ${file.name}`, "close", () => { stop.abort(); note.textContent = "Stopped"; finish(upload); });
+  const node = h("li", {}, h("div", { className: "row" }, h("span", { className: "grow name" }, h("span", {}, file.name)), note, cancel), bar);
+  const upload = { file, parent, node, note, stop, cancel, done: false, progress: (f) => { bar.firstChild.style.width = `${f * 100}%`; note.textContent = `${Math.floor(f * 100)}%`; } };
+  uploads.push(upload);
+  if (!panel) {
+    const heading = h("span", { className: "grow" });
+    panel = h("section", { className: "uploads", "aria-label": "Uploads" }, h("header", {}, heading, quiet("Hide", "close", () => { panel.remove(); panel = null; uploads.splice(0, uploads.length, ...uploads.filter((u) => !u.done)); })), h("ul"));
+    panel.heading = heading;
+    document.body.append(panel);
+  }
+  panel.lastChild.append(node);
+  next();
+}
+
+function finish(upload) {
+  upload.done = true;
+  upload.cancel.remove();
+  heading();
+}
+function heading() {
+  const left = uploads.filter((u) => !u.done).length;
+  if (panel) panel.heading.textContent = left ? `Uploading ${count(left, "file")}` : "Uploads finished";
+}
+addEventListener("beforeunload", (e) => { if (uploads.some((u) => !u.done)) e.preventDefault(); });
+
+async function next() {
+  heading();
+  const upload = uploads.find((u) => !u.done && !u.begun);
+  if (!upload || running >= 2) return;
+  running++;
+  upload.begun = true;
+  next();
+  try {
+    await send(upload);
+    upload.note.textContent = "Done";
+  } catch (error) {
+    if (error.name !== "AbortError") {
+      upload.note.textContent = "Not uploaded";
+      upload.node.append(h("span", { className: "bad" }, error.message));
+    }
+  }
+  if (!upload.done) finish(upload);
+  running--;
+  next();
+  if (here?.id === upload.parent && !busy() && !document.querySelector("dialog")) render();
+}
+
+async function send({ file, parent, stop, progress, note }) {
+  const { signal } = stop;
+  const { id, part_size, parts } = await api("POST", "/api/uploads", { size: file.size }, signal);
+  let at = 0, sent = 0;
+  const worker = async () => {
+    for (let part; (part = at++) < parts;) {
+      const blob = file.slice(part * part_size, (part + 1) * part_size);
+      for (let tries = 0; ; tries++) {
+        try {
+          await api("PUT", `/api/uploads/${id}/parts/${part}`, blob, signal);
+          break;
+        } catch (error) {
+          // A dropped connection or a NAS that is briefly away is worth waiting out.
+          if (error.name === "AbortError" || ![0, 502, 503, 504].includes(error.status) || tries === 6) throw error;
+          note.textContent = "Trying again";
+          await new Promise((r) => setTimeout(r, 1000 * 2 ** tries));
+        }
+      }
+      progress(++sent / parts);
+    }
+  };
+  try {
+    await Promise.all([worker(), worker(), worker()]);
+    const commit = (on_conflict) => api("POST", `/api/uploads/${id}/commit`, { parent, name: file.name, modified: file.lastModified, on_conflict }, signal);
+    try {
+      await commit("fail");
+    } catch (error) {
+      if (error.code !== "name_taken") throw error;
+      // One question at a time, however many files clash.
+      const answer = (asking = asking.then(() => clash(file.name, error.item)));
+      const choice = await answer;
+      if (!choice) throw new DOMException("", "AbortError");
+      await commit(choice);
+    }
+  } catch (error) {
+    api("DELETE", `/api/uploads/${id}`).catch(() => {});
+    if (error.name === "AbortError") note.textContent = "Stopped";
+    throw error;
+  }
+}
+
+const clash = (name, item) => dialog((close) => h("div", { className: "body" },
+  h("h2", {}, `“${name}” already exists here`),
+  h("p", { className: "soft" }, item.kind === "file" ? "Replacing it keeps the old one as an earlier version." : "A folder has that name."),
+  h("div", { className: "buttons" }, button("Don’t upload", () => close()), button("Keep both", () => close("rename")),
+    item.kind === "file" && button("Replace", () => close("replace"), { kind: "main" }))));

@@ -1,0 +1,97 @@
+# The Xcode project is made from this: `make project` after changing it.
+name: Filgruvan
+options:
+  bundleIdPrefix: com.twarge
+  deploymentTarget:
+    # Old enough for the macOS whose corecrypto has a FIPS 140-3 certificate.
+    macOS: "15.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    DEVELOPMENT_TEAM: 257KW9ZJFP
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_HARDENED_RUNTIME: YES
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    GCC_TREAT_WARNINGS_AS_ERRORS: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+targets:
+  Filgruvan:
+    type: application
+    platform: macOS
+    sources: [Sources/App, Sources/Shared, Support/Assets.xcassets]
+    dependencies:
+      - target: Files
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.twarge.filgruvan
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    info:
+      path: Support/App-Info.plist
+      properties:
+        LSUIElement: true
+        LSApplicationCategoryType: public.app-category.productivity
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        KeychainGroup: $(AppIdentifierPrefix)com.twarge.filgruvan
+        CFBundleURLTypes:
+          - CFBundleURLName: com.twarge.filgruvan
+            CFBundleURLSchemes: [filgruvan]
+        NSAppTransportSecurity: &ats
+          # Only so that a server on this Mac can be tried without a certificate.
+          NSAllowsLocalNetworking: true
+    entitlements:
+      path: Support/App.entitlements
+      properties: &entitlements
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.security.application-groups: [$(TeamIdentifierPrefix)com.twarge.filgruvan]
+        keychain-access-groups: [$(AppIdentifierPrefix)com.twarge.filgruvan]
+  Files:
+    type: app-extension
+    platform: macOS
+    sources: [Sources/Files, Sources/Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.twarge.filgruvan.files
+    info:
+      path: Support/Files-Info.plist
+      properties:
+        CFBundleDisplayName: Filgruvan
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        KeychainGroup: $(AppIdentifierPrefix)com.twarge.filgruvan
+        NSAppTransportSecurity: *ats
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.fileprovider-nonui
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).FilesExtension
+          NSExtensionFileProviderDocumentGroup: $(TeamIdentifierPrefix)com.twarge.filgruvan
+          NSExtensionFileProviderSupportsEnumeration: true
+          NSExtensionFileProviderSupportsFailingUploadOnConflict: true
+          NSExtensionFileProviderDownloadPipelineDepth: 4
+          NSExtensionFileProviderUploadPipelineDepth: 4
+          NSExtensionFileProviderActions:
+            - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.show
+              NSExtensionFileProviderActionName: Versions and Sharing…
+              NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO).@count == 1
+            - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.link
+              NSExtensionFileProviderActionName: Copy Link
+              NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO).@count == 1
+    entitlements:
+      path: Support/Files.entitlements
+      properties: *entitlements
+  Tests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [Tests, Sources/Shared, Sources/Files]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Filgruvan:
+    build:
+      targets: { Filgruvan: all, Tests: [test] }
+    test:
+      targets: [Tests]

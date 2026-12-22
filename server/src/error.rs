@@ -1,0 +1,93 @@
+//! What can go wrong, as clients see it: `{"code": …, "message": …}`.
+
+use crate::{model::Item, store::StoreError};
+use axum::{
+    Json,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+
+#[derive(Debug)]
+pub enum Error {
+    /// Not signed in, or no longer.
+    SignedOut,
+    Forbidden(&'static str),
+    NotFound,
+    Invalid(String),
+    /// Another item already has that name.
+    NameTaken(Box<Item>),
+    /// The cursor is from another time: list everything again.
+    CursorExpired,
+    OverQuota,
+    StorageFull,
+    /// Worth trying again later: the NAS or the identity provider is away.
+    Unavailable(String),
+    Internal(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SignedOut => f.write_str("Sign in to continue."),
+            Self::Forbidden(why) => f.write_str(why),
+            Self::NotFound => f.write_str("That item isn’t here any more, or isn’t shared with you."),
+            Self::Invalid(why) => f.write_str(why),
+            Self::NameTaken(item) => write!(f, "“{}” already exists here.", item.name),
+            Self::CursorExpired => f.write_str("Too much has changed since then."),
+            Self::OverQuota => f.write_str("This space has reached its storage limit."),
+            Self::StorageFull => f.write_str("The server’s storage is full."),
+            Self::Unavailable(_) => f.write_str("The server’s storage isn’t available right now."),
+            Self::Internal(_) => f.write_str("Something went wrong on the server. Its log says what."),
+        }
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        match e {
+            rusqlite::Error::QueryReturnedNoRows => Self::NotFound,
+            e => Self::Internal(format!("database: {e}")),
+        }
+    }
+}
+
+impl From<StoreError> for Error {
+    fn from(e: StoreError) -> Self {
+        match e {
+            StoreError::Full => Self::StorageFull,
+            StoreError::Unavailable(why) => Self::Unavailable(why),
+            StoreError::Damaged(what) => Self::Internal(format!("storage: {what}")),
+        }
+    }
+}
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        use StatusCode as S;
+        let (status, code) = match &self {
+            Self::SignedOut => (S::UNAUTHORIZED, "signed_out"),
+            Self::Forbidden(_) => (S::FORBIDDEN, "forbidden"),
+            Self::NotFound => (S::NOT_FOUND, "not_found"),
+            Self::Invalid(_) => (S::BAD_REQUEST, "invalid"),
+            Self::NameTaken(_) => (S::CONFLICT, "name_taken"),
+            Self::CursorExpired => (S::GONE, "cursor_expired"),
+            Self::OverQuota => (S::INSUFFICIENT_STORAGE, "over_quota"),
+            Self::StorageFull => (S::INSUFFICIENT_STORAGE, "storage_full"),
+            Self::Unavailable(why) => {
+                tracing::warn!("unavailable: {why}");
+                (S::SERVICE_UNAVAILABLE, "unavailable")
+            }
+            Self::Internal(why) => {
+                tracing::error!("{why}");
+                (S::INTERNAL_SERVER_ERROR, "internal")
+            }
+        };
+        let mut body = serde_json::json!({ "code": code, "message": self.to_string() });
+        if let Self::NameTaken(item) = self {
+            body["item"] = serde_json::to_value(item).unwrap();
+        }
+        (status, Json(body)).into_response()
+    }
+}

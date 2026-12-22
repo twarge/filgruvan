@@ -1,0 +1,128 @@
+import FileProvider
+import UniformTypeIdentifiers
+
+/// An item as File Provider wants to see it.
+final class FileItem: NSObject, NSFileProviderItem, Sendable {
+    let item: Item
+    private let attributes: Attributes
+
+    init(_ item: Item) {
+        self.item = item
+        attributes = Attributes(item.attributes)
+    }
+
+    var itemIdentifier: NSFileProviderItemIdentifier { .init(item.id) }
+
+    var parentItemIdentifier: NSFileProviderItemIdentifier {
+        if item.trashed != nil { return .trashContainer }
+        return item.parent.map { .init($0) } ?? .rootContainer
+    }
+
+    var filename: String { item.name }
+
+    var contentType: UTType {
+        let name = (item.name as NSString).pathExtension
+        switch item.kind {
+        case .file: return UTType(filenameExtension: name) ?? .data
+        case .space: return .folder
+        // Some folders are documents, to a Mac.
+        case .folder:
+            guard !name.isEmpty, let type = UTType(filenameExtension: name, conformingTo: .package), type.isDeclared else { return .folder }
+            return type
+        }
+    }
+
+    var capabilities: NSFileProviderItemCapabilities {
+        guard item.role == .editor else { return .allowsReading }
+        if item.kind == .space { return [.allowsReading, .allowsWriting] }
+        return [.allowsReading, .allowsWriting, .allowsReparenting, .allowsRenaming, .allowsTrashing, .allowsDeleting]
+    }
+
+    var fileSystemFlags: NSFileProviderFileSystemFlags {
+        var flags: NSFileProviderFileSystemFlags = .userReadable
+        if item.role == .editor { flags.insert(.userWritable) }
+        if item.kind != .file || item.executable { flags.insert(.userExecutable) }
+        if attributes.hidden == true { flags.insert(.hidden) }
+        if attributes.hidesExtension == true { flags.insert(.pathExtensionHidden) }
+        return flags
+    }
+
+    /// Contents and the rest have versions of their own, so that renaming a
+    /// large file doesn't download it again. What this person may do is part
+    /// of the rest: it shows as permissions.
+    var itemVersion: NSFileProviderItemVersion {
+        NSFileProviderItemVersion(
+            contentVersion: Data("\(item.contentRev)".utf8),
+            metadataVersion: Data("\(item.metaRev).\(item.contentRev).\(item.role).\(item.shared)".utf8))
+    }
+
+    static func revision(of version: NSFileProviderItemVersion) -> Int64? {
+        Int64(String(decoding: version.contentVersion, as: UTF8.self))
+    }
+
+    var documentSize: NSNumber? { item.kind == .file ? NSNumber(value: item.size) : nil }
+    var creationDate: Date? { Date(milliseconds: item.created) }
+    var contentModificationDate: Date? { Date(milliseconds: item.modified) }
+    var lastUsedDate: Date? { nil }
+    var tagData: Data? { attributes.tags }
+    var extendedAttributes: [String: Data] { attributes.extended ?? [:] }
+    var typeAndCreator: NSFileProviderTypeAndCreator {
+        NSFileProviderTypeAndCreator(type: attributes.type ?? 0, creator: attributes.creator ?? 0)
+    }
+    /// Without a word on this, the system takes it that a downloaded file must
+    /// stay, and “Remove Download” fails.
+    var contentPolicy: NSFileProviderContentPolicy { .inherited }
+    var isShared: Bool { item.shared }
+    var isUploaded: Bool { true }
+}
+
+@available(macOS 26, *)
+extension FileItem: NSFileProviderSearchResult {}
+
+/// The two places that exist only on the Mac: the top, which lists the
+/// spaces, and the trash.
+final class Container: NSObject, NSFileProviderItem, Sendable {
+    let itemIdentifier: NSFileProviderItemIdentifier
+    init(_ identifier: NSFileProviderItemIdentifier) { itemIdentifier = identifier }
+
+    var parentItemIdentifier: NSFileProviderItemIdentifier { .rootContainer }
+    var filename: String { itemIdentifier == .rootContainer ? "Filgruvan" : "Trash" }
+    var contentType: UTType { .folder }
+    /// Spaces are made on the web, by an administrator.
+    var capabilities: NSFileProviderItemCapabilities {
+        itemIdentifier == .rootContainer ? .allowsReading : [.allowsReading, .allowsWriting]
+    }
+    /// Files come when they are opened, and may go when space runs low.
+    var contentPolicy: NSFileProviderContentPolicy { .downloadLazily }
+    var itemVersion: NSFileProviderItemVersion {
+        NSFileProviderItemVersion(contentVersion: Data("1".utf8), metadataVersion: Data("2".utf8))
+    }
+}
+
+extension NSFileProviderItemFields {
+    /// Those kept together in `Attributes`.
+    static let attributes: Self = [.tagData, .extendedAttributes, .typeAndCreator, .fileSystemFlags]
+    /// Those that are about one person's use of a file, and aren't kept.
+    static let unsupported: Self = [.lastUsedDate, .favoriteRank]
+}
+
+extension Attributes {
+    /// These with the given fields of a Mac's item in place.
+    func updated(from item: any NSFileProviderItem, _ fields: NSFileProviderItemFields) -> Attributes {
+        var new = self
+        if fields.contains(.tagData) { new.tags = item.tagData ?? nil }
+        if fields.contains(.extendedAttributes) {
+            let extended = item.extendedAttributes ?? [:]
+            new.extended = extended.isEmpty ? nil : extended
+        }
+        if fields.contains(.typeAndCreator), let pair = item.typeAndCreator {
+            new.type = pair.type == 0 ? nil : pair.type
+            new.creator = pair.creator == 0 ? nil : pair.creator
+        }
+        if fields.contains(.fileSystemFlags), let flags = item.fileSystemFlags {
+            new.hidden = flags.contains(.hidden) ? true : nil
+            new.hidesExtension = flags.contains(.pathExtensionHidden) ? true : nil
+        }
+        return new
+    }
+}

@@ -1,0 +1,12 @@
+# Pocket ID, where people sign in with a passkey. It can run on the same
+# machine as Filgruvan. Copy .env.example to .env first. On Linux, the folders
+# data and tls have to belong to user 65532, which the container runs as.
+services:
+  pocket-id:
+    image: pocketid/pocket-id:v3
+    restart: unless-stopped
+    env_file: .env
+    ports: ["1411:1411"]
+    volumes:
+      - ./data:/app/data
+      - ./tls:/tls:ro
