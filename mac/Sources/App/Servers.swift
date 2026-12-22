@@ -14,6 +14,8 @@ final class Servers {
     /// server or whichever comes first. The number tells one wish from the
     /// next, even for the same item.
     private(set) var past: (server: String?, item: String?, turn: Int)?
+    /// The folder that the sharing window is about.
+    private(set) var toShare: (server: String?, item: String, turn: Int)?
     private let finder: any Finder
     private let store: any AccountStore
     private static let log = Logger(subsystem: "com.twarge.filgruvan", category: "servers")
@@ -126,7 +128,7 @@ final class Servers {
         return (all.first(where: \.needsAttention) ?? all[0]).symbol
     }
 
-    // MARK: History
+    // MARK: What the windows show
 
     /// The one whose past to show. None if that isn't signed in here.
     var shown: Sync? {
@@ -136,11 +138,17 @@ final class Servers {
 
     func showHistory(of item: String?, on server: String?) { past = (server, item, (past?.turn ?? 0) + 1) }
 
-    /// Any program can ask with a `HistoryLink`, so all this can do is show
+    /// Where that folder is. None if this Mac isn't signed in there.
+    var sharingOn: Sync? { active.first { $0.id == toShare?.server } }
+
+    /// Any program can ask with an `AppLink`, so all this can do is show
     /// something.
     func open(_ url: URL) {
-        guard let link = HistoryLink(url) else { return }
-        if link.server == nil, let item = link.item, active.count > 1 {
+        guard let link = AppLink(url) else { return }
+        if link.page == .share {
+            // Finder's menu always says which server.
+            if let item = link.item { toShare = (link.server, item, (toShare?.turn ?? 0) + 1) }
+        } else if link.server == nil, let item = link.item, active.count > 1 {
             // It is on the one that knows it.
             Task { showHistory(of: item, on: await owner(of: item)?.id) }
         } else {

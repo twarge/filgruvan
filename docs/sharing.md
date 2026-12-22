@@ -73,7 +73,7 @@ A share is ended, someone leaves a group, or is taken off the server. Then:
 
 1. The server refuses them at once. There is nothing to wait for on the Mac.
 2. Their Mac hears that everything in the folder is gone, the contents first, and removes it. If they can still see parts of it in another way, those stay.
-3. **Changes that weren't sent yet are kept.** The Mac puts them in *Recovered* in *My Files* when it finds that their place is gone, or that they may no longer change it.
+3. **Changes that weren't sent yet are kept.** The Mac puts them in *Recovered* in *My Files* when it finds that their place is gone, or that they may no longer change it. This holds for any folder that is gone, shared or not.
 
 Someone who left a group in Pocket ID is noticed within the hour, as with shared spaces. Someone removed from Filgruvan altogether has no session, so their Mac removes nothing until it signs out; it can't get anything new.
 
@@ -133,7 +133,9 @@ What someone sees can change without any item changing. The server keeps for eac
 
 ## Older versions of the app
 
-A shared folder at the top is sent to Macs as a space, which every version knows. An older app shows it, and syncs it. It can't rename it, has no *Share with…*, and doesn't keep changes that weren't sent when access ends.
+A shared folder at the top is sent to Macs as a space, which every version knows. An older app shows it, and syncs it. It can't rename it, has no *Share with…*, and when access ends, changes that weren't sent stay on that Mac with an error.
+
+The new app with an older server works as before. *Share with…* then says that the server needs to be updated.
 
 ## Limits
 

@@ -68,6 +68,7 @@ import Testing
         let calm = try servers([work])
         try await until("connected") { calm.all[0].state == .connected }
         try await windows(calm, "one-calm")
+        try await sharing(calm)
         let one = try servers([work], finder)
         try await until("connected") { one.all[0].state == .connected && !one.all[0].pending.isEmpty }
         try await windows(one, "one")
@@ -78,9 +79,23 @@ import Testing
         try await draw(AccountView(adding: "").environment(several), "several-adding")
         try await draw(AccountView(note: "This Mac was already signed in there as Ann Berg.").environment(several), "several-note")
         try await draw(AccountView().environment(try self.servers([])), "none-account")
-        several.open(HistoryLink(item: nil, server: "gone").url)
+        several.open(AppLink(.history, item: nil, server: "gone").url)
         try await draw(HistoryView().environment(several), "several-history-gone", .init(width: 1000, height: 680), dark: true)
         for sync in calm.all + one.all + several.all { await sync.stop() }
+    }
+
+    /// Once for the one whose folder it is, once for someone it is shared with.
+    private func sharing(_ servers: Servers) async throws {
+        let server = servers.all[0].account.server, driver = Live.driver
+        let own = try #require(try await driver.list(.rootContainer).first).id
+        let folder = try await driver.create(Live.item("Plans \(Int.random(in: 0..<100_000))", in: own, .folder)).item
+        let model = Sharing(server: server)
+        await model.open(folder.id)
+        await model.set(Person(kind: .group, principal: "filgruvan-users", name: ""), .editor)
+        servers.open(AppLink(.share, item: folder.id, server: servers.all[0].id).url)
+        try await draw(ShareView().environment(servers), "share", .init(width: 440, height: 340))
+        model.text = "ann"
+        try await draw(SharedFolder(sharing: model).padding(20).frame(width: 440), "share-choosing", .init(width: 440, height: 380))
     }
 
     private func windows(_ servers: Servers, _ name: String) async throws {

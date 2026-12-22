@@ -35,6 +35,32 @@ private func item(_ change: (inout Item) -> Void = { _ in }) -> Item {
         #expect(space.capabilities.contains(.allowsAddingSubItems) && !space.capabilities.contains(.allowsRenaming))
     }
 
+    @Test func whatSharingAllows() throws {
+        let shared = FileItem(item { ($0.kind, $0.parent, $0.isShare, $0.canShare) = (.space, nil, true, false) })
+        #expect(shared.capabilities.contains(.allowsRenaming) && !shared.capabilities.contains(.allowsTrashing))
+        let fixed = FileItem(item { ($0.kind, $0.fixed) = (.folder, true) })
+        #expect(fixed.capabilities.contains(.allowsRenaming))
+        #expect(fixed.capabilities.isDisjoint(with: [.allowsReparenting, .allowsTrashing, .allowsDeleting]))
+        #expect(fixed.itemVersion.metadataVersion != FileItem(item { $0.kind = .folder }).itemVersion.metadataVersion)
+
+        // Finder's menu, as the rule in Info.plist has it. The system's own
+        // items have this older name of the type.
+        let plist = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../Support/Files-Info.plist")
+        let info = try #require(NSDictionary(contentsOf: plist)?["NSExtension"] as? [String: Any])
+        let actions = try #require(info["NSExtensionFileProviderActions"] as? [[String: String]])
+        let rule = try #require(actions.first { $0["NSExtensionFileProviderActionName"] == "Share with…" }?["NSExtensionFileProviderActionActivationRule"])
+        func isOffered(_ items: FileItem...) -> Bool {
+            let seen = items.map { item in
+                ["isTrashed": item.item.trashed != nil, "typeIdentifier": item.contentType.identifier, "userInfo": item.userInfo ?? [:]] as [String: Any]
+            }
+            return NSPredicate(format: rule).evaluate(with: ["fileproviderItems": seen], substitutionVariables: nil)
+        }
+        let mine = FileItem(item { ($0.kind, $0.canShare) = (.folder, true) })
+        #expect(isOffered(mine) && isOffered(FileItem(item { $0.kind = .folder })), "also if it isn't known")
+        #expect(!isOffered(shared) && !isOffered(mine, mine) && !isOffered(FileItem(item())))
+        #expect(!isOffered(FileItem(item { ($0.kind, $0.canShare, $0.trashed) = (.folder, true, 1) })))
+    }
+
     @Test func renamingDoesNotDownloadAgain() {
         let (before, after) = (FileItem(item()).itemVersion, FileItem(item { $0.metaRev = 6 }).itemVersion)
         #expect(before.contentVersion == after.contentVersion && before.metadataVersion != after.metadataVersion)

@@ -226,19 +226,28 @@ final class MemoryStore: AccountStore {
 
     @Test func linksOnlyEverShow() async throws {
         let item = String(repeating: "a1", count: 16)
-        for link in [HistoryLink(item: item, server: "x y&z"), HistoryLink(item: nil, server: "s"), HistoryLink(item: item, server: nil)] {
-            #expect(HistoryLink(link.url) == link)
+        for link in [AppLink(.history, item: item, server: "x y&z"), AppLink(.history, item: nil, server: "s"), AppLink(.history, item: item, server: nil)] {
+            #expect(AppLink(link.url) == link)
         }
-        #expect(HistoryLink(item: item, server: nil).url.absoluteString == "filgruvan://history/\(item)", "as before")
-        #expect(HistoryLink(URL(string: "filgruvan://history/../../api")!)?.item == nil)
-        #expect(HistoryLink(URL(string: "filgruvan://sign-out/\(item)")!) == nil && HistoryLink(URL(string: "https://history/\(item)")!) == nil)
+        #expect(AppLink(.history, item: item, server: nil).url.absoluteString == "filgruvan://history/\(item)", "as before")
+        #expect(AppLink(URL(string: "filgruvan://history/../../api")!)?.item == nil)
+        #expect(AppLink(URL(string: "filgruvan://sign-out/\(item)")!) == nil && AppLink(URL(string: "https://history/\(item)")!) == nil)
+
+        let share = AppLink(.share, item: item, server: "s")
+        #expect(share.url.absoluteString == "filgruvan://share/\(item)?server=s" && AppLink(share.url) == share)
 
         let servers = Servers(finder: FakeFinder(), store: MemoryStore([Keychain.old: Self.old]))
         try await servers.use(account("http://localhost:2"))
         let second = try #require(servers.all.first { $0.id != Self.ann })
-        servers.open(HistoryLink(item: item, server: second.id).url)
+        servers.open(AppLink(.share, item: item, server: second.id).url)
+        #expect(servers.toShare?.item == item && servers.sharingOn === second && servers.past == nil)
+        servers.open(AppLink(.share, item: item, server: nil).url)
+        #expect(servers.sharingOn == nil, "without a server, it could be about another folder")
+        servers.open(AppLink(.share, item: nil, server: second.id).url)
+        #expect(servers.toShare?.server == nil, "there is no sharing everything")
+        servers.open(AppLink(.history, item: item, server: second.id).url)
         #expect(servers.past?.item == item && servers.shown === second)
-        servers.open(HistoryLink(item: item, server: "gone").url)
+        servers.open(AppLink(.history, item: item, server: "gone").url)
         #expect(servers.shown == nil, "better nothing than something of another server")
         servers.open(URL(string: "filgruvan://history/all")!)
         #expect(servers.past?.item == nil && servers.shown === servers.active.first)
