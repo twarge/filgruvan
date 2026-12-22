@@ -262,7 +262,20 @@ CREATE TABLE team_members (
 CREATE INDEX team_members_by_user ON team_members(user);
 ";
 
-const VERSION: i64 = 4;
+/// What version 5 added: which folders someone wants downloaded on their Macs.
+/// See docs/keep-downloaded.md.
+const KEEPING: &str = "
+CREATE TABLE keeps (
+    user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    node TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    keep INTEGER,                      -- null once taken back, until all Macs have heard
+    seq INTEGER NOT NULL,              -- when it last changed
+    PRIMARY KEY (user, node)
+) WITHOUT ROWID;
+CREATE INDEX keeps_by_node ON keeps(node);
+";
+
+const VERSION: i64 = 5;
 
 /// Names are compared as a Mac's file system does since version 3. Two that
 /// were different until then may now be the same.
@@ -320,6 +333,7 @@ impl Db {
                 tx.execute_batch(HISTORY)?;
                 tx.execute_batch(WHOLE)?;
                 tx.execute_batch(SHARING)?;
+                tx.execute_batch(KEEPING)?;
                 tx.pragma_update(None, "user_version", VERSION)?;
                 for (key, value) in [("store", store), ("epoch", &new_id())] {
                     tx.execute("INSERT INTO meta VALUES (?1, ?2)", (key, value))?;
@@ -349,6 +363,13 @@ impl Db {
                 tx.pragma_update(None, "user_version", 4)?;
                 tx.commit()?;
                 version = 4;
+            }
+            if version == 4 {
+                let tx = connection.transaction()?;
+                tx.execute_batch(KEEPING)?;
+                tx.pragma_update(None, "user_version", 5)?;
+                tx.commit()?;
+                version = 5;
             }
             let seq = if version == VERSION { seq(&connection)? } else { -1 };
             Ok::<_, rusqlite::Error>((connection, seq))

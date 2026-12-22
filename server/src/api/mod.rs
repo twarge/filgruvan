@@ -3,6 +3,7 @@
 
 mod admin;
 mod files;
+mod keeping;
 mod sharing;
 
 use crate::{
@@ -34,6 +35,7 @@ pub fn routes() -> Router<App> {
         .route("/api/events", get(events))
         .merge(files::routes())
         .merge(sharing::routes())
+        .merge(keeping::routes())
         .merge(admin::routes())
         .route("/api/{*unknown}", any(async || Error::NotFound))
 }

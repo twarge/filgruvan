@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use unicode_normalization::UnicodeNormalization;
 
 pub mod history;
+pub mod keeping;
 pub mod package;
 pub mod sharing;
 
@@ -113,6 +114,10 @@ pub struct Item {
     /// The web shows it, see `all_trash`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// What this person chose for it, see `keeping`. Unset if it goes with its
+    /// folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep: Option<bool>,
     /// The folder it is in, even if this person can't see that.
     #[serde(skip)]
     within: Option<String>,
@@ -175,6 +180,9 @@ pub struct Access {
     /// Of each zone, the one at the top that it is in.
     tops: BTreeMap<String, String>,
     user: User,
+    /// What they want downloaded on their Macs, and what not. This is no part
+    /// of what they can see, so `stamp` says nothing about it.
+    keeps: BTreeMap<String, bool>,
     /// Stands for `zones` in a cursor.
     stamp: String,
 }
@@ -218,8 +226,13 @@ impl Access {
         if let Some(own) = &own {
             granted.insert(own.clone(), Role::Editor);
         }
-        let mut access =
-            Self { zones: View::new(), tops: BTreeMap::new(), user: user.clone(), stamp: String::new() };
+        let mut access = Self {
+            zones: View::new(),
+            tops: BTreeMap::new(),
+            user: user.clone(),
+            keeps: keeping::choices(db, user)?,
+            stamp: String::new(),
+        };
         let mut done = BTreeSet::new();
         for id in zones.keys() {
             // From the space down, as access to a folder is access to all in it.
@@ -342,6 +355,7 @@ impl Access {
             hash: row.get("hash")?,
             fork: row.get("fork_hash")?,
             target: row.get("target")?,
+            keep: self.keeps.get(&id).copied().filter(|_| trashed.is_none()),
             within,
             home: row.get("space")?,
             zone,
@@ -393,6 +407,9 @@ pub struct Step {
     pub id: String,
     pub name: String,
     pub trashed: bool,
+    /// See `Item::keep`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep: Option<bool>,
     #[serde(skip)]
     zone: String,
 }
@@ -406,17 +423,18 @@ fn line_of(db: &Connection, id: &str) -> Result<Vec<Step>> {
              FROM nodes n JOIN up ON n.id = up.parent)
          SELECT id, name, trashed, zone FROM up ORDER BY depth DESC",
     )?;
-    let steps =
-        query.query_map([id], |r| Ok(Step { id: r.get(0)?, name: r.get(1)?, trashed: r.get(2)?, zone: r.get(3)? }))?;
+    let steps = query.query_map([id], |r| {
+        Ok(Step { id: r.get(0)?, name: r.get(1)?, trashed: r.get(2)?, keep: None, zone: r.get(3)? })
+    })?;
     Ok(steps.collect::<rusqlite::Result<_>>()?)
 }
 
 /// From what this person has at the top down to the item itself.
 pub fn path(db: &Connection, access: &Access, id: &str) -> Result<Vec<Step>> {
     let steps = line_of(db, id)?.into_iter().skip_while(|step| !access.sees(&step.zone));
-    let named = steps.map(|step| match access.zones.get(&step.id).and_then(|seen| seen.root.name.clone()) {
-        Some(name) => Step { name, ..step },
-        None => step,
+    let named = steps.map(|step| {
+        let name = access.zones.get(&step.id).and_then(|seen| seen.root.name.clone());
+        Step { name: name.unwrap_or(step.name), keep: access.keeps.get(&step.id).copied(), ..step }
     });
     Ok(named.collect())
 }
@@ -652,12 +670,20 @@ pub fn changes(db: &Connection, access: &Access, since: &str, limit: usize) -> R
         let (seq, id) = row?;
         events.push((seq, Event::Gone(id)));
     }
+    // Only this person hears of their own choices.
+    for (seq, id) in keeping::changed(db, access, since, limit + 1)? {
+        match item(db, access, &id) {
+            Ok(item) if !item.hidden => events.push((seq, Event::Changed(Box::new(item)))),
+            Ok(_) | Err(Error::NotFound) => {}
+            Err(e) => return Err(e),
+        }
+    }
     events.sort_by_key(|(seq, _)| *seq);
     let more = events.len() > limit;
     events.truncate(limit);
     let last = if more { events.last().unwrap().0 } else { 0 };
     let cursor = if more { access.cursor(last) } else { self::cursor(db, access)? };
-    let (mut changed, mut deleted) = (vec![], vec![]);
+    let (mut changed, mut deleted): (Vec<Item>, _) = (vec![], vec![]);
     for (_, event) in events {
         match event {
             Event::Changed(item) if in_gone_folder(db, access, &item)? => deleted.push(item.id),
@@ -667,6 +693,8 @@ pub fn changes(db: &Connection, access: &Access, since: &str, limit: usize) -> R
         }
     }
     once(&mut deleted);
+    let mut seen = HashSet::new();
+    changed.retain(|item| seen.insert(item.id.clone()));
     Ok(Changes { changed, deleted, cursor, more })
 }
 
@@ -1755,6 +1783,7 @@ pub fn forget_tombstones(db: &Connection, keep: i64) -> Result<()> {
     )?;
     if from > 0 {
         db.execute("DELETE FROM tombstones WHERE seq <= ?1", [from])?;
+        db.execute("DELETE FROM keeps WHERE keep IS NULL AND seq <= ?1", [from])?;
         db::set_meta(db, "tombstones_from", &from.to_string())?;
     }
     Ok(())

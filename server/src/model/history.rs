@@ -74,7 +74,7 @@ fn path_then(db: &Connection, access: &Access, folder: &Item, at: i64) -> Result
     let (mut steps, mut up) = (vec![], Some(folder.clone()));
     while let Some(item) = up.take() {
         let (parent, name) = place(db, &item.id, at)?.map_or((None, item.name), |(parent, name)| (Some(parent), name));
-        steps.push(Step { id: item.id, name, trashed: false, zone: item.zone });
+        steps.push(Step { id: item.id, name, trashed: false, keep: None, zone: item.zone });
         // It ends at the space, or where someone's sight does.
         up = match parent.map(|parent| super::item(db, access, &parent)) {
             Some(Err(Error::NotFound)) | None => None,

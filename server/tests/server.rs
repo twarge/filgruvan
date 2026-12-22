@@ -1046,8 +1046,36 @@ async fn events_arrive_when_something_visible_changes() {
     assert!(read("event: ready", 5).await);
     bob.put(&his, "his", b"x").await;
     assert!(!read("event: changed", 1).await, "Bob's files are no news to Ann");
-    ann.put(&own, "hers", b"x").await;
+    let hers = ann.put(&own, "hers", b"x").await;
     assert!(read("event: changed", 5).await);
+    ann.call("PUT", &format!("/api/items/{hers}/keep"), json!({ "keep": true })).await.ok();
+    assert!(read("event: changed", 5).await, "her other Macs are to hear of it");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_someone_keeps_downloaded_follows_them() {
+    let w = World::new().await;
+    let (laptop, desktop, bob) = (w.mac("ann").await, w.mac("ann").await, w.mac("bob").await);
+    let own = laptop.space("My Files").await;
+    let folder = laptop.call("POST", "/api/folders", json!({ "parent": own, "name": "Plans" })).await.ok();
+    let folder = folder["id"].as_str().unwrap();
+    let file = laptop.put(folder, "a.txt", b"one").await;
+    let start = desktop.get("/api/changes").await.ok()["cursor"].as_str().unwrap().to_owned();
+    let keep = format!("/api/items/{folder}/keep");
+    assert_eq!(laptop.call("PUT", &keep, json!({ "keep": true })).await.ok()["keep"], true);
+    let news = desktop.get(&format!("/api/changes?since={start}")).await.ok();
+    assert_eq!((&news["changed"][0]["id"], &news["changed"][0]["keep"]), (&json!(folder), &json!(true)));
+    // A new Mac asks for all of it.
+    let kept = w.mac("ann").await.get("/api/keeps").await.ok();
+    assert_eq!((&kept[0]["id"], &kept[0]["files"], &kept[0]["bytes"]), (&json!(folder), &json!(1), &json!(3)));
+    assert_eq!(kept[0]["path"][1]["keep"], true);
+    let inside = desktop.get(&format!("/api/items/{file}")).await.ok();
+    assert_eq!((&inside["keep"], &inside["path"][1]["keep"]), (&Value::Null, &json!(true)));
+    assert_eq!(bob.get("/api/keeps").await.ok(), json!([]));
+    assert_eq!(bob.call("PUT", &keep, json!({ "keep": true })).await.status, 404);
+    assert_eq!(laptop.call("PUT", &keep, json!({})).await.status, 422, "it has to be said");
+    assert_eq!(desktop.call("PUT", &keep, json!({ "keep": null })).await.ok()["keep"], Value::Null);
+    assert_eq!(laptop.get("/api/keeps").await.ok(), json!([]));
 }
 
 /// TLS with an ordinary client, and with ones that insist on the unapproved.
