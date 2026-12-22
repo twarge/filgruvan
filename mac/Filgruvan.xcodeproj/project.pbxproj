@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		00EE28488240C8ED56013352 /* Sync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 604E8C75A8148A4A3BAD4CE3 /* Sync.swift */; };
 		0556E1766B7063F462150E29 /* Enumerators.swift in Sources */ = {isa = PBXBuildFile; fileRef = 701819E2EE72A51E5DB5B4D7 /* Enumerators.swift */; };
+		055E80BB4F5B2919CB58953D /* SharingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC4A7E7C3E4499084A07024C /* SharingTests.swift */; };
 		0586785A3E87180255F02782 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B66611DA0650EA117FED3707 /* Assets.xcassets */; };
 		07C0B4731CCEDF23809DAEA6 /* Place.swift in Sources */ = {isa = PBXBuildFile; fileRef = F16939D9BF5984ECE19127B7 /* Place.swift */; };
 		0DD90785BCD76416DBFF467C /* Item.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4ADACB0C1C18E3F60A9E7FD /* Item.swift */; };
@@ -123,6 +124,7 @@
 		AA8BC9623FD9F67A38FBB043 /* Pending.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Pending.swift; sourceTree = "<group>"; };
 		B16822FB887D11F007F20873 /* PendingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingTests.swift; sourceTree = "<group>"; };
 		B66611DA0650EA117FED3707 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		BC4A7E7C3E4499084A07024C /* SharingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharingTests.swift; sourceTree = "<group>"; };
 		C67474AD9A9A98840BFED5D7 /* FilesExtension.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilesExtension.swift; sourceTree = "<group>"; };
 		CEABD6D0CBE9A97A06D1910B /* StatusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusView.swift; sourceTree = "<group>"; };
 		CFDA78BDAB8B5BD4B03C814E /* AccountView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountView.swift; sourceTree = "<group>"; };
@@ -145,6 +147,7 @@
 				B16822FB887D11F007F20873 /* PendingTests.swift */,
 				4355DAA4CDD72A967D77C10B /* PicturesTests.swift */,
 				8E40224807323B4E298B9B6F /* ServersTests.swift */,
+				BC4A7E7C3E4499084A07024C /* SharingTests.swift */,
 				8F070E13E3A3AE82223EE2B9 /* TwoServersTests.swift */,
 			);
 			path = Tests;
@@ -404,6 +407,7 @@
 				44530988FF24391DF3B10485 /* ServersTests.swift in Sources */,
 				49CAE6FECCB3A307CE3621A7 /* ShareView.swift in Sources */,
 				8DDDA8EB4FBCEDED629F1DA3 /* Sharing.swift in Sources */,
+				055E80BB4F5B2919CB58953D /* SharingTests.swift in Sources */,
 				D902FAD517E22BDC9500A74E /* StatusView.swift in Sources */,
 				675E3427522FB9FB773997D5 /* Sync.swift in Sources */,
 				3F864B3757BD31E4B6E68EBD /* TwoServersTests.swift in Sources */,
