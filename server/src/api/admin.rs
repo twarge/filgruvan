@@ -7,7 +7,10 @@ use crate::{
     auth::Client,
     db,
     error::{Error, Result},
-    model::{self, Role},
+    model::{
+        self, Role,
+        sharing::{self, Grant, Principal},
+    },
 };
 use axum::{
     Json, Router,
@@ -27,6 +30,10 @@ pub fn routes() -> Router<App> {
         .route("/api/admin/spaces", get(spaces).post(create_space))
         .route("/api/admin/spaces/{id}", axum::routing::patch(update_space).delete(delete_space))
         .route("/api/admin/spaces/{id}/members", put(set_members))
+        .route("/api/admin/shares", get(shares))
+        .route("/api/admin/shares/{folder}", axum::routing::delete(end_share))
+        .route("/api/admin/groups", get(groups).post(create_group))
+        .route("/api/admin/groups/{id}", put(update_group).delete(delete_group))
         .route("/api/admin/sessions", get(sessions))
         .route("/api/admin/audit", get(audit))
 }
@@ -155,7 +162,7 @@ async fn delete_user(
         .run(move |tx| {
             let name: String = tx.query_row("SELECT name FROM users WHERE id = ?1", [&id], |r| r.get(0))?;
             tx.execute("DELETE FROM uploads WHERE user = ?1", [&id])?;
-            tx.execute("DELETE FROM members WHERE kind = 'user' AND principal = ?1", [&id])?;
+            sharing::end_all(tx, &Principal { kind: "user".into(), principal: id.clone() })?;
             let space: Option<String> =
                 tx.query_row("SELECT id FROM spaces WHERE owner = ?1", [&id], |r| r.get(0)).optional()?;
             if let Some(space) = space {
@@ -169,14 +176,11 @@ async fn delete_user(
     Ok(Json(json!({})))
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct Member {
-    kind: String,
-    principal: String,
+    #[serde(flatten)]
+    to: Principal,
     role: Role,
-    /// Filled in when listing.
-    #[serde(skip_deserializing)]
-    name: String,
 }
 
 async fn spaces(State(app): State<App>, _: Admin) -> Result<Json<Value>> {
@@ -193,28 +197,14 @@ async fn spaces(State(app): State<App>, _: Admin) -> Result<Json<Value>> {
             for (id, name, quota, created) in rows {
                 spaces.push(json!({
                     "id": id, "name": name, "quota": quota, "created": created,
-                    "used": model::usage(tx, &id)?, "members": members(tx, &id)?,
+                    "used": model::usage(tx, &id)?, "members": sharing::grants(tx, &id)?,
                 }));
             }
             // The groups people have, to choose from when sharing.
-            let mut groups = tx.prepare("SELECT DISTINCT value FROM users, json_each(users.groups) ORDER BY value")?;
-            let groups: Vec<String> = groups.query_map((), |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-            Ok(json!({ "spaces": spaces, "groups": groups }))
+            Ok(json!({ "spaces": spaces, "groups": sharing::provider_groups(tx)?, "teams": sharing::teams(tx)? }))
         })
         .await
         .map(Json)
-}
-
-fn members(db: &Connection, space: &str) -> Result<Vec<Member>> {
-    let mut query = db.prepare_cached(
-        "SELECT m.kind, m.principal, m.role = 'editor', coalesce(u.name, m.principal) FROM members m
-         LEFT JOIN users u ON m.kind = 'user' AND u.id = m.principal WHERE m.space = ?1 ORDER BY m.kind, 4",
-    )?;
-    let rows = query.query_map([space], |r| {
-        let role = if r.get(2)? { Role::Editor } else { Role::Viewer };
-        Ok(Member { kind: r.get(0)?, principal: r.get(1)?, role, name: r.get(3)? })
-    })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 #[derive(Deserialize)]
@@ -232,7 +222,7 @@ async fn create_space(
         .db
         .run(move |tx| {
             let id = model::create_space(tx, &q.name, None, q.quota)?;
-            save_members(tx, &id, &q.members)?;
+            save_members(tx, &id, &q.members, &session.user.id)?;
             db::audit(tx, Some(&session.user.id), "create_space", &q.name, &client.0)?;
             Ok(id)
         })
@@ -240,23 +230,13 @@ async fn create_space(
     Ok(Json(json!({ "id": id })))
 }
 
-fn save_members(db: &Connection, space: &str, members: &[Member]) -> Result<()> {
-    db.execute("DELETE FROM members WHERE space = ?1", [space])?;
-    for member in members {
-        let known = match member.kind.as_str() {
-            "group" => !member.principal.trim().is_empty(),
-            "user" => db.query_row("SELECT EXISTS (SELECT 1 FROM users WHERE id = ?1)", [&member.principal], |r| r.get(0))?,
-            _ => false,
-        };
-        if !known {
-            return Err(Error::Invalid("That person or group isn’t known here.".into()));
+fn save_members(db: &Connection, space: &str, members: &[Member], by: &str) -> Result<()> {
+    for Grant { to, .. } in sharing::grants(db, space)? {
+        if !members.iter().any(|member| member.to == to) {
+            sharing::end(db, space, &to)?;
         }
-        let role = if member.role == Role::Editor { "editor" } else { "viewer" };
-        db.execute("INSERT OR REPLACE INTO members VALUES (?1, ?2, ?3, ?4)", (space, &member.kind, &member.principal, role))?;
     }
-    // Everyone's view of their spaces may have changed.
-    db::next_seq(db)?;
-    Ok(())
+    members.iter().try_for_each(|member| sharing::grant(db, space, &member.to, member.role, by))
 }
 
 async fn set_members(
@@ -266,9 +246,9 @@ async fn set_members(
         .run(move |tx| {
             let query = "SELECT n.name FROM spaces s JOIN nodes n ON n.id = s.id WHERE s.id = ?1 AND s.owner IS NULL";
             let name: String = tx.query_row(query, [&id], |r| r.get(0))?;
-            save_members(tx, &id, &new)?;
+            save_members(tx, &id, &new, &session.user.id)?;
             let list: Vec<String> =
-                members(tx, &id)?.iter().map(|m| format!("{} ({:?})", m.name, m.role).to_lowercase()).collect();
+                sharing::grants(tx, &id)?.iter().map(|m| format!("{} ({:?})", m.name, m.role).to_lowercase()).collect();
             let detail = format!("{name}: {}", if list.is_empty() { "nobody".into() } else { list.join(", ") });
             db::audit(tx, Some(&session.user.id), "share_space", &detail, &client.0)
         })
@@ -325,6 +305,77 @@ async fn delete_space(
                 tx.query_row("SELECT name FROM nodes WHERE id = ?1 AND parent IS NULL", [&id], |r| r.get(0))?;
             model::delete_space(tx, &id)?;
             db::audit(tx, Some(&session.user.id), "delete_space", &name, &client.0)
+        })
+        .await?;
+    Ok(Json(json!({})))
+}
+
+/// Which folders are shared, and with whom. Not what is in them.
+async fn shares(State(app): State<App>, _: Admin) -> Result<Json<Vec<sharing::Share>>> {
+    app.db.run(|tx| sharing::all(tx)).await.map(Json)
+}
+
+async fn end_share(
+    State(app): State<App>, Admin(session): Admin, client: Client, Path(folder): Path<String>, Query(to): Query<Principal>,
+) -> Result<Json<Value>> {
+    app.db
+        .run(move |tx| {
+            // The members of a space are changed with `set_members`.
+            tx.query_row("SELECT 1 FROM nodes WHERE id = ?1 AND parent IS NOT NULL", [&folder], |_| Ok(()))?;
+            let what = sharing::end(tx, &folder, &to)?;
+            db::audit(tx, Some(&session.user.id), "unshare", &what, &client.0)
+        })
+        .await?;
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+struct NewGroup {
+    name: String,
+    /// Users' ids.
+    members: Vec<String>,
+}
+
+/// Those made here, and the names of those from Pocket ID.
+async fn groups(State(app): State<App>, _: Admin) -> Result<Json<Value>> {
+    let list = |tx: &_| Ok(json!({ "local": sharing::teams(tx)?, "provider": sharing::provider_groups(tx)? }));
+    app.db.run(move |tx| list(tx)).await.map(Json)
+}
+
+async fn create_group(
+    State(app): State<App>, Admin(session): Admin, client: Client, Json(new): Json<NewGroup>,
+) -> Result<Json<Value>> {
+    save_group(app, session.user.id, client, None, new).await
+}
+
+async fn update_group(
+    State(app): State<App>, Admin(session): Admin, client: Client, Path(id): Path<String>, Json(new): Json<NewGroup>,
+) -> Result<Json<Value>> {
+    save_group(app, session.user.id, client, Some(id), new).await
+}
+
+async fn save_group(app: App, by: String, client: Client, id: Option<String>, new: NewGroup) -> Result<Json<Value>> {
+    let save = move |tx: &rusqlite::Transaction| {
+        let saved = sharing::save_team(tx, id.as_deref(), &new.name, &new.members)?;
+        // With the names, as an administrator can let themselves in this way.
+        let mut query = tx.prepare(
+            "SELECT u.name FROM team_members m JOIN users u ON u.id = m.user WHERE m.team = ?1 ORDER BY u.name",
+        )?;
+        let members = query.query_map([&saved], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        let detail = format!("{}: {}", new.name.trim(), if members.is_empty() { "nobody".into() } else { members.join(", ") });
+        db::audit(tx, Some(&by), if id.is_some() { "change_group" } else { "create_group" }, &detail, &client.0)?;
+        Ok(json!({ "id": saved }))
+    };
+    app.db.run(save).await.map(Json)
+}
+
+async fn delete_group(
+    State(app): State<App>, Admin(session): Admin, client: Client, Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    app.db
+        .run(move |tx| {
+            let name = sharing::delete_team(tx, &id)?;
+            db::audit(tx, Some(&session.user.id), "delete_group", &name, &client.0)
         })
         .await?;
     Ok(Json(json!({})))

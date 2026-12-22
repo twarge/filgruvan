@@ -57,10 +57,6 @@ fn place(db: &Connection, id: &str, at: i64) -> Result<Option<(String, String)>>
     Ok(query.query_row((id, at), |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
 }
 
-fn is_gone(db: &Connection, id: &str) -> Result<bool> {
-    Ok(path(db, id)?.iter().any(|step| step.trashed))
-}
-
 fn folder(db: &Connection, access: &Access, id: &str) -> Result<Item> {
     let folder = item(db, access, id)?;
     if folder.kind.is_folder() { Ok(folder) } else { Err(Error::Invalid("That isn’t a folder.".into())) }
@@ -68,8 +64,8 @@ fn folder(db: &Connection, access: &Access, id: &str) -> Result<Item> {
 
 pub fn moment(db: &Connection, access: &Access, id: &str, at: i64) -> Result<Moment> {
     let here = folder(db, access, id)?;
-    let existed = here.kind == Kind::Space || place(db, id, at)?.is_some();
-    let path = if existed { path_then(db, access, &here, at)? } else { path(db, id)? };
+    let existed = here.within.is_none() || place(db, id, at)?.is_some();
+    let path = if existed { path_then(db, access, &here, at)? } else { path(db, access, id)? };
     let items = if existed { contents_of(db, access, &here, at)? } else { vec![] };
     Ok(Moment { at, path, existed, role: here.role, items })
 }
@@ -78,7 +74,7 @@ fn path_then(db: &Connection, access: &Access, folder: &Item, at: i64) -> Result
     let (mut steps, mut up) = (vec![], Some(folder.clone()));
     while let Some(item) = up.take() {
         let (parent, name) = place(db, &item.id, at)?.map_or((None, item.name), |(parent, name)| (Some(parent), name));
-        steps.push(Step { id: item.id, name, trashed: false });
+        steps.push(Step { id: item.id, name, trashed: false, zone: item.zone });
         // It ends at the space, or where someone's sight does.
         up = match parent.map(|parent| super::item(db, access, &parent)) {
             Some(Err(Error::NotFound)) | None => None,
@@ -139,7 +135,7 @@ pub fn moments(db: &Connection, access: &Access, id: &str) -> Result<Vec<i64>> {
     let mut query = db.prepare_cached(
         "WITH RECURSIVE under(id) AS (SELECT ?1 UNION SELECT p.node FROM places p JOIN under ON p.parent = under.id),
          shown(id) AS (SELECT n.id FROM under JOIN nodes n ON n.id = under.id
-             WHERE (n.id != ?1 OR ?2) AND n.space IN (SELECT value FROM json_each(?3))),
+             WHERE (n.id != ?1 OR ?2) AND n.zone IN (SELECT value FROM json_each(?3))),
          changes(at) AS (
              SELECT since FROM places WHERE node IN shown
              UNION SELECT until FROM places WHERE node IN shown AND until IS NOT NULL
@@ -173,7 +169,7 @@ pub fn restore(
 ) -> Result<Restored> {
     let from = folder(db, access, from)?;
     if from.role < Role::Editor {
-        return Err(Error::Forbidden("You can view this space, but not change it."));
+        return Err(Error::Forbidden("You can view this, but not change it."));
     }
     let then = contents_of(db, access, &from, at)?;
     let into = home(db, access, &from, at)?;
@@ -192,10 +188,10 @@ fn home(db: &Connection, access: &Access, folder: &Item, at: i64) -> Result<Item
     if !is_gone(db, &folder.id)? {
         return destination(db, access, &folder.id);
     }
-    let Some((parent, name)) = place(db, &folder.id, at)? else { return destination(db, access, &folder.space) };
+    let Some((parent, name)) = place(db, &folder.id, at)? else { return top_of(db, access, folder) };
     let parent = match item(db, access, &parent) {
         Ok(parent) => home(db, access, &parent, at)?,
-        Err(Error::NotFound) => destination(db, access, &folder.space)?,
+        Err(Error::NotFound) => top_of(db, access, folder)?,
         Err(e) => return Err(e),
     };
     folder_named(db, access, &parent.id, &name).map(|(folder, _)| folder)
@@ -206,7 +202,7 @@ fn folder_named(db: &Connection, access: &Access, parent: &str, name: &str) -> R
     match sibling(db, access, parent, name)? {
         Some(there) if there.kind.is_folder() => Ok((there, false)),
         _ => {
-            let name = free_name(db, access, parent, name)?;
+            let name = free_name(db, parent, name)?;
             Ok((create_folder(db, access, parent, &name, &Details::default())?, true))
         }
     }
@@ -228,7 +224,7 @@ impl Work<'_> {
         let current = item(db, access, &past.id)?;
         if is_gone(db, &past.id)? {
             // Out of the trash, or out of a folder that is in there.
-            let name = free_name(db, access, &into.id, &past.name)?;
+            let name = free_name(db, &into.id, &past.name)?;
             let patch = Patch { parent: Some(into.id.clone()), name: Some(name), ..Patch::default() };
             update(db, access, &past.id, &patch)?;
             self.done.restored += 1;
@@ -271,7 +267,7 @@ impl Work<'_> {
             if let Some(there) = there.filter(|there| there.target == current.target) {
                 return Ok(Some(there.id));
             }
-            let name = free_name(db, access, &into.id, &past.name)?;
+            let name = free_name(db, &into.id, &past.name)?;
             let target = current.target.as_deref().unwrap_or("");
             self.done.restored += 1;
             return Ok(Some(create_link(db, access, &into.id, &name, target, &details)?.id));
@@ -290,8 +286,8 @@ impl Work<'_> {
         let (executable, attributes): (Option<bool>, Option<String>) =
             db.query_row(query, [version], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let details = if executable.is_some() { Details { attributes, ..details } } else { details };
-        check_quota(db, &into.space, past.size)?;
-        let name = free_name(db, access, &into.id, &past.name)?;
+        check_quota(db, &into.home, past.size)?;
+        let name = free_name(db, &into.id, &past.name)?;
         let id = insert(db, into, &name, past.kind, executable.unwrap_or(current.executable), &details)?;
         put_version(db, &id, &contents_of_version(db, &past.id, version)?, self.user, past.modified)?;
         self.done.restored += 1;
@@ -430,7 +426,7 @@ mod tests {
         w.change(&d, trashed(true));
         assert_eq!(w.then(&sub.id, then), [is("one", 10, Now::Deleted), is("two", 10, Now::Deleted)]);
         let done = w.back(&sub.id, then, &[&one]).unwrap();
-        let path = w.ann(|db, _| path(db, &done.items[0].id)).unwrap();
+        let path = w.ann(|db, a| path(db, a, &done.items[0].id)).unwrap();
         assert_eq!(path.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Ann", "d", "sub", "one"]);
         assert!(path.iter().all(|s| !s.trashed));
         assert_eq!(done.items[0].id, one.id, "itself, with all its versions");
@@ -469,9 +465,9 @@ mod tests {
         assert!(matches!(w.bob(|db, a| moments(db, a, &w.own)), Err(Error::NotFound)));
         let ask = |ids: Vec<String>| w.bob(|db, a| restore(db, a, &w.bob, &w.team, &ids, then, 50));
         assert!(matches!(ask(vec![secret.id.clone()]), Err(Error::NotFound)));
-        w.db.run_blocking(|tx| Ok(tx.execute("UPDATE members SET role = 'viewer'", ())?)).unwrap();
+        w.db.run_blocking(|tx| Ok(tx.execute("UPDATE grants SET role = 'viewer'", ())?)).unwrap();
         assert!(matches!(ask(vec![plan.id.clone()]), Err(Error::Forbidden(_))));
-        w.db.run_blocking(|tx| Ok(tx.execute("UPDATE members SET role = 'editor'", ())?)).unwrap();
+        w.db.run_blocking(|tx| Ok(tx.execute("UPDATE grants SET role = 'editor'", ())?)).unwrap();
         assert_eq!(ask(vec![plan.id.clone()]).unwrap().restored, 1);
     }
 
@@ -542,10 +538,11 @@ mod tests {
              INSERT INTO nodes (id, space, parent, name, name_key, is_folder, version, seq, created_at, modified_at, trashed_at)
              VALUES ('s', 's', NULL, 'Ann', 'ann', 1, NULL, 1, 5, 5, NULL), ('d', 's', 's', 'd', 'd', 1, NULL, 2, 5, 5, NULL),
                     ('f', 's', 'd', 'f', 'f', 0, 'v2', 3, 5, 5, NULL), ('t', 's', 's', 't', 't', 1, NULL, 4, 5, 5, 400),
-                    ('x', 'o', NULL, 'Other', 'other', 1, NULL, 5, 500, 500, NULL),
-                    ('y', 'o', 'x', 'Straße.txt', 'straße.txt', 0, NULL, 6, 500, 500, NULL),
-                    ('z', 'o', 'x', 'STRASSE.txt', 'strasse.txt', 0, NULL, 7, 500, 500, NULL);
+                    ('o', 'o', NULL, 'Other', 'other', 1, NULL, 5, 500, 500, NULL),
+                    ('y', 'o', 'o', 'Straße.txt', 'straße.txt', 0, NULL, 6, 500, 500, NULL),
+                    ('z', 'o', 'o', 'STRASSE.txt', 'strasse.txt', 0, NULL, 7, 500, 500, NULL);
              UPDATE meta SET value = 7 WHERE key = 'seq';
+             INSERT INTO views VALUES ('old', '{\"s\": [\"editor\", false], \"o\": [\"editor\", true]}');
              INSERT INTO versions VALUES ('v1', 'f', 'o1', 200, 'ann'), ('v2', 'f', 'o2', 300, 'ann');",
         );
         let db = db::Db::open(&path, None).unwrap();
@@ -559,8 +556,13 @@ mod tests {
         assert_eq!(see("s", 150), [("d".to_owned(), 0), ("t".to_owned(), 0)]);
         assert_eq!(see("s", 450), [("d".to_owned(), 0)]);
         assert!(see("d", 150).is_empty());
+        // A Mac goes on from where it was, and only hears of the new name below.
+        let page = db.run_blocking(|tx| changes(tx, &Access::of(tx, &ann)?, "old-7", 9)).unwrap();
+        assert_eq!((page.changed.len(), page.deleted.len(), page.more), (0, 0, true));
+        let page = db.run_blocking(|tx| changes(tx, &Access::of(tx, &ann)?, &page.cursor, 9)).unwrap();
+        assert_eq!((page.changed.len(), page.deleted.len(), page.more), (1, 0, false));
         // Two names that only version 3 knows to be the same.
-        let names = db.run_blocking(|tx| Ok(children(tx, &Access::of(tx, &ann)?, "x", None, 9)?.items)).unwrap();
+        let names = db.run_blocking(|tx| Ok(children(tx, &Access::of(tx, &ann)?, "o", None, 9)?.items)).unwrap();
         let mut names: Vec<_> = names.into_iter().map(|i| (i.name, i.kind)).collect();
         names.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(names, [("STRASSE 2.txt".to_owned(), Kind::File), ("Straße.txt".to_owned(), Kind::File)]);
