@@ -15,18 +15,27 @@ const SHOWN = {
   text: /\.(txt|md|log|csv|json|toml|ya?ml|xml|swift|rs|py|c|h|js|css|sh)$/i,
 };
 const shownAs = (item) => Object.keys(SHOWN).find((kind) => SHOWN[kind].test(item.name));
-export const glyph = (item) => icon(item.kind === "file" ? (shownAs(item) === "image" ? "image" : "file") : "folder", item.kind === "file" ? "" : "folder");
+/** Whether other items can be in it. */
+export const isFolder = (item) => item.kind === "folder" || item.kind === "space";
+/** Whether it has contents, and versions of them. A package has: it is a folder to a browser, but one document to a Mac. */
+export const isFile = (item) => item.kind === "file" || item.kind === "package";
+const GLYPHS = { folder: "folder", space: "folder", package: "package", link: "alias" };
+export const glyph = (item) => icon(GLYPHS[item.kind] ?? (shownAs(item) === "image" ? "image" : "file"), isFolder(item) ? "folder" : "");
+/** An item's name, for a list. */
+const named = (item, editor, folders = "/files") => isFolder(item) ? h("a", { href: `${folders}/${item.id}` }, item.name)
+  : isFile(item) ? h("button", { type: "button", onclick: () => details(item, editor) }, item.name)
+    : h("span", { title: `A link to ${item.target}` }, item.name);
 
 // MARK: Pages
 
 export async function folder(id) {
   const changed = here?.id !== id;
   const [item, items] = await Promise.all([api("GET", `/api/items/${id}`), list(id)]);
-  if (item.kind === "file") return go(`/open/${id}`, true);
+  if (!isFolder(item)) return go(`/open/${id}`, true);
   if (changed) chosen.clear();
   here = item;
   const editor = item.role === "editor";
-  items.sort((a, b) => (a.kind === "file") - (b.kind === "file") || a.name.localeCompare(b.name, undefined, { numeric: true }));
+  items.sort((a, b) => isFolder(b) - isFolder(a) || a.name.localeCompare(b.name, undefined, { numeric: true }));
   chosen = new Map(items.filter((i) => chosen.has(i.id)).map((i) => [i.id, i]));
 
   const crumbs = h("nav", { className: "crumbs", "aria-label": "Path" },
@@ -72,24 +81,22 @@ function row(item, editor, onselect) {
     node.classList.toggle("chosen", box.checked);
     onselect();
   } });
-  const isFile = item.kind === "file";
   const node = h("tr", { className: chosen.has(item.id) ? "chosen" : "", draggable: editor,
     oncontextmenu: (e) => { e.preventDefault(); actions({ x: e.clientX, y: e.clientY }, item, editor); },
     ondragstart: (e) => { dragging = chosen.has(item.id) ? [...chosen.values()] : [item]; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", item.name); },
     ondragend: () => { dragging = null; } },
     h("td", { className: "check" }, box),
-    h("td", {}, h("div", { className: "name" }, glyph(item),
-      isFile ? h("button", { type: "button", onclick: () => details(item, editor) }, item.name) : h("a", { href: `/files/${item.id}` }, item.name))),
+    h("td", {}, h("div", { className: "name" }, glyph(item), named(item, editor))),
     h("td", { className: "w-date soft" }, date(item.modified)),
-    h("td", { className: "w-size end soft num" }, isFile ? size(item.size) : "—"),
+    h("td", { className: "w-size end soft num" }, isFile(item) ? size(item.size) : "—"),
     h("td", { className: "act" }, quiet(`Actions for ${item.name}`, "more", (e) => actions(e.currentTarget, item, editor))));
-  return isFile ? node : droppable(node, item.id, editor);
+  return !isFolder(item) ? node : droppable(node, item.id, editor);
 }
 
 const actions = (at, item, editor) => menu(at, [
-  item.kind === "file" && ["Open", "file", () => details(item, editor)],
-  item.kind === "file" && ["Download", "download", () => download(item)],
-  item.kind !== "file" && ["Browse history", "clock", () => go(`/history/${item.id}`)],
+  isFile(item) && ["Open", "file", () => details(item, editor)],
+  isFile(item) && ["Download", "download", () => download(item)],
+  isFolder(item) && ["Browse history", "clock", () => go(`/history/${item.id}`)],
   ["Copy link", "link", () => copyLink(item)],
   editor && ["Rename…", "pencil", () => rename(item)],
   editor && ["Move…", "move", () => move([item])],
@@ -99,7 +106,7 @@ const actions = (at, item, editor) => menu(at, [
 
 const selection = (editor) => {
   const items = [...chosen.values()];
-  const onlyFiles = items.every((i) => i.kind === "file");
+  const onlyFiles = items.every(isFile);
   const clear = () => { chosen.clear(); render(); };
   return [
     h("b", { className: "grow" }, `${count(items.length, "item")} selected`),
@@ -125,10 +132,9 @@ export async function search() {
     found.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", { className: "w-mid" }, "Where"), h("th", { className: "w-date" }, "Modified"), h("th", { className: "w-size end" }, "Size"))),
       h("tbody", {}, found.map((item) => {
         const parent = item.path.at(-2);
-        return h("tr", {}, h("td", {}, h("div", { className: "name" }, glyph(item), item.kind === "file"
-          ? h("button", { type: "button", onclick: () => details(item, item.role === "editor") }, item.name) : h("a", { href: `/files/${item.id}` }, item.name))),
+        return h("tr", {}, h("td", {}, h("div", { className: "name" }, glyph(item), named(item, item.role === "editor"))),
         h("td", { className: "w-mid soft" }, h("a", { href: `/files/${parent.id}`, title: item.path.slice(0, -1).map((s) => s.name).join(" › ") }, parent.name)),
-        h("td", { className: "w-date soft" }, date(item.modified)), h("td", { className: "w-size end soft num" }, item.kind === "file" ? size(item.size) : "—"));
+        h("td", { className: "w-date soft" }, date(item.modified)), h("td", { className: "w-size end soft num" }, isFile(item) ? size(item.size) : "—"));
       })))
       : empty("Nothing found", "Search looks at the names of files and folders in every space you can see.")) };
 }
@@ -136,13 +142,13 @@ export async function search() {
 /** A copied link: shows the file in its folder. */
 export async function open(id) {
   const item = await api("GET", `/api/items/${id}`);
-  await go(`/files/${item.kind === "file" ? item.path.at(-2).id : id}`, true);
-  if (item.kind === "file") details(item, item.role === "editor");
+  await go(`/files/${isFolder(item) ? id : item.path.at(-2).id}`, true);
+  if (isFile(item)) details(item, item.role === "editor");
 }
 
 export async function trash() {
   here = null;
-  const items = await api("GET", "/api/trash");
+  const items = await api("GET", "/api/trash?all=true"), mine = items.filter((i) => i.mine);
   const restore = (item) => attempt(async () => {
     const back = await api("PATCH", `/api/items/${item.id}`, { trashed: false });
     toast(`“${back.name}” is back.`, { label: "Show", run: () => go(`/files/${back.parent}`) });
@@ -150,27 +156,29 @@ export async function trash() {
   });
   const forever = async (item) => {
     if (await confirm(`Delete “${item.name}” for good?`, "Every version of it goes too. This can’t be undone.", "Delete"))
-      await attempt(() => api("DELETE", `/api/items/${item.id}`)), render();
+      await attempt(() => api("DELETE", `/api/items/${item.id}?for_good=true`)), render();
   };
   const all = async () => {
-    if (await confirm(`Delete ${count(items.length, "item")} for good?`, "This can’t be undone.", "Empty Trash"))
+    const others = items.length > mine.length ? " What others deleted stays." : "";
+    if (await confirm(`Delete ${count(mine.length, "item")} for good?`, `This can’t be undone.${others}`, "Empty Trash"))
       await attempt(() => api("DELETE", "/api/trash")), render();
   };
   return { title: "Trash", body: h("div", {},
-    h("div", { className: "bar" }, toggle(), h("h1", { className: "grow" }, "Trash"), items.length > 0 && button("Empty Trash", all, { kind: "danger" })),
+    h("div", { className: "bar" }, toggle(), h("h1", { className: "grow" }, "Trash"), mine.length > 0 && button("Empty Trash", all, { kind: "danger" })),
     items.length ? [h("p", { className: "soft" }, `Items are deleted for good after ${count(state.me.trash_days, "day")}.`), h("br"),
-      h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", { className: "w-date" }, "Deleted"), h("th", { className: "w-size end" }, "Size"), h("th", { className: "act" }))),
+      h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", { className: "w-mid" }, "By"), h("th", { className: "w-date" }, "Deleted"), h("th", { className: "w-size end" }, "Size"), h("th", { className: "act" }))),
         h("tbody", {}, items.map((item) => h("tr", {}, h("td", {}, h("div", { className: "name" }, glyph(item), h("span", {}, item.name))),
-          h("td", { className: "w-date soft" }, date(item.trashed)), h("td", { className: "w-size end soft num" }, item.kind === "file" ? size(item.size) : "—"),
-          h("td", { className: "act" }, quiet(`Actions for ${item.name}`, "more", (e) => menu(e.currentTarget, [
-            ["Put back", "back", () => restore(item)], null, ["Delete for good…", "trash", () => forever(item), true]])))))))]
-      : empty("The trash is empty", "What you delete here or on your Mac waits here before it’s gone.")) };
+          h("td", { className: "w-mid soft" }, item.by ?? "Someone who has left"),
+          h("td", { className: "w-date soft" }, date(item.trashed)), h("td", { className: "w-size end soft num" }, isFile(item) ? size(item.size) : "—"),
+          h("td", { className: "act" }, item.role === "editor" && quiet(`Actions for ${item.name}`, "more", (e) => menu(e.currentTarget, [
+            ["Put back", "back", () => restore(item)], ...(item.mine ? [null, ["Delete for good…", "trash", () => forever(item), true]] : [])])))))))]
+      : empty("The trash is empty", "What anyone deletes in your spaces waits here before it’s gone, also what a Mac deleted at once.")) };
 }
 
 // MARK: Doing things
 
 export function download(item, query = "") {
-  const link = h("a", { href: content(item, query), download: item.name });
+  const link = h("a", { href: content(item, query), download: item.name + (item.kind === "package" ? ".zip" : "") });
   document.body.append(link);
   link.click();
   link.remove();
@@ -220,7 +228,7 @@ async function move(items) {
       at = id;
       title.textContent = name;
       go.disabled = id === null;
-      const inside = id === null ? state.spaces.filter((s) => s.role === "editor") : (await list(id)).filter((i) => i.kind !== "file" && !items.some((m) => m.id === i.id));
+      const inside = id === null ? state.spaces.filter((s) => s.role === "editor") : (await list(id)).filter((i) => isFolder(i) && !items.some((m) => m.id === i.id));
       listing.replaceChildren(
         ...(up ? [h("button", { type: "button", onclick: up }, icon("back"), "Back")] : []),
         ...inside.map((f) => h("button", { type: "button", onclick: () => show(f.id, f.name, () => show(id, name, up)) }, icon("folder"), f.name)),
@@ -235,6 +243,7 @@ async function move(items) {
 
 /** A file's contents, if a browser can show them. */
 function view(item, query = "") {
+  if (item.kind === "package") return h("p", { className: "soft" }, "A Mac opens this as one document. It downloads as a .zip file.");
   const kind = shownAs(item), address = content(item, `?inline=1${query && `&${query}`}`);
   const node = { image: () => h("img", { src: address, alt: item.name }), video: () => h("video", { src: address, controls: true }),
     audio: () => h("audio", { src: address, controls: true }), pdf: () => h("iframe", { src: address, title: item.name }),
@@ -310,14 +319,19 @@ function receive(node, parent) {
   });
 }
 
+/** Folders that are documents to a Mac. A browser sees only some of what is in one. */
+const PACKAGES = /\.(app|band|bundle|fcpbundle|framework|graffle|imovielibrary|key|logicx|numbers|oo3|pages|photoslibrary|playground|plugin|rtfd|scriv|sparsebundle|theater|xcodeproj|xcworkspace)$/i;
+
 /** Queues dropped files and folders, making the folders on the way. */
 async function add(entries, parent) {
   for (const entry of entries) {
-    if (entry.isFile) {
+    if (entry.isDirectory && PACKAGES.test(entry.name)) {
+      toast(`“${entry.name}” wasn’t uploaded: a browser can’t read all of it. Put it in Filgruvan in the Finder, or compress it first.`);
+    } else if (entry.isFile) {
       queue(await new Promise((ok, no) => entry.file(ok, no)), parent);
     } else {
       const made = await api("POST", "/api/folders", { parent, name: entry.name })
-        .catch((e) => { if (e.code === "name_taken" && e.item.kind !== "file") return e.item; throw e; });
+        .catch((e) => { if (e.code === "name_taken" && isFolder(e.item)) return e.item; throw e; });
       const reader = entry.createReader();
       for (let some; (some = await new Promise((ok, no) => reader.readEntries(ok, no))).length;) await add(some, made.id);
     }
@@ -425,6 +439,6 @@ async function send({ file, parent, stop, progress, note }) {
 
 const clash = (name, item) => dialog((close) => h("div", { className: "body" },
   h("h2", {}, `“${name}” already exists here`),
-  h("p", { className: "soft" }, item.kind === "file" ? "Replacing it keeps the old one as an earlier version." : "A folder has that name."),
+  h("p", { className: "soft" }, item.kind === "file" ? "Replacing it keeps the old one as an earlier version." : "It isn’t a file, so a file can’t replace it."),
   h("div", { className: "buttons" }, button("Don’t upload", () => close()), button("Keep both", () => close("rename")),
     item.kind === "file" && button("Replace", () => close("replace"), { kind: "main" }))));

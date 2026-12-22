@@ -389,9 +389,9 @@ async fn a_package_goes_up_and_comes_down_whole() {
     ann.raw("PUT", &format!("/api/uploads/{upload}/parts/1"), &[], big[CHUNK as usize..].to_vec()).await.ok();
     let hash = ann.call("POST", &finish, json!({})).await.ok()["hash"].clone();
     assert_eq!(ann.call("POST", &finish, json!({})).await.ok()["hash"], hash, "twice is fine");
-    let found = ann.call("POST", "/api/uploads/finished", json!({ "hashes": [hash, "0"] })).await.ok();
+    let found = ann.call("POST", "/api/uploads/known", json!({ "hashes": [hash, "0"] })).await.ok();
     assert_eq!(found, json!({ hash.as_str().unwrap(): upload }));
-    assert_eq!(bob.call("POST", "/api/uploads/finished", json!({ "hashes": [hash] })).await.ok(), json!({}));
+    assert_eq!(bob.call("POST", "/api/uploads/known", json!({ "hashes": [hash] })).await.ok(), json!({}));
 
     let mut save = json!({ "key": "k".repeat(32), "parent": own, "name": "Å.rtfd", "entries": [
         { "path": "Data", "kind": "folder" },
@@ -408,6 +408,9 @@ async fn a_package_goes_up_and_comes_down_whole() {
     let id = item["id"].as_str().unwrap();
     let list = ann.get(&format!("/api/items/{id}/manifest")).await.ok();
     assert_eq!((&list["entries"][1]["hash"], &list["entries"][4]["target"]), (&hash, &json!("Data/run")));
+    let known = json!({ "hashes": [hash], "item": id });
+    assert_eq!(ann.call("POST", "/api/uploads/known", known.clone()).await.ok(), found, "the package has it now");
+    assert_eq!(bob.call("POST", "/api/uploads/known", known).await.status, 404);
     let part = format!("/api/items/{id}/parts/{upload}");
     assert!(ann.get(&part).await.body == big && bob.get(&part).await.status == 404);
     assert_eq!(ann.get(&format!("/api/items/{id}/parts/{}", "0".repeat(32))).await.status, 404);

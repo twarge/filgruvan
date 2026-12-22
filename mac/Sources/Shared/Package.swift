@@ -171,18 +171,9 @@ extension Server {
         let listing = try Package.list(package)
         // By their hashes: what the package has already, and what an earlier
         // attempt has sent.
-        var objects: [String: String] = [:]
-        if let id = commit.item {
-            for entry in try await manifest(id).entries {
-                if let hash = entry.hash { objects[hash] = entry.object }
-                if let hash = entry.forkHash { objects[hash] = entry.fork }
-            }
-        }
-        let unknown = listing.files.keys.filter { objects[$0] == nil }
-        if !unknown.isEmpty {
-            let sent = try await call("POST", "/api/uploads/finished", body: ["hashes": unknown], as: [String: String].self)
-            objects.merge(sent) { old, _ in old }
-        }
+        struct Question: Encodable { let hashes: [String], item: String? }
+        let question = Question(hashes: Array(listing.files.keys), item: commit.item)
+        var objects = try await call("POST", "/api/uploads/known", body: question, as: [String: String].self)
         let missing = listing.files.filter { objects[$0.key] == nil }
         progress.totalUnitCount = max(missing.values.reduce(0) { $0 + $1.size }, 1)
         try await withThrowingTaskGroup(of: (String, String, Int64).self) { group in

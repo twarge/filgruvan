@@ -16,6 +16,8 @@ export function h(tag, props = {}, ...children) {
 const PATHS = {
   folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
   file: "M6 3h8l4 4v14H6zM14 3v4h4",
+  package: "M12 3 4 7v10l8 4 8-4V7zM4 7l8 4 8-4M12 11v10",
+  alias: "M6 3h8l4 4v14H6zM14 3v4h4M9.5 17c0-3 1.5-4.5 4.5-4.5M12 10.5l2.5 2-2.5 2",
   image: "M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15 9.5v0",
   home: "M4 11 12 4l8 7v9h-5v-6H9v6H4z",
   people: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 6M18 14.5a6.5 6.5 0 0 1 3.5 5.5",

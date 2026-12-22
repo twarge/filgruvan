@@ -29,6 +29,7 @@ use std::ops::Range;
 pub fn routes() -> Router<App> {
     let parts = put(put_part).layer(DefaultBodyLimit::max(CHUNK as usize));
     let small = post(upload_small).layer(DefaultBodyLimit::max(CHUNK as usize));
+    let known = post(known_contents).layer(DefaultBodyLimit::max(32 << 20));
     let packages = post(commit_package).layer(DefaultBodyLimit::max(256 << 20));
     Router::new()
         .route("/api/spaces", get(spaces))
@@ -52,7 +53,7 @@ pub fn routes() -> Router<App> {
         .route("/api/history/{id}/restore", post(restore_past))
         .route("/api/uploads", post(create_upload))
         .route("/api/uploads/small", small)
-        .route("/api/uploads/finished", post(finished_uploads))
+        .route("/api/uploads/known", known)
         .route("/api/uploads/{id}", get(upload).delete(cancel_upload))
         .route("/api/uploads/{id}/parts/{part}", parts)
         .route("/api/uploads/{id}/finish", post(finish_upload))
@@ -413,17 +414,26 @@ fn write_whole(store: &crate::store::Store, id: &str, data: &[u8]) -> std::resul
 #[derive(Deserialize)]
 struct Hashes {
     hashes: Vec<String>,
+    /// The package they are for.
+    item: Option<String>,
 }
 
-/// Which of these contents someone has uploaded before without using them, so
-/// that a large save that was cut off goes on where it was.
-async fn finished_uploads(State(app): State<App>, session: Session, Json(q): Json<Hashes>) -> Result<Json<Value>> {
-    let user = session.user.id;
-    let found = app.db.run(move |tx| {
-        let mut query = tx.prepare(
-            "SELECT hash, id FROM uploads WHERE user = ?1 AND state = 1 AND hash IN (SELECT value FROM json_each(?2))",
+/// Which of these contents needn't be sent: a package has or had them, or
+/// someone has uploaded them before without using them, in a large save that
+/// was cut off.
+async fn known_contents(State(app): State<App>, session: Session, Json(q): Json<Hashes>) -> Result<Json<Value>> {
+    let user = session.user.id.clone();
+    let found = with_access(&app, &session, move |db, a| {
+        if let Some(item) = &q.item {
+            model::item(db, a, item)?;
+        }
+        let mut query = db.prepare(
+            "WITH asked(hash) AS (SELECT value FROM json_each(?2))
+             SELECT hash, id FROM uploads WHERE user = ?1 AND state = 1 AND hash IN asked
+             UNION ALL SELECT o.hash, o.id FROM uses u JOIN objects o ON o.id = u.object WHERE u.node = ?3 AND o.hash IN asked",
         )?;
-        let found = query.query_map((user, serde_json::to_string(&q.hashes).unwrap()), |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let asked = (user, serde_json::to_string(&q.hashes).unwrap(), q.item);
+        let found = query.query_map(asked, |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(found.collect::<rusqlite::Result<std::collections::BTreeMap<String, String>>>()?)
     });
     Ok(Json(json!(found.await?)))

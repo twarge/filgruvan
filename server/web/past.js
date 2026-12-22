@@ -2,7 +2,7 @@
 
 import { api, attempt, button, count, date, empty, h, icon, quiet, size, toast } from "./ui.js";
 import { go, render, state, toggle } from "./app.js";
-import { content, download, glyph, look } from "./files.js";
+import { content, download, glyph, isFile as hasContents, isFolder, look } from "./files.js";
 
 const stamp = new Intl.DateTimeFormat(undefined, { dateStyle: "full", timeStyle: "short" });
 const short = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
@@ -55,7 +55,7 @@ export async function past(id) {
   const open = (item) => attempt(() => item.version ? look({ ...item, note: h("p", { className: "soft" }, `${size(item.size)}, as it was on ${stamp.format(at)}`) }, `version=${item.version}`)
     : toast("The contents of this file from then are no longer kept."));
   const rows = then.items.map((item) => {
-    const isFile = item.kind === "file";
+    const isFile = hasContents(item);
     const box = h("input", { type: "checkbox", "aria-label": `Select ${item.name}`, checked: chosen.has(item.id), onchange: () => {
       if (box.checked) chosen.add(item.id); else chosen.delete(item.id);
       row.classList.toggle("chosen", box.checked);
@@ -64,7 +64,7 @@ export async function past(id) {
     const row = h("tr", { className: chosen.has(item.id) ? "chosen" : "" },
       editor && !isNow && h("td", { className: "check" }, box),
       h("td", {}, h("div", { className: "name" }, glyph(item), isFile
-        ? h("button", { type: "button", onclick: () => open(item) }, item.name) : h("a", { href: to(item.id) }, item.name))),
+        ? h("button", { type: "button", onclick: () => open(item) }, item.name) : isFolder(item) ? h("a", { href: to(item.id) }, item.name) : h("span", {}, item.name))),
       h("td", { className: "w-mid" }, isFile && !item.version ? h("span", { className: "soft" }, "No longer kept")
         : NOW[item.now] && h("span", { className: `tag ${item.now === "deleted" ? "red" : ""}` }, NOW[item.now])),
       h("td", { className: "w-date soft" }, item.modified && date(item.modified)),
