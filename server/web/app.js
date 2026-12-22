@@ -18,6 +18,8 @@ const PAGES = [
   [/^\/admin$/, admin.overview, true],
   [/^\/admin\/people$/, admin.people, true],
   [/^\/admin\/spaces$/, admin.spaces, true],
+  [/^\/admin\/shares$/, admin.shares, true],
+  [/^\/admin\/groups$/, admin.groups, true],
   [/^\/admin\/devices$/, admin.devices, true],
   [/^\/admin\/activity$/, admin.activity, true],
 ];
@@ -57,15 +59,15 @@ function show(title, body) {
     h("a", { href: path, "aria-current": location.pathname === path ? "page" : null }, icon(name), h("span", {}, label));
   const inSpace = (space) => (files.current()?.space === space.id && /^\/files/.test(location.pathname) ? "page" : null);
   const places = spaces.map((s) =>
-    h("a", { href: `/files/${s.id}`, "aria-current": inSpace(s) }, icon(s.shared ? "people" : "home"), h("span", {}, s.name)));
+    h("a", { href: `/files/${s.id}`, "aria-current": inSpace(s) }, icon(s.is_share ? "folder" : s.shared ? "people" : "home"), h("span", {}, s.name)));
   const side = h("nav", { className: "side", "aria-label": "Places" },
     h("a", { className: "brand", href: "/" }, h("img", { src: "/assets/icon.svg", alt: "" }), "Filgruvan"),
     places[0], spaces.length > 1 && h("div", { className: "label" }, "Shared"), places.slice(1),
     h("div", { className: "label" }, ""), link("/trash", "trash", "Trash"),
     me.user.is_admin && [
       h("div", { className: "label" }, "Manage"),
-      link("/admin", "gauge", "Overview"), link("/admin/people", "people", "People"),
-      link("/admin/spaces", "folder", "Shared spaces"), link("/admin/devices", "mac", "Signed-in devices"),
+      link("/admin", "gauge", "Overview"), link("/admin/people", "person", "People"), link("/admin/groups", "people", "Groups"),
+      link("/admin/spaces", "folder", "Shared spaces"), link("/admin/shares", "share", "Shared folders"), link("/admin/devices", "mac", "Signed-in devices"),
       link("/admin/activity", "clock", "Activity"),
     ],
     h("div", { className: "who" },
