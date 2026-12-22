@@ -20,7 +20,7 @@ targets:
   Filgruvan:
     type: application
     platform: macOS
-    sources: [Sources/App, Sources/Shared, Support/Assets.xcassets]
+    sources: [Sources/App, Sources/Shared, Support/Assets.xcassets, Support/AppIcon.icon]
     dependencies:
       - target: Files
     settings:
