@@ -48,6 +48,8 @@ final class MemoryStore: AccountStore {
 @MainActor final class FakeFinder: Finder {
     var known: [KnownPlace] = []
     var failing: Set<String> = []
+    /// Fails the next time only, as when macOS's own service crashes.
+    var interrupted = false
     /// What was asked of each place.
     var asked: [String: [String]] = [:]
     var pending: [String: [Pending]] = [:]
@@ -56,11 +58,11 @@ final class MemoryStore: AccountStore {
     init(_ known: [KnownPlace] = []) { self.known = known }
 
     func places() async throws -> [KnownPlace] { known }
-    func place(for account: Account) -> any Place { FakePlace(id: account.id, name: account.name, finder: self) }
+    func place(for account: Account) -> any Place { FakePlace(id: account.id, name: account.name, owner: account.ownPlace, finder: self) }
     func count(_ what: String, _ id: String) -> Int { asked[id, default: []].count { $0 == what } }
 
     struct FakePlace: Place {
-        let id: String, name: String, finder: FakeFinder
+        let id: String, name: String, owner: String, finder: FakeFinder
 
         private func ask(_ what: String) throws {
             finder.asked[id, default: []].append(what)
@@ -69,7 +71,12 @@ final class MemoryStore: AccountStore {
 
         func add() async throws {
             try ask("add")
-            if !finder.known.contains(where: { $0.id == id }) { finder.known.append(KnownPlace(id: id, name: name)) }
+            if finder.interrupted {
+                finder.interrupted = false
+                throw CocoaError(.xpcConnectionInterrupted)
+            }
+            let place = KnownPlace(id: id, name: name, owner: owner)
+            if let index = finder.known.firstIndex(where: { $0.id == id }) { finder.known[index] = place } else { finder.known.append(place) }
         }
 
         func remove() async throws -> URL? {
@@ -220,6 +227,90 @@ final class MemoryStore: AccountStore {
         #expect(ann.settled(among: [ann], [old]).id == ann.ownPlace, "that one is taken")
         let renamed = KnownPlace(id: ann.ownPlace, name: "files.example.com (Ann Berg)")
         #expect(ann.settled(among: [], [renamed]).name == renamed.name, "and isn't renamed")
+    }
+
+    /// The name can't tell any more whose an old place is.
+    @Test func aRenamedPlaceTheKeychainForgotIsFoundAgain() {
+        let ann = account("https://files.example.com"), other = account("https://files.example.org")
+        let work = KnownPlace(id: Self.ann, name: "Work", owner: ann.ownPlace)
+        let found = ann.settled(among: [], [work])
+        #expect(found.id == Self.ann && found.name == "Work")
+        #expect(other.settled(among: [], [work]).id == other.ownPlace)
+        let misleading = KnownPlace(id: Self.ann, name: "files.example.org", owner: ann.ownPlace)
+        #expect(other.settled(among: [], [misleading]).id == other.ownPlace, "it says whose it is")
+        #expect(ann.domain.userInfo?[Account.owner] as? String == ann.ownPlace)
+    }
+
+    // MARK: Names in Finder
+
+    @Test func onlyUsableNamesAreTaken() throws {
+        let taken = ["files.example.org", "My Files"]
+        #expect(try Account.chosenName("  Work é😀 \n", besides: taken) == "Work é😀")
+        #expect(try Account.chosenName(String(repeating: "x", count: 60), besides: taken).count == 60)
+        for (bad, why) in [
+            ("", "Enter"), (" \n ", "Enter"), ("a/b", "can’t contain"), ("a:b", "can’t contain"), ("a\nb", "can’t contain"),
+            (String(repeating: "x", count: 61), "too long"), (String(repeating: "👨‍👩‍👧‍👦", count: 20), "too long"),
+            ("FILES.example.org", "already"), ("my files", "already"), ("MyFiles", "already"),
+        ] {
+            do {
+                _ = try Account.chosenName(bad, besides: taken)
+                Issue.record("took \(bad)")
+            } catch { #expect(error.localizedDescription.contains(why), "\(bad)") }
+        }
+    }
+
+    @Test func aNewNameShowsAndStays() async throws {
+        let (store, finder) = (MemoryStore([Keychain.old: Self.old]), FakeFinder())
+        let servers = Servers(finder: finder, store: store)
+        try await servers.use(account("http://localhost:2"))
+        let (sync, other) = (servers.all[0], servers.all[1])
+        #expect(sync.id == Self.ann && sync.account.fullName == "localhost")
+        await #expect(throws: Account.BadName.self) { try await servers.rename(sync, to: "LOCALHOST port 2") }
+        #expect(sync.account.name == "localhost")
+
+        try await servers.rename(sync, to: " Work ")
+        #expect(sync.account.name == "Work" && sync.account.fullName == "Work (localhost port 1)")
+        #expect(finder.known.first { $0.id == Self.ann }?.name == "Work" && finder.count("remove", Self.ann) == 0)
+        #expect(store.entry(Keychain.old)?.title == "Work" && store.entry(Keychain.old)?.token == "old" && store.names.count == 2)
+        #expect(servers.all.map(\.account.name) == ["localhost port 2", "Work"], "sorted anew")
+        await #expect(throws: Account.BadName.self) { try await servers.rename(other, to: "work") }
+
+        // Signing in again, also after the server ended the session.
+        #expect(try await servers.use(account()) == false)
+        #expect(sync.account.name == "Work" && sync.account.token == "new" && store.entry(Keychain.old)?.title == "Work")
+        for sync in servers.all { await sync.stop() }
+
+        // The app starts again, and gives the place the name it has.
+        let again = Servers(finder: finder, store: store)
+        #expect(again.all.map(\.account.name) == ["localhost port 2", "Work"])
+        try await until("the place is made sure of") { finder.count("add", Self.ann) == 4 }
+        #expect(finder.known.first { $0.id == Self.ann }?.name == "Work")
+
+        // Back to the address.
+        try await again.rename(again.all[1], to: again.ownName(of: again.all[1]))
+        #expect(again.all.map(\.account.name) == ["localhost port 1", "localhost port 2"])
+        for sync in again.all { await sync.stop() }
+    }
+
+    @Test func aFailedRenameKeepsTheOldName() async throws {
+        let (store, finder) = (MemoryStore([Keychain.old: Self.old]), FakeFinder())
+        let servers = Servers(finder: finder, store: store)
+        let sync = servers.all[0]
+        try await until("the place is there") { finder.known.count == 1 }
+        // One that no account here belongs to.
+        finder.known.append(KnownPlace(id: "lost", name: "Lost"))
+        await #expect(throws: Account.BadName.self) { try await servers.rename(sync, to: "lost") }
+        finder.failing = ["add"]
+        await #expect(throws: (any Error).self) { try await servers.rename(sync, to: "Work") }
+        finder.failing = []
+        store.fail("save")
+        await #expect(throws: NSError.self) { try await servers.rename(sync, to: "Work") }
+        #expect(sync.account.name == "localhost" && finder.known[0].name == "localhost" && store.entry(Keychain.old)?.title == nil)
+        store.fail()
+        finder.interrupted = true
+        try await servers.rename(sync, to: "Work")
+        #expect(!finder.interrupted && sync.account.name == "Work" && finder.known[0].name == "Work")
+        await sync.stop()
     }
 
     // MARK: Links

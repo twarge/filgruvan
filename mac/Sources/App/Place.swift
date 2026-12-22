@@ -13,11 +13,13 @@ struct KnownPlace: Sendable, Equatable {
     /// Whether the user lets the system show it. A new place has to be turned
     /// on once, and can be turned off at any time.
     var isEnabled = true
+    /// Whose it is: an account's `ownPlace`. None if an older version made it.
+    var owner: String?
 }
 
 /// One account's place in Finder.
 @MainActor protocol Place {
-    /// Makes the place, or changes nothing if it is there.
+    /// Makes the place. If it is there, it only gets the account's name.
     func add() async throws
     /// Takes it off this Mac. Changes that never reached the server are kept,
     /// in the folder that is returned.
@@ -34,7 +36,7 @@ struct KnownPlace: Sendable, Equatable {
 struct SystemFinder: Finder {
     func places() async throws -> [KnownPlace] {
         try await NSFileProviderManager.domains().map {
-            KnownPlace(id: $0.identifier.rawValue, name: $0.displayName, isEnabled: $0.userEnabled)
+            KnownPlace(id: $0.identifier.rawValue, name: $0.displayName, isEnabled: $0.userEnabled, owner: $0.userInfo?[Account.owner] as? String)
         }
     }
 

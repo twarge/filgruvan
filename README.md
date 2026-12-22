@@ -182,6 +182,12 @@ Signing back in to the same account preserves local files and pending edits.
 To use a different account on the same server, sign out of Pocket ID in your
 browser first. Finder adds a separate location labelled with the user's name.
 
+To give a drive another name in Finder, choose *Rename…* in the same window.
+Your files, pending edits and Finder tags stay as they are, but a download may
+break off and start again later. The drive's folder in `~/Library/CloudStorage`
+is renamed too, so update any script that uses its path. *Use Address* brings
+back the server's address.
+
 ## Going back in time
 
 In Finder, right-click a file or folder and choose *Browse History…*. You can

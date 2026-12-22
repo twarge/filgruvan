@@ -56,7 +56,7 @@ final class Sync: Identifiable {
     private(set) var pendingProblem: String?
     /// Whether nothing of the account is left on this Mac.
     private(set) var isGone = false
-    private let place: any Place
+    private var place: any Place
     private let finder: any Finder
     private let store: any AccountStore
     private var listening: Task<Void, Never>?
@@ -102,6 +102,7 @@ final class Sync: Identifiable {
     func renew(_ new: Account) async throws {
         // If the server is just ending the old session, that comes first.
         await stop()
+        let new = new.at(account.place, named: account.title)
         do {
             try store.save(new)
             if isGone { try await place.add() }
@@ -111,6 +112,32 @@ final class Sync: Identifiable {
         }
         (account, isGone, state) = (new, false, .connecting)
         start()
+    }
+
+    /// macOS renames the place and its folder where they are, with all that is
+    /// in them. If that fails, or can't be kept, the old name stays.
+    ///
+    /// The part of macOS that does this has crashed over it once, on macOS 27.2
+    /// and during a download, which broke off. It starts again by itself, but
+    /// only the folder has the new name then. Asking again puts that right.
+    func rename(_ name: String) async throws {
+        guard state != .ended else { return }
+        let renamed = finder.place(for: account.at(account.place, named: name))
+        do {
+            do { try await renamed.add() } catch CocoaError.xpcConnectionInterrupted { try await renamed.add() }
+        } catch CocoaError.fileWriteFileExists {
+            throw Account.BadName(errorDescription: "Another folder on this Mac already has that name.")
+        }
+        // The server may have ended the session meanwhile, or someone renewed it.
+        guard state != .ended else { return }
+        let new = account.at(account.place, named: name)
+        do {
+            try store.save(new)
+        } catch {
+            try? await place.add()
+            throw error
+        }
+        (account, place) = (new, renamed)
     }
 
     func signOut() async throws {
@@ -183,7 +210,7 @@ final class Sync: Identifiable {
         } catch {
             Self.log.error("The system wasn't told of a change: \(error)")
         }
-        deletions.look(account.server, named: account.name)
+        deletions.look(account.server, named: account.fullName)
         await lookAtPending()
     }
 
