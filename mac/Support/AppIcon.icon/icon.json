@@ -30,18 +30,10 @@
             },
             {
               "appearance" : "tinted",
-              "value" : false
+              "value" : true
             }
           ],
-          "image-name-specializations" : [
-            {
-              "value" : "Cart.svg"
-            },
-            {
-              "appearance" : "tinted",
-              "value" : "Cart-Mono.svg"
-            }
-          ]
+          "image-name" : "Cart.svg"
         }
       ],
       "shadow" : {
@@ -64,18 +56,10 @@
             },
             {
               "appearance" : "tinted",
-              "value" : false
+              "value" : true
             }
           ],
-          "image-name-specializations" : [
-            {
-              "value" : "Documents.svg"
-            },
-            {
-              "appearance" : "tinted",
-              "value" : "Documents-Mono.svg"
-            }
-          ]
+          "image-name" : "Documents.svg"
         }
       ],
       "shadow" : {
@@ -127,18 +111,10 @@
             },
             {
               "appearance" : "tinted",
-              "value" : false
+              "value" : true
             }
           ],
-          "image-name-specializations" : [
-            {
-              "value" : "Rails.svg"
-            },
-            {
-              "appearance" : "tinted",
-              "value" : "Rails-Mono.svg"
-            }
-          ]
+          "image-name" : "Rails.svg"
         },
         {
           "name" : "Code",
@@ -153,10 +129,18 @@
             },
             {
               "appearance" : "tinted",
-              "value" : true
+              "value" : false
             }
           ],
-          "image-name" : "Code.svg"
+          "image-name-specializations" : [
+            {
+              "value" : "Code.svg"
+            },
+            {
+              "appearance" : "tinted",
+              "value" : "Code-Mono.svg"
+            }
+          ]
         },
         {
           "name" : "Mine",
@@ -172,6 +156,23 @@
             {
               "appearance" : "tinted",
               "value" : "Mine-Mono.svg"
+            }
+          ]
+        },
+        {
+          "name" : "Ground",
+          "glass" : false,
+          "image-name-specializations" : [
+            {
+              "value" : "Ground.svg"
+            },
+            {
+              "appearance" : "dark",
+              "value" : "Ground-Dark.svg"
+            },
+            {
+              "appearance" : "tinted",
+              "value" : "Ground-Mono.svg"
             }
           ]
         }

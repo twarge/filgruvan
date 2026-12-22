@@ -3,11 +3,13 @@
 @media (min-width: 48px) { .small { display: none } .large { display: inline } }
 @media (prefers-color-scheme: dark) { #light { display: none } #dark { display: inline } }
 </style>
+<clipPath id="tile"><rect width="64" height="64" rx="14.4"/></clipPath>
 <linearGradient id="red" x2="0" y2="1"><stop stop-color="#a82b24"/><stop offset="1" stop-color="#701412"/></linearGradient>
 <linearGradient id="night" x2="0" y2="1"><stop stop-color="#4a1714"/><stop offset="1" stop-color="#1e0807"/></linearGradient>
-<g id="light">
-<rect width="64" height="64" rx="14.4" fill="url(#red)"/>
+<g id="light" clip-path="url(#tile)">
+<rect width="64" height="64" fill="url(#red)"/>
 <g class="small">
+<path fill="#5c3a24" d="M-4 52L68 52L68 68L-4 68Z"/>
 <path fill="#2b0908" d="M12 16L52 16L52 52L12 52Z"/>
 <path fill="#e3a75f" d="M12 16L20 16L20 52L12 52Z"/>
 <path fill="#e3a75f" d="M44 16L52 16L52 52L44 52Z"/>
@@ -18,6 +20,7 @@
 <path fill="#c9a9a0" d="M28 36L36 36L36 38L28 38Z"/>
 </g>
 <g class="large" display="none">
+<path fill="#5c3a24" d="M0 52L64 52L64 64L0 64Z"/>
 <path fill="#2b0908" d="M15 52L49 52L47 15L17 15Z"/>
 <path fill="#e3a75f" d="M9.5 52L15.5 52L17 16L11 16ZM54.5 52L48.5 52L47 16L53 16Z"/>
 <path fill="#b97a3a" d="M13.9 52L15.5 52L17 16L15.4 16ZM50.1 52L48.5 52L47 16L48.6 16Z"/>
@@ -57,9 +60,10 @@
 <path fill="none" stroke="#5a5350" stroke-width="2" stroke-linecap="round" d="M22 43.3L22 43.3M32 43.3L32 43.3M42 43.3L42 43.3"/>
 </g>
 </g>
-<g id="dark" display="none">
-<rect width="64" height="64" rx="14.4" fill="url(#night)"/>
+<g id="dark" display="none" clip-path="url(#tile)">
+<rect width="64" height="64" fill="url(#night)"/>
 <g class="small">
+<path fill="#37261b" d="M-4 52L68 52L68 68L-4 68Z"/>
 <path fill="#020a05" d="M12 16L52 16L52 52L12 52Z"/>
 <path fill="#a87436" d="M12 16L20 16L20 52L12 52Z"/>
 <path fill="#a87436" d="M44 16L52 16L52 52L44 52Z"/>
@@ -100,6 +104,7 @@
 <path fill="#d6ffe0" d="M40 48L44 48L44 52L40 52Z"/>
 </g>
 <g class="large" display="none">
+<path fill="#37261b" d="M0 52L64 52L64 64L0 64Z"/>
 <path fill="#020a05" d="M15 52L49 52L47 15L17 15Z"/>
 <path fill="none" stroke="#5dff8a" stroke-width="3.4" stroke-linecap="round" opacity="0.05" d="M18.4 30.65L20.4 30.65L20.4 33.65L18.4 33.65L18.4 30.65M18.4 35L20.4 35M19.4 35L19.4 38M18.4 36.5L20.4 36.5M22.6 43.7L24.6 46.7M24.6 43.7L22.6 46.7M22.6 48.05L24.6 51.05M24.6 48.05L22.6 51.05M26.8 21.95L28.8 24.95M28.8 21.95L26.8 24.95M26.8 26.3L26.8 27.5M28.8 26.3L28.8 27.8L27.4 29.3M31 39.35L33 39.35L31 42.35M32.1 40.85L33 42.35M31.3 44.4L32.2 43.7L32.2 46.7M35.2 26.3L37.2 26.3M36.2 26.3L36.2 29.3M35.2 27.8L37.2 27.8M35.2 30.65L37.2 30.65L37.2 33.65L35.2 33.65L35.2 30.65M39.4 43.7L41.4 43.7L41.4 46.7L39.4 46.7L39.4 43.7M39.4 48.05L41.4 51.05M41.4 48.05L39.4 51.05M43.6 35L45.6 35M43.6 36.3L45.6 36.3L45.2 38L43.8 38M43.6 39.35L45.6 42.35M45.6 39.35L43.6 42.35"/>
 <path fill="none" stroke="#5dff8a" stroke-width="2.5" stroke-linecap="round" opacity="0.07" d="M18.4 30.65L20.4 30.65L20.4 33.65L18.4 33.65L18.4 30.65M18.4 35L20.4 35M19.4 35L19.4 38M18.4 36.5L20.4 36.5M22.6 43.7L24.6 46.7M24.6 43.7L22.6 46.7M22.6 48.05L24.6 51.05M24.6 48.05L22.6 51.05M26.8 21.95L28.8 24.95M28.8 21.95L26.8 24.95M26.8 26.3L26.8 27.5M28.8 26.3L28.8 27.8L27.4 29.3M31 39.35L33 39.35L31 42.35M32.1 40.85L33 42.35M31.3 44.4L32.2 43.7L32.2 46.7M35.2 26.3L37.2 26.3M36.2 26.3L36.2 29.3M35.2 27.8L37.2 27.8M35.2 30.65L37.2 30.65L37.2 33.65L35.2 33.65L35.2 30.65M39.4 43.7L41.4 43.7L41.4 46.7L39.4 46.7L39.4 43.7M39.4 48.05L41.4 51.05M41.4 48.05L39.4 51.05M43.6 35L45.6 35M43.6 36.3L45.6 36.3L45.2 38L43.8 38M43.6 39.35L45.6 42.35M45.6 39.35L43.6 42.35"/>

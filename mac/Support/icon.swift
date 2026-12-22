@@ -7,6 +7,7 @@ import AppKit
 
 let paper = 0xffffff, wood = 0xe3a75f, woodShade = 0xb97a3a, dark = 0x2b0908, ink = 0xc9a9a0, fold = 0xd9b9ae
 let paperMiddle = 0xefe5dc, paperBack = 0xd9c8bb, night = 0x020a05
+let earth = 0x5c3a24, earthDark = 0x37261b
 let steel = 0x8d8580, steelLight = 0xbdb5ae, steelDark = 0x6d6561, iron = 0x3a3331, rivet = 0x5a5350
 let tile = (top: 0xa82b24, bottom: 0x701412), darkTile = (top: 0x4a1714, bottom: 0x1e0807)
 /// Falling code, from the bright end of a trail to the last of it.
@@ -52,6 +53,9 @@ func page(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat, turn 
     ]
 }
 
+/// What the entrance stands on, from its foot down.
+func ground(_ color: Int) -> [Shape] { [Shape(color, 0, 52, 64, 12)] }
+
 /// The way in, and the timber around it. The edge of the posts is what the light from inside falls on.
 func opening(_ color: Int) -> [Shape] { [Shape(color, [(15, 52), (49, 52), (47, 15), (17, 15)])] }
 func timber(_ wood: Int, shade: Int, edge: Int) -> [Shape] {
@@ -86,7 +90,7 @@ let cart = [
 ]
 
 /// A cart full of documents, on its way out along the rails.
-let large = opening(dark) + timber(wood, shade: woodShade, edge: woodShade) + rails + documents + cart
+let large = ground(earth) + opening(dark) + timber(wood, shade: woodShade, edge: woodShade) + rails + documents + cart
 
 /// Where a trail of code is in a row of a column: 0 at its bright end, more above it, nil where there is none.
 func trail(_ column: Int, _ row: Int) -> Int? {
@@ -125,14 +129,14 @@ let rain: [Shape] = {
 }()
 
 let timberDark = timber(0xa87436, shade: 0x74481f, edge: 0x5b6b2e)
-let largeDark = opening(night) + rain + timberDark
+let largeDark = ground(earthDark) + opening(night) + rain + timberDark
 
 /// For the clear and tinted icons, where light is what shows and dark is what does not. The way in
-/// cannot be darker than the tile there, so the rock around it is lighter.
+/// cannot be darker than the tile there, so the rock around it is lighter. Icon Composer has one set
+/// of artwork for these, light and dark alike, so they all have the code.
 let greys = [
-    paper: 0xffffff, paperMiddle: 0xdedede, paperBack: 0xbcbcbc, fold: 0x9a9a9a, ink: 0x7c7c7c,
-    wood: 0xc4c4c4, woodShade: 0x8c8c8c,
-    steelLight: 0xd6d6d6, steel: 0x7a7a7a, steelDark: 0x585858, iron: 0x868686, rivet: 0xc4c4c4,
+    wood: 0xc4c4c4, woodShade: 0x8c8c8c, earth: 0x606060,
+    code[0]: 0xffffff, code[1]: 0xe4e4e4, code[2]: 0xb0b0b0, code[3]: 0x7c7c7c, code[4]: 0x4c4c4c,
 ]
 func mono(_ shapes: [Shape]) -> [Shape] {
     shapes.map { shape in
@@ -141,7 +145,7 @@ func mono(_ shapes: [Shape]) -> [Shape] {
         return grey
     }
 }
-let rock = Shape(0x383838, [(0, 0), (64, 0), (64, 64), (0, 64), (0, 52), (49, 52), (47, 15), (17, 15), (15, 52), (0, 52)])
+let rock = Shape(0x383838, [(0, 0), (64, 0), (64, 52), (49, 52), (47, 15), (17, 15), (15, 52), (0, 52)])
 
 /// The cart is mush below 48 pixels, so there a single page stands in the entrance. Everything is
 /// on whole pixels of a 16-pixel icon: x from the middle, y from the top. The app's tile is smaller
@@ -153,6 +157,7 @@ func small(pixel: CGFloat, margin: CGFloat, half: Int, top: Int, bottom: Int, po
     }
     let (half, top, bottom, post, wood) = (CGFloat(half), CGFloat(top), CGFloat(bottom), CGFloat(post), isDark ? 0xa87436 : wood)
     let timber = [
+        box(isDark ? earthDark : earth, -9, bottom, 9, 17),
         box(isDark ? night : dark, 1 - half, top + 1, half - 1, bottom),
         box(wood, 1 - half, top + 1, 1 - half + post, bottom),
         box(wood, half - 1 - post, top + 1, half - 1, bottom),
@@ -253,10 +258,11 @@ let web = """
 @media (min-width: 48px) { .small { display: none } .large { display: inline } }
 @media (prefers-color-scheme: dark) { #light { display: none } #dark { display: inline } }
 </style>
+<clipPath id="tile"><rect width="64" height="64" rx="14.4"/></clipPath>
 \(gradient("red", tile))
 \(gradient("night", darkTile))
-<g id="light">
-<rect width="64" height="64" rx="14.4" fill="url(#red)"/>
+<g id="light" clip-path="url(#tile)">
+<rect width="64" height="64" fill="url(#red)"/>
 <g class="small">
 \(svg(small(pixel: 4, margin: 0, half: 6, top: 3, bottom: 13, post: 2, isDark: false)))
 </g>
@@ -264,8 +270,8 @@ let web = """
 \(svg(large))
 </g>
 </g>
-<g id="dark" display="none">
-<rect width="64" height="64" rx="14.4" fill="url(#night)"/>
+<g id="dark" display="none" clip-path="url(#tile)">
+<rect width="64" height="64" fill="url(#night)"/>
 <g class="small">
 \(svg(small(pixel: 4, margin: 0, half: 6, top: 3, bottom: 13, post: 2, isDark: true)))
 </g>
@@ -292,10 +298,11 @@ for pixels in [16, 32, 64, 128, 256, 512, 1024] {
 }
 // The layers that icon.json puts together, each with a glass edge and a shadow of its own.
 for (name, shapes) in [
-    "Cart": cart, "Cart-Mono": mono(cart), "Documents": documents, "Documents-Mono": mono(documents),
+    "Cart": cart, "Documents": documents, "Rails": rails,
     "Timber": timber(wood, shade: woodShade, edge: woodShade), "Timber-Dark": timberDark,
     "Timber-Mono": mono(timber(wood, shade: woodShade, edge: woodShade)),
-    "Rails": rails, "Rails-Mono": mono(rails), "Code": rain,
+    "Code": rain, "Code-Mono": mono(rain),
+    "Ground": ground(earth), "Ground-Dark": ground(earthDark), "Ground-Mono": mono(ground(earth)),
     "Mine": opening(dark), "Mine-Dark": opening(night), "Mine-Mono": [rock],
 ] {
     try Data(layer(shapes).utf8).write(to: support.appending(path: "AppIcon.icon/Assets/\(name).svg"))
