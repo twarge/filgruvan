@@ -30,7 +30,7 @@ Until now every item knew its space, and access was a list of the spaces someone
 
 **What was in the trash before a folder was shared** isn't shown to anyone new. It keeps the zone it had until someone puts it back. When the folder it was in then goes to other people, or is deleted for good, it stays behind in the nearest folder above that has its zone. So nobody gets to see it by moving things around.
 
-This is per folder, not per person: whoever is added to a folder that is shared already also sees what was thrown away in it since it was first shared.
+This is per folder, not per person: whoever is added to a folder that is shared already also sees what was thrown away in it since it was first shared. The same goes for a shared folder inside one that gets shared later.
 
 ## Where a shared folder shows
 
@@ -61,7 +61,7 @@ The folder has one name, for everyone. **[choice]** Whoever may change what is i
 | Move something out | The same | It is gone for whoever can't see the new place |
 | Move it from one share to another | The same | Both of the above |
 | Move the shared folder itself, also into another space | Who may change the folder it is in | The share goes with it. In another space, it counts for that space |
-| Move a folder that is shared, or has a shared one in it, into someone else's shared folder | Only who may share there | Refused for others, or they could bring in people the owner didn't choose. They can end those shares first |
+| Move a folder that is shared, or has a shared one in it, into or out of someone else's shared folder | Only who may share in both places | Refused for others, or they could bring in people the owner didn't choose, or take over the owner's shares |
 | Put something in the trash | Who may change it | As in shared spaces: gone for all, and on the web everyone sees who did it. Only that person can delete it for good; after 30 days it goes by itself |
 | Put the shared folder itself in the trash, or a folder above it | Who may change the folder it is in | It vanishes for the others. Put back, it returns to them with its shares |
 | Delete the shared folder for good | The same | The shares end with it |

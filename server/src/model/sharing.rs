@@ -160,8 +160,6 @@ pub fn grant(db: &Connection, folder: &str, to: &Principal, role: Role, by: &str
     if zone != folder {
         // It becomes a zone of its own, but for what is in the trash there: that
         // was thrown away before anyone new could see it.
-        const KEPT: &str = "WITH RECURSIVE down(id) AS (
-            SELECT ?1 UNION ALL SELECT n.id FROM nodes n JOIN down ON n.parent = down.id WHERE n.trashed_at IS NULL) ";
         // A shared folder in the trash belongs to the zone of the folder it is in.
         let mut query = db.prepare_cached(&format!(
             "{KEPT} SELECT n.id FROM nodes n JOIN down ON n.parent = down.id JOIN nodes up ON up.id = n.parent
@@ -655,12 +653,12 @@ mod tests {
         w.changed(&w.bob, &his, into(&mine.id)).unwrap();
         assert!(not_found(w.seen(&w.ann, &his.id)));
         w.check_zones();
-        // A shared folder in another's share: it goes where they put it, and stays shared.
+        // A shared folder goes along with its shares.
         let sub = w.folder(&plans.id, "sub");
         w.share(&sub, "eve", Role::Viewer);
-        w.changed(&w.bob, &sub, into(&mine.id)).unwrap();
+        w.changed(&w.ann, &sub, into(&w.own)).unwrap();
         w.check_zones();
-        assert!(not_found(w.seen(&w.ann, &sub.id)) && w.seen(&eve, &sub.id).is_ok());
+        assert!(not_found(w.seen(&w.bob, &sub.id)) && w.seen(&eve, &sub.id).is_ok());
     }
 
     #[test]
@@ -789,9 +787,19 @@ mod tests {
         give(&deep, None).unwrap();
         w.changed(&w.bob, &inner, into(&plans.id)).unwrap();
         assert!(not_found(w.seen(&eve, &deep.id)));
-        // Within what Ann shares he may move her shared folders, and she may anywhere.
+        // One that is in the trash stays behind, so it doesn't count.
+        let his = w.bob(|db, a| create_folder(db, a, &spaces(db, a)?[0].id, "his", &Details::default())).unwrap();
+        let old = w.bob(|db, a| create_folder(db, a, &his.id, "old", &Details::default())).unwrap();
+        give(&old, Some(Role::Viewer)).unwrap();
+        w.changed(&w.bob, &old, trashed(true)).unwrap();
+        w.changed(&w.bob, &his, into(&plans.id)).unwrap();
+        // Within what Ann shares he may move her shared folders, but not take them away.
         w.share(&deep, "eve", Role::Viewer);
         w.changed(&w.bob, &deep, into(&plans.id)).unwrap();
+        w.changed(&w.bob, &deep, into(&inner.id)).unwrap();
+        for folder in [&deep, &inner] {
+            assert!(forbidden(w.changed(&w.bob, folder, into(&own_of(&w, &w.bob)))));
+        }
         w.changed(&w.ann, &deep, into(&w.own)).unwrap();
         w.changed(&w.ann, &deep, into(&plans.id)).unwrap();
         assert!(w.seen(&eve, &deep.id).is_ok());

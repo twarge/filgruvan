@@ -936,7 +936,7 @@ impl Patch {
 }
 
 const FIXED: &str = "Only those who can change the folder this is in can move or delete it.";
-const SHARED: &str = "This is shared with others, or something in it is. Only those who may share things there can move it there.";
+const SHARED: &str = "This is shared with others, or something in it is. Only those who may share things, both where it is and there, can move it there.";
 
 /// The zone of the folder that something is in.
 fn zone_around(db: &Connection, item: &Item) -> Result<String> {
@@ -975,8 +975,10 @@ pub fn update(db: &Connection, access: &Access, id: &str, patch: &Patch) -> Resu
     if line_of(db, &parent.folder)?.iter().any(|step| step.id == id) {
         return Err(Error::Cycle);
     }
-    // Or an editor could share a folder elsewhere and then bring it back.
-    if around != parent.zone && !access.may_share(&parent.zone) && holds_share(db, id)? {
+    // Or an editor could share a folder elsewhere and then bring it back, or
+    // take one away with its shares and then decide about those.
+    let may_share = access.may_share(&around) && access.may_share(&parent.zone);
+    if around != parent.zone && !may_share && takes_share(db, id)? {
         return Err(Error::Forbidden(SHARED));
     }
     let target = patch.target.as_deref().map(clean_target).transpose()?;
@@ -1039,6 +1041,10 @@ fn put_in_trash(db: &Connection, access: &Access, id: &str, quietly: bool) -> Re
 /// The item and everything below it.
 const SUBTREE: &str = "WITH RECURSIVE down(id) AS (
     SELECT ?1 UNION ALL SELECT n.id FROM nodes n JOIN down ON n.parent = down.id) ";
+
+/// The same without what is in the trash there.
+const KEPT: &str = "WITH RECURSIVE down(id) AS (
+    SELECT ?1 UNION ALL SELECT n.id FROM nodes n JOIN down ON n.parent = down.id WHERE n.trashed_at IS NULL) ";
 
 fn subtree(db: &Connection, id: &str) -> Result<Vec<String>> {
     let mut query = db.prepare_cached(&format!("{SUBTREE} SELECT id FROM down"))?;
@@ -1166,6 +1172,11 @@ pub fn delete(
 
 fn holds_share(db: &Connection, id: &str) -> Result<bool> {
     Ok(db.prepare_cached(&format!("{SUBTREE} SELECT 1 FROM down JOIN grants g ON g.folder = down.id"))?.exists([id])?)
+}
+
+/// Whether something shared would move along with it.
+fn takes_share(db: &Connection, id: &str) -> Result<bool> {
+    Ok(db.prepare_cached(&format!("{KEPT} SELECT 1 FROM down JOIN grants g ON g.folder = down.id"))?.exists([id])?)
 }
 
 /// Takes what was thrown away in a folder out of it, except by `user`, without
