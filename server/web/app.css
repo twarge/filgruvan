@@ -167,6 +167,16 @@ dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; flex-wrap:
 .preview pre { justify-self: stretch; align-self: start; margin: 0; padding: 14px; max-height: 60dvh; overflow: auto; font: 12.5px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .versions { display: grid; }
 .versions > div { display: flex; align-items: center; gap: 12px; min-height: 40px; border-top: 1px solid var(--line); }
+.timeline { display: grid; }
+.timeline > div, .timeline .one { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 6px 0; border-top: 1px solid var(--line); }
+.timeline > div > .grow > :first-child { font-weight: 550; overflow-wrap: anywhere; }
+.timeline > .minor > .grow > :first-child { font-weight: 400; color: var(--soft); }
+.timeline .minor { min-height: 40px; font-size: 13px; }
+.timeline details { padding: 0 0 8px 16px; }
+.timeline summary { cursor: pointer; color: var(--soft); }
+.timeline .one { min-height: 38px; padding: 2px 0; }
+.timeline > p, .timeline details p { padding: 8px 0; }
+.timeline > .button { justify-self: start; margin-top: 8px; }
 .toasts { position: fixed; bottom: 20px; left: 50%; translate: -50% 0; display: grid; gap: 8px; z-index: 5; inset-block-start: auto; margin: 0; padding: 0; border: 0; background: none; overflow: visible; justify-items: center; }
 .toast { display: flex; align-items: center; gap: 14px; padding: 10px 14px; border-radius: 9px; background: #2b2522; color: #fff; box-shadow: var(--shadow); max-width: min(520px, calc(100vw - 32px)); }
 .toast button { border: 0; background: none; color: #ffb3ab; font-weight: 600; cursor: pointer; padding: 0; }

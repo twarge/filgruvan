@@ -105,6 +105,7 @@ const shares = (item) => item.can_share ? "Share with…" : item.is_share && "Sh
 
 const actions = (at, item) => menu(at, [
   isFile(item) && ["Open", "file", () => details(item, item.role === "editor")],
+  isFile(item) && ["Timeline of changes", "clock", () => details(item, item.role === "editor", true)],
   isFile(item) && ["Download", "download", () => download(item)],
   isFolder(item) && ["Browse history", "clock", () => go(`/history/${item.id}`)],
   shares(item) && [shares(item), "share", () => share(item)],
@@ -268,24 +269,71 @@ export const look = (item, query) => dialog((close) => h("div", { className: "bo
     button("Download", () => download(item, `?${query}`), { icon: "download", kind: "main" }), quiet("Close", "close", () => close())),
   view(item, query) || h("p", { className: "soft" }, "There’s no preview for this kind of file.")), { large: true });
 
-async function details(item, editor) {
-  const versions = await attempt(() => api("GET", `/api/items/${item.id}/versions`));
-  if (!versions) return;
+/** A file with all that can be done with it, or straight to what happened to it. */
+async function details(item, editor, toTimeline = false) {
+  const page = await attempt(() => api("GET", `/api/items/${item.id}/timeline`));
+  if (!page) return;
   await dialog((close) => h("div", { className: "body" },
     h("div", { className: "row" }, h("div", { className: "grow" }, h("h2", {}, item.name),
       h("p", { className: "soft" }, `${size(item.size)}, changed `, date(item.modified))),
     button("Download", () => download(item), { icon: "download", kind: "main" }), quiet("Close", "close", () => close())),
-    view(item),
-    h("div", {}, h("h2", {}, "Versions"), h("br"), h("div", { className: "versions" }, versions.map((v) =>
-      h("div", {}, h("span", { className: "grow" }, date(v.created), h("span", { className: "soft" }, ` by ${v.by ?? "someone who has left"}`)),
-        h("span", { className: "soft num" }, size(v.size)), v.current ? h("span", { className: "tag red" }, "Current") : [
-          quiet("Download this version", "download", () => download(item, `?version=${v.id}`)),
-          editor && button("Restore", () => attempt(async () => {
-            await api("POST", `/api/items/${item.id}/versions/${v.id}/restore`);
-            close();
-            toast("Restored. The newer version is still in the list.");
-            render();
-          }))]))))), { large: true });
+    !toTimeline && view(item),
+    h("div", {}, h("h2", {}, "Timeline"), h("br"), timeline(item, page, editor && (async (version) => {
+      await api("POST", `/api/items/${item.id}/versions/${version.id}/restore`);
+      close();
+      toast("Restored. The newer version is still in the list.");
+      render();
+    })))), { large: true });
+}
+
+const both = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const quoted = (name) => `“${name}”`;
+/** What was done, for a line of the timeline. The Mac app says the same. */
+const DEEDS = {
+  made: () => "Added", saved: () => "Changed", trashed: () => "Moved to the Trash", back: () => "Put back",
+  conflict: (l) => `Conflicting change${l.of ? ` to ${quoted(l.of)}` : ""}`,
+  copied: (l) => `Restored as a copy${l.of ? ` of ${quoted(l.of)}` : ""}`,
+  restored: () => "Restored",
+  renamed: (l) => `Renamed from ${quoted(l.was)} to ${quoted(l.name)}`,
+  moved: (l) => `Moved${l.from ? ` from ${quoted(l.from)}` : ""}${l.to ? ` to ${quoted(l.to)}` : ""}`,
+};
+const DATED = { restored: "as it was", copied: "as it was" };
+
+/** What happened to a file, the newest first. `restore` is for those who may. */
+function timeline(item, page, restore) {
+  const list = h("div", { className: "timeline" });
+  const kept = (v) => v.current ? h("span", { className: "tag red" }, "Current") : [
+    shownAs(item) && quiet("Open this version", "file", () => look({ ...item, size: v.size, note: h("p", { className: "soft" }, both.format(v.created)) }, `version=${v.id}`)),
+    quiet("Download this version", "download", () => download(item, `?version=${v.id}`)),
+    restore && button("Restore", () => attempt(() => restore(v)))];
+  const save = (v) => h("div", { className: "one" }, h("span", { className: "grow" }, both.format(v.created)), h("span", { className: "soft num" }, size(v.size)), kept(v));
+  const line = (l) => {
+    const more = [l.what === "conflict" && "kept as this copy", l.saves > 1 && `${l.saves} saves since ${both.format(l.since)}`,
+      l.dated && `${DATED[l.what] ?? "edited"} ${both.format(l.dated)}`].filter(Boolean).join(", ");
+    const lost = l.saves - l.versions.length;
+    const row = h("div", { className: l.what === "saved" ? "" : "minor" },
+      h("div", { className: "grow" }, h("div", {}, DEEDS[l.what]?.(l) ?? l.what, l.by && ` by ${l.by}`),
+        h("div", { className: "soft" }, both.format(l.at), more && `, ${more}`)),
+      l.size !== null && h("span", { className: "soft num" }, size(l.size)),
+      l.versions.length ? kept(l.versions[0]) : l.size !== null && h("span", { className: "soft" }, "No longer kept"));
+    return l.versions.length < 2 ? row : [row, h("details", {}, h("summary", {}, "Each save"), l.versions.map(save),
+      lost > 0 && h("p", { className: "soft" }, `${count(lost, "earlier save")} no longer kept`))];
+  };
+  const add = ({ lines, next, complete_since }) => {
+    list.append(...lines.flatMap(line));
+    if (next) {
+      const older = button("Show earlier", () => attempt(async () => {
+        const page = await api("GET", `/api/items/${item.id}/timeline?before=${next}`);
+        older.remove();
+        add(page);
+      }));
+      list.append(older);
+    } else if (complete_since) {
+      list.append(h("p", { className: "soft" }, `This is complete since ${both.format(complete_since)}. Of the time before that, only some is known.`));
+    }
+  };
+  add(page);
+  return list;
 }
 
 function textOf(address) {
