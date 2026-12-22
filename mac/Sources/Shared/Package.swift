@@ -143,15 +143,19 @@ extension Server {
 
     /// Saves a package, all of it or nothing.
     func commit(package: URL, _ commit: Commit, progress: Progress) async throws -> Committed {
-        for wait in [1, 3] {
+        var (waits, taken) = ([1, 3], 0)
+        while true {
             do {
                 return try await send(package, commit, progress)
-            } catch where Package.isChanging(error) {
+            } catch where Package.isChanging(error) && !waits.isEmpty {
                 // An app is still at it. Half of what it writes is no use.
-                try await Task.sleep(for: .seconds(wait))
+                try await Task.sleep(for: .seconds(waits.removeFirst()))
+            } catch let problem as Problem where problem.code == "upload_gone" && taken < 8 {
+                // Another save has taken contents that both were to use. Each
+                // time one has, that one is done, so this ends.
+                taken += 1
             }
         }
-        return try await send(package, commit, progress)
     }
 
     private struct Save: Encodable, Sendable {

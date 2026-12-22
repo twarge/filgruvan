@@ -318,6 +318,24 @@ import UniformTypeIdentifiers
 
     // MARK: Links, forks and the like
 
+    /// Contents that wait on the server are offered to every save that needs
+    /// them, but only one can take them. The other must send them itself.
+    @Test func twoPackagesWithTheSameFileDontWaitForEachOther() async throws {
+        let folder = try await folder()
+        let (small, large) = (try Live.package(large: 10), try Live.package(large: Server.partSize * 6))
+        let same = Live.random(1000)
+        for package in [small, large] { try same.write(to: package.appending(path: "same")) }
+        _ = try await server.uploadWhole(small.appending(path: "same"), 1000)
+        let (progress, start) = (Progress(), ContinuousClock.now)
+        async let slow = server.commit(package: large, Commit(parent: folder, name: "Large.rtfd"), progress: progress)
+        // Once it knows how much to send, it has been offered them.
+        while progress.totalUnitCount < Server.partSize { try await Task.sleep(for: .milliseconds(1)) }
+        _ = try await server.commit(package: small, Commit(parent: folder, name: "Small.rtfd"), progress: Progress())
+        let saved = try await slow.item
+        #expect(ContinuousClock.now - start < .seconds(20))
+        #expect(try Data(contentsOf: await driver.fetchFile(saved.id).0.appending(path: "same")) == same)
+    }
+
     @Test func linksStayLinks() async throws {
         let folder = try await folder()
         var link = Live.item("latest", in: folder, .link)

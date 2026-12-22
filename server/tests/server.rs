@@ -458,6 +458,24 @@ async fn a_package_goes_up_and_comes_down_whole() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_upload_serves_one_package_only() {
+    let w = World::new().await;
+    let ann = w.mac("ann").await;
+    let own = ann.space("My Files").await;
+    let small = async || ann.raw("POST", "/api/uploads/small", &[], "same").await.ok();
+    let save = |key: &str, object: &Value| {
+        let entries = json!([{ "path": "same", "kind": "file", "object": object["id"] }]);
+        json!({ "key": key.repeat(32), "parent": own, "name": format!("{key}.rtfd"), "entries": entries })
+    };
+    let first = small().await;
+    ann.call("POST", "/api/packages", save("a", &first)).await.ok();
+    // Not that something is broken, and to wait: that it has to be sent again.
+    let late = ann.call("POST", "/api/packages", save("b", &first)).await;
+    assert_eq!((late.status, late.code().as_str()), (410, "upload_gone"));
+    assert_eq!(ann.call("POST", "/api/packages", save("b", &small().await)).await.ok()["item"]["name"], "b.rtfd");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_resource_fork_comes_along() {
     let w = World::new().await;
     let ann = w.mac("ann").await;

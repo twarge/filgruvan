@@ -1049,8 +1049,8 @@ pub fn answered(db: &Connection, access: &Access, key: &str) -> Result<Option<Co
 pub fn finished_upload(db: &Connection, access: &Access, id: &str) -> Result<NewObject> {
     let query = "SELECT size, hash FROM uploads WHERE id = ?1 AND user = ?2 AND state = 1";
     let found = db.prepare_cached(query)?.query_row((id, &access.user), |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-    // Another save may just have taken it. The next try sends it again.
-    let (size, hash) = found.ok_or_else(|| Error::Unavailable(format!("upload {id} is gone")))?;
+    // Another save may just have taken it. The client has to send it again.
+    let (size, hash) = found.ok_or(Error::UploadGone)?;
     Ok(NewObject { id: id.to_owned(), size, hash })
 }
 
