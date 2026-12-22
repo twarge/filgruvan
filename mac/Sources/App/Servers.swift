@@ -92,7 +92,7 @@ final class Servers {
             }
             if let known = all.first(where: { $0.account.isSame(as: new) }) {
                 let wasGone = known.state == .ended
-                try await known.renew(new.at(known.account.place, named: known.account.title))
+                try await known.renew(new)
                 return wasGone
             }
             let places = try await finder.places()
@@ -112,6 +112,22 @@ final class Servers {
         try await sync.signOut()
         all.removeAll { $0 === sync }
     }
+
+    // MARK: Names in Finder
+
+    /// Refuses a name that can't be used, and says why.
+    func rename(_ sync: Sync, to text: String) async throws {
+        let places = try await finder.places().filter { $0.id != sync.id }
+        try await sync.rename(Account.chosenName(text, besides: names(besides: sync) + places.map(\.name)))
+        insert([])
+    }
+
+    /// The name that a place has if no one chooses another.
+    func ownName(of sync: Sync) -> String {
+        sync.account.ownName(besides: names(besides: sync), sharing: all.contains { $0 !== sync && $0.account.origin == sync.account.origin })
+    }
+
+    private func names(besides sync: Sync) -> [String] { all.filter { $0 !== sync }.map(\.account.name) }
 
     // MARK: All together
 
@@ -187,9 +203,13 @@ extension Account {
     /// The same, with a place that is no one else's.
     func settled(among accounts: [Account], _ places: [KnownPlace]) -> Account {
         // A place that the keychain forgot may hold changes that were never
-        // sent. The user's ID could be from another server, but not the name too.
-        let old = places.first { $0.id == user.id && $0.name == name && !accounts.map(\.id).contains($0.id) }
+        // sent. The user's ID could be from another server. The place says whose
+        // it is, or an older version made it and its name is the address.
+        let old = places.first {
+            $0.id == user.id && ($0.owner.map { $0 == ownPlace } ?? ($0.name == name)) && !accounts.map(\.id).contains($0.id)
+        }
         if let there = old ?? places.first(where: { $0.id == ownPlace }) { return at(there.id, named: there.name) }
-        return at(ownPlace, named: ownName(besides: accounts.map(\.name) + places.map(\.name)))
+        return at(ownPlace, named: ownName(
+            besides: accounts.map(\.name) + places.map(\.name), sharing: accounts.contains { $0.origin == origin }))
     }
 }

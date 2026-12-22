@@ -114,6 +114,7 @@ private struct AccountsView: View {
     @Environment(Servers.self) private var servers
     @State private var login = LoginItem()
     @State private var leaving: Sync?
+    @State private var renaming: Sync?
     @State private var problem: String?
 
     var body: some View {
@@ -123,13 +124,17 @@ private struct AccountsView: View {
                     LabeledContent("Name", value: sync.account.user.name)
                     LabeledContent("Email", value: sync.account.user.email)
                     LabeledContent("Server") { Link(sync.account.address.host() ?? "", destination: sync.account.address) }
+                    LabeledContent("Name in Finder") {
+                        Text(sync.account.name)
+                        Button("Rename…") { renaming = sync }
+                    }
                     LabeledContent("Status", value: sync.words)
                     if sync.state == .disabled { EnableHint().environment(sync) }
                 }
             } else {
                 ForEach(servers.all) { sync in
                     Section {
-                        AccountRow(sync: sync, signIn: signIn) { leave(sync) }
+                        AccountRow(sync: sync, signIn: signIn) { renaming = sync } leave: { leave(sync) }
                         if sync.state == .disabled { EnableHint().environment(sync) }
                     }
                 }
@@ -150,8 +155,9 @@ private struct AccountsView: View {
             }
         }
         .formStyle(.grouped)
+        .sheet(item: $renaming) { RenameView(sync: $0, text: $0.account.name) }
         .confirmationDialog(
-            servers.all.count == 1 ? "Sign out of Filgruvan?" : "Sign out of \(leaving?.account.name ?? "")?",
+            servers.all.count == 1 ? "Sign out of Filgruvan?" : "Sign out of \(leaving?.account.fullName ?? "")?",
             isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), presenting: leaving
         ) { sync in
             Button("Sign Out") { signOut(sync) }
@@ -181,12 +187,14 @@ private struct AccountsView: View {
 private struct AccountRow: View {
     let sync: Sync
     let signIn: (String) -> Void
+    let rename: () -> Void
     let leave: () -> Void
 
     var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Link(destination: sync.account.address) { Text(sync.account.name).multilineTextAlignment(.leading) }.font(.headline)
+                if sync.account.fullName != sync.account.name { Text(sync.account.typed).foregroundStyle(.secondary) }
                 Text([sync.account.user.name, sync.account.user.email].filter { !$0.isEmpty }.joined(separator: ", "))
                     .foregroundStyle(.secondary)
                 Text(sync.words).foregroundStyle(sync.needsAttention ? Color.orange : .secondary)
@@ -197,7 +205,56 @@ private struct AccountRow: View {
                 Button("Sign In…") { signIn(sync.account.typed) }
                 Button("Remove", action: leave)
             } else {
-                Button("Sign Out…", action: leave)
+                VStack(alignment: .trailing) {
+                    Button("Rename…", action: rename)
+                    Button("Sign Out…", action: leave)
+                }
+            }
+        }
+    }
+}
+
+/// Changes the name of a server's drive in Finder.
+struct RenameView: View {
+    let sync: Sync
+    @State var text: String
+    @Environment(Servers.self) private var servers
+    @Environment(\.dismiss) private var dismiss
+    @State private var problem: String?
+    @State private var isBusy = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Name in Finder").font(.headline)
+            TextField("Name", text: $text).textFieldStyle(.roundedBorder).labelsHidden().onSubmit(rename)
+            Text("Finder puts “Filgruvan” in front of it, and shows only that while there is one server. The drive’s folder on this Mac is renamed too. Apps and scripts that remember its path may have to be shown the new one.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let problem { Text(problem).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Button("Use Default") { text = servers.ownName(of: sync) }
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Rename", action: rename).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 360)
+        .disabled(isBusy)
+        .interactiveDismissDisabled(isBusy)
+    }
+
+    private func rename() {
+        guard !isBusy else { return }
+        (problem, isBusy) = (nil, true)
+        Task {
+            defer { isBusy = false }
+            do {
+                try await servers.rename(sync, to: text)
+                dismiss()
+            } catch {
+                problem = error.localizedDescription
             }
         }
     }

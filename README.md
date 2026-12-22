@@ -175,14 +175,22 @@ Keep an offline copy of `master.key` somewhere safe, separate from the NAS.
 ### Connect another server or account
 
 From the menu bar, choose *Account…*, then *Add Server…*. Click *Enable* in
-Finder. Each server appears under its address and syncs independently. If one
-goes offline or signs you out, the others keep syncing. The menu bar icon
+Finder. Each server appears under a name taken from its address and syncs
+independently: `files.twinleaf.com` is *Twinleaf*, which Finder shows as
+*Filgruvan - Twinleaf*. With only one server, Finder just says *Filgruvan*. If
+one goes offline or signs you out, the others keep syncing. The menu bar icon
 flags problems and the menu identifies the affected server. *Sign Out…*
 removes only that server's files from this Mac.
 
 Signing back in to the same account preserves local files and pending edits.
 To use a different account on the same server, sign out of Pocket ID in your
 browser first. Finder adds a separate location labelled with the user's name.
+
+To give a drive another name in Finder, choose *Rename…* in the same window.
+Your files, pending edits and Finder tags stay as they are, but a download may
+break off and start again later. The drive's folder in `~/Library/CloudStorage`
+is renamed too, so update any script that uses its path. *Use Default* brings
+back the name taken from the address.
 
 ## Sharing a folder
 
