@@ -262,7 +262,35 @@ CREATE TABLE team_members (
 CREATE INDEX team_members_by_user ON team_members(user);
 ";
 
-const VERSION: i64 = 4;
+/// What version 5 added: the timeline of each file, see `model::timeline`.
+const TIMELINE: &str = "
+CREATE TABLE timeline (
+    id INTEGER PRIMARY KEY,
+    node TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    what TEXT NOT NULL,
+    user TEXT,                         -- perhaps removed since; null if not known
+    since INTEGER NOT NULL,            -- the first of several saves
+    at INTEGER NOT NULL,               -- the last one
+    saves INTEGER NOT NULL DEFAULT 1,
+    size INTEGER,
+    dated INTEGER,                     -- what the file says, or from when it was brought back
+    other TEXT,                        -- the name it had, the folder it was in, or what it is a copy of
+    -- For what isn't about contents: its name after that, and where it was.
+    name TEXT,
+    folder TEXT,
+    zone TEXT
+);
+CREATE INDEX timeline_by_node ON timeline(node, at);
+ALTER TABLE versions ADD COLUMN line INTEGER;  -- of the timeline
+
+-- The names of people who were removed.
+CREATE TABLE former (id TEXT PRIMARY KEY, name TEXT NOT NULL) WITHOUT ROWID;
+CREATE TRIGGER removed AFTER DELETE ON users BEGIN
+    INSERT OR REPLACE INTO former VALUES (old.id, old.name);
+END;
+";
+
+const VERSION: i64 = 5;
 
 /// Names are compared as a Mac's file system does since version 3. Two that
 /// were different until then may now be the same.
@@ -320,6 +348,7 @@ impl Db {
                 tx.execute_batch(HISTORY)?;
                 tx.execute_batch(WHOLE)?;
                 tx.execute_batch(SHARING)?;
+                tx.execute_batch(TIMELINE)?;
                 tx.pragma_update(None, "user_version", VERSION)?;
                 for (key, value) in [("store", store), ("epoch", &new_id())] {
                     tx.execute("INSERT INTO meta VALUES (?1, ?2)", (key, value))?;
@@ -349,6 +378,14 @@ impl Db {
                 tx.pragma_update(None, "user_version", 4)?;
                 tx.commit()?;
                 version = 4;
+            }
+            if version == 4 {
+                let tx = connection.transaction()?;
+                tx.execute_batch(TIMELINE)?;
+                crate::model::timeline::recall(&tx)?;
+                tx.pragma_update(None, "user_version", 5)?;
+                tx.commit()?;
+                version = 5;
             }
             let seq = if version == VERSION { seq(&connection)? } else { -1 };
             Ok::<_, rusqlite::Error>((connection, seq))

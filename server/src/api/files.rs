@@ -10,6 +10,7 @@ use crate::{
     model::{
         self, Commit, Committed, Contents, Deleted, Details, Found, Item, Kind, NewObject, Patch, Step, Version, history,
         package::{self, Entry, Manifest},
+        timeline::{self, Timeline},
     },
     store::{CHUNK, chunk_len, chunks},
     zip,
@@ -40,6 +41,7 @@ pub fn routes() -> Router<App> {
         .route("/api/items/{id}/fork", get(fork))
         .route("/api/items/{id}/manifest", get(manifest))
         .route("/api/items/{id}/parts/{object}", get(part))
+        .route("/api/items/{id}/timeline", get(timeline))
         .route("/api/items/{id}/versions", get(versions))
         .route("/api/items/{id}/versions/{version}/restore", post(restore_version))
         .route("/api/folders", post(create_folder))
@@ -258,6 +260,17 @@ async fn changes(State(app): State<App>, session: Session, Query(q): Query<Chang
 }
 
 // MARK: - Versions
+
+#[derive(Deserialize)]
+struct TimelineQuery {
+    before: Option<i64>,
+}
+
+async fn timeline(
+    State(app): State<App>, session: Session, Path(id): Path<String>, Query(q): Query<TimelineQuery>,
+) -> Result<Json<Timeline>> {
+    with_access(&app, &session, move |db, a| timeline::timeline(db, a, &id, q.before, 200)).await.map(Json)
+}
 
 async fn versions(State(app): State<App>, session: Session, Path(id): Path<String>) -> Result<Json<Vec<Version>>> {
     with_access(&app, &session, move |db, a| model::versions(db, a, &id)).await.map(Json)
