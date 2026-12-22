@@ -49,7 +49,7 @@ final class MemoryStore: AccountStore {
     var known: [KnownPlace] = []
     var failing: Set<String> = []
     /// Fails the next time only, as when macOS's own service crashes.
-    var interrupted = false
+    var interrupted: CocoaError.Code?
     /// What was asked of each place.
     var asked: [String: [String]] = [:]
     var pending: [String: [Pending]] = [:]
@@ -71,9 +71,9 @@ final class MemoryStore: AccountStore {
 
         func add() async throws {
             try ask("add")
-            if finder.interrupted {
-                finder.interrupted = false
-                throw CocoaError(.xpcConnectionInterrupted)
+            if let code = finder.interrupted {
+                finder.interrupted = nil
+                throw CocoaError(code)
             }
             let place = KnownPlace(id: id, name: name, owner: owner)
             if let index = finder.known.firstIndex(where: { $0.id == id }) { finder.known[index] = place } else { finder.known.append(place) }
@@ -148,16 +148,28 @@ final class MemoryStore: AccountStore {
     }
 
     @Test func namesAreClearAndNeverTheSame() {
+        for (address, name) in [
+            ("https://files.twinleaf.com", "Twinleaf"), ("https://FILES.twarge.com:8443", "Twarge"), ("https://example.com", "Example"),
+            ("https://files.example.co.uk", "Example"), ("https://a.b.my-firm.se", "My-firm"),
+            // Nothing in these to call it by.
+            ("http://localhost:8443", "localhost port 8443"), ("https://192.168.1.20", "192.168.1.20"), ("https://[fd00::1]", "fd00--1"),
+            ("https://nas", "nas"), ("https://files.ab.com", "files.ab.com"), ("https://files.xn--bcher-kva.example", "files.xn--bcher-kva.example"),
+        ] { #expect(account(address).ownName(besides: []) == name) }
         let one = account("https://files.example.com")
-        #expect(one.ownName(besides: []) == "files.example.com")
-        #expect(one.ownName(besides: ["files.example.org"]) == "files.example.com")
-        #expect(account("https://files.example.com:8443").ownName(besides: []) == "files.example.com port 8443")
-        #expect(one.ownName(besides: ["Files.Example.com"]) == "files.example.com (Ann Berg)")
-        #expect(one.ownName(besides: ["files.example.com", "files.example.com (ann berg)"]) == "files.example.com (Ann Berg) 2")
+        #expect(one.ownName(besides: ["example"]) == "files.example.com", "another server's")
+        #expect(one.ownName(besides: ["Example", "Files.Example.com"]) == "files.example.com (Ann Berg)")
+        #expect(one.ownName(besides: ["Example", "files.example.com", "files.example.com (ann berg)"]) == "files.example.com (Ann Berg) 2")
+        #expect(one.ownName(besides: [], sharing: true) == "Example (Ann Berg)")
+        #expect(one.ownName(besides: ["Example (Ann Berg)"], sharing: true) == "files.example.com (Ann Berg)")
         // It becomes a folder's name, and the server says what people are called.
-        let odd = account("https://files.example.com", name: "../a:b\n" + String(repeating: "x", count: 500)).ownName(besides: ["files.example.com"])
+        let odd = account("https://files.example.com", name: "../a:b\n" + String(repeating: "x", count: 500)).ownName(besides: [], sharing: true)
         #expect(!odd.contains { "/:\n".contains($0) } && odd.count < 100)
-        #expect(account("https://files.example.com", name: "").ownName(besides: ["files.example.com"]) == "files.example.com 2")
+        #expect(account("https://files.example.com", name: "").ownName(besides: ["Example"], sharing: true) == "files.example.com")
+
+        // As when signing in. One from before stays what it is.
+        let before = one.at("p", named: "files.example.com"), bob = account("https://files.example.com", "bob", name: "Bob Lind")
+        #expect(bob.settled(among: [before], []).name == "Example (Bob Lind)")
+        #expect(one.settled(among: [], []).name == "Example" && one.settled(among: [], []).fullName == "Example (files.example.com)")
     }
 
     // MARK: Signing in and out
@@ -167,7 +179,7 @@ final class MemoryStore: AccountStore {
         let servers = Servers(finder: finder, store: store)
         #expect(try await servers.use(account("http://localhost:1", "bob", name: "Bob Lind")))
         #expect(servers.all.map(\.account.user.name) == ["Ann Berg", "Bob Lind"])
-        #expect(servers.all.map(\.account.name) == ["localhost", "localhost port 1"])
+        #expect(servers.all.map(\.account.name) == ["localhost", "localhost port 1 (Bob Lind)"])
         #expect(finder.count("remove", Self.ann) == 0)
 
         try await servers.signOut(servers.all[1])
@@ -307,9 +319,11 @@ final class MemoryStore: AccountStore {
         await #expect(throws: NSError.self) { try await servers.rename(sync, to: "Work") }
         #expect(sync.account.name == "localhost" && finder.known[0].name == "localhost" && store.entry(Keychain.old)?.title == nil)
         store.fail()
-        finder.interrupted = true
-        try await servers.rename(sync, to: "Work")
-        #expect(!finder.interrupted && sync.account.name == "Work" && finder.known[0].name == "Work")
+        for (code, name) in [(CocoaError.Code.xpcConnectionInterrupted, "Work"), (.xpcConnectionInvalid, "Home")] {
+            finder.interrupted = code
+            try await servers.rename(sync, to: name)
+            #expect(finder.interrupted == nil && sync.account.name == name && finder.known[0].name == name)
+        }
         await sync.stop()
     }
 

@@ -121,7 +121,9 @@ final class Servers {
     }
 
     /// The name that a place has if no one chooses another.
-    func ownName(of sync: Sync) -> String { sync.account.ownName(besides: names(besides: sync)) }
+    func ownName(of sync: Sync) -> String {
+        sync.account.ownName(besides: names(besides: sync), sharing: all.contains { $0 !== sync && $0.account.origin == sync.account.origin })
+    }
 
     private func names(besides sync: Sync) -> [String] { all.filter { $0 !== sync }.map(\.account.name) }
 
@@ -199,6 +201,7 @@ extension Account {
             $0.id == user.id && ($0.owner.map { $0 == ownPlace } ?? ($0.name == name)) && !accounts.map(\.id).contains($0.id)
         }
         if let there = old ?? places.first(where: { $0.id == ownPlace }) { return at(there.id, named: there.name) }
-        return at(ownPlace, named: ownName(besides: accounts.map(\.name) + places.map(\.name)))
+        return at(ownPlace, named: ownName(
+            besides: accounts.map(\.name) + places.map(\.name), sharing: accounts.contains { $0.origin == origin }))
     }
 }

@@ -227,13 +227,13 @@ struct RenameView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Name in Finder").font(.headline)
             TextField("Name", text: $text).textFieldStyle(.roundedBorder).labelsHidden().onSubmit(rename)
-            Text("The drive’s folder on this Mac is renamed too. Apps and scripts that remember its path may have to be shown the new one.")
+            Text("Finder puts “Filgruvan” in front of it, and shows only that while there is one server. The drive’s folder on this Mac is renamed too. Apps and scripts that remember its path may have to be shown the new one.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let problem { Text(problem).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             HStack {
-                Button("Use Address") { text = servers.ownName(of: sync) }
+                Button("Use Default") { text = servers.ownName(of: sync) }
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Rename", action: rename).keyboardShortcut(.defaultAction)

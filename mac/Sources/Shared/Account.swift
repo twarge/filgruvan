@@ -40,7 +40,7 @@ struct Account: Codable, Sendable, Equatable {
     // MARK: Telling them apart
 
     /// The server's address in one spelling.
-    private var origin: String {
+    var origin: String {
         let scheme = address.scheme?.lowercased() ?? "https"
         let host = (address.host() ?? "").lowercased()
         return "\(scheme)://\(host):\(address.port ?? (scheme == "http" ? 80 : 443))"
@@ -80,11 +80,23 @@ struct Account: Codable, Sendable, Equatable {
 
     private var host: String { Self.clean(address.host() ?? "Filgruvan") + (address.port.map { " port \($0)" } ?? "") }
 
-    /// A name for the place that no other has.
-    func ownName(besides taken: [String]) -> String {
-        // Someone else on the same server.
-        let person = Self.clean(user.name)
-        let names = [host] + (person.isEmpty ? [] : ["\(host) (\(person))"])
+    /// What people would call the server: "Twinleaf" for files.twinleaf.com.
+    /// None if the address has no such word, as with a number or localhost.
+    private var brand: String? {
+        var words = (address.host() ?? "").lowercased().split(separator: ".")
+        guard words.count > 1, let end = words.popLast(), end.contains(where: \.isLetter), !end.contains(":") else { return nil }
+        // As in example.co.uk.
+        if end.count == 2, words.count > 1, words.last!.count <= 3 { words.removeLast() }
+        guard let word = words.last, word.count > 2, !word.hasPrefix("xn--") else { return nil }
+        return Self.clean(word.prefix(1).uppercased() + word.dropFirst())
+    }
+
+    /// A name for the place that no other has. With someone else from the same
+    /// server here, it says whose it is.
+    func ownName(besides taken: [String], sharing: Bool = false) -> String {
+        let person = Self.clean(user.name), plain = [brand, host].compactMap { $0 }
+        let personal = person.isEmpty ? [] : plain.map { "\($0) (\(person))" }
+        let names = sharing && !personal.isEmpty ? personal : plain + personal.suffix(1)
         if let name = names.first(where: { Self.isFree($0, besides: taken) }) { return name }
         return (2...).lazy.map { "\(names.last!) \($0)" }.first { Self.isFree($0, besides: taken) }!
     }

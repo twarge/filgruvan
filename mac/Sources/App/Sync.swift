@@ -117,14 +117,20 @@ final class Sync: Identifiable {
     /// macOS renames the place and its folder where they are, with all that is
     /// in them. If that fails, or can't be kept, the old name stays.
     ///
-    /// The part of macOS that does this has crashed over it once, on macOS 27.2
-    /// and during a download, which broke off. It starts again by itself, but
-    /// only the folder has the new name then. Asking again puts that right.
+    /// The part of macOS that does this sometimes crashes over it: twice in some
+    /// 28 tries on macOS 27.2, once with nothing going on. It serves every such
+    /// drive on this Mac, and starts again by itself within a second. The folder
+    /// may have the new name then, but not the place. Asking again puts that right.
     func rename(_ name: String) async throws {
         guard state != .ended else { return }
         let renamed = finder.place(for: account.at(account.place, named: name))
         do {
-            do { try await renamed.add() } catch CocoaError.xpcConnectionInterrupted { try await renamed.add() }
+            do {
+                try await renamed.add()
+            } catch let error as CocoaError where [.xpcConnectionInterrupted, .xpcConnectionInvalid].contains(error.code) {
+                try await Task.sleep(for: .seconds(1))
+                try await renamed.add()
+            }
         } catch CocoaError.fileWriteFileExists {
             throw Account.BadName(errorDescription: "Another folder on this Mac already has that name.")
         }
