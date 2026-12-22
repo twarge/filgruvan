@@ -61,6 +61,22 @@ private func item(_ change: (inout Item) -> Void = { _ in }) -> Item {
         #expect(!isOffered(FileItem(item { ($0.kind, $0.canShare, $0.trashed) = (.folder, true, 1) })))
     }
 
+    @Test func onlyTheSharedFolderHasABadge() throws {
+        let plain = FileItem(item { $0.kind = .folder }), mine = FileItem(item { ($0.kind, $0.shared, $0.isShare) = (.folder, true, true) })
+        #expect(mine.decorations?.count == 1 && mine.itemVersion.metadataVersion != plain.itemVersion.metadataVersion)
+        #expect(FileItem(item { ($0.kind, $0.parent, $0.shared) = (.space, nil, true) }).decorations?.count == 1)
+        for other in [plain, FileItem(item { $0.shared = true }), FileItem(item { ($0.kind, $0.shared) = (.folder, true) }),
+            FileItem(item { ($0.kind, $0.parent) = (.space, nil) }), FileItem(item { ($0.kind, $0.isShare, $0.trashed) = (.folder, true, 1) })]
+        {
+            #expect(other.decorations == nil)
+        }
+        // Finder only knows those in Info.plist.
+        let plist = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../Support/Files-Info.plist")
+        let info = try #require(NSDictionary(contentsOf: plist)?["NSExtension"] as? [String: Any])
+        let known = try #require(info["NSFileProviderDecorations"] as? [[String: String]]).compactMap { $0["Identifier"]?.split(separator: ".").last }
+        #expect(known.contains { mine.decorations?.first?.rawValue.hasSuffix(".\($0)") == true })
+    }
+
     @Test func renamingDoesNotDownloadAgain() {
         let (before, after) = (FileItem(item()).itemVersion, FileItem(item { $0.metaRev = 6 }).itemVersion)
         #expect(before.contentVersion == after.contentVersion && before.metadataVersion != after.metadataVersion)

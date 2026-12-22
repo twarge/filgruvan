@@ -2,7 +2,7 @@ import FileProvider
 import UniformTypeIdentifiers
 
 /// An item as File Provider wants to see it.
-final class FileItem: NSObject, NSFileProviderItem, Sendable {
+final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
     let item: Item
     private let attributes: Attributes
 
@@ -56,7 +56,7 @@ final class FileItem: NSObject, NSFileProviderItem, Sendable {
     var itemVersion: NSFileProviderItemVersion {
         NSFileProviderItemVersion(
             contentVersion: Data("\(item.contentRev)".utf8),
-            metadataVersion: Data("\(item.metaRev).\(item.contentRev).\(item.role).\(item.shared)\(item.canShare == true ? ".share" : "")\(item.fixed == true ? ".fixed" : "")".utf8))
+            metadataVersion: Data("\(item.metaRev).\(item.contentRev).\(item.role).\(item.shared)\(item.canShare == true ? ".share" : "")\(item.fixed == true ? ".fixed" : "")\(isSharedFolder ? ".badge" : "")".utf8))
     }
 
     static func revision(of version: NSFileProviderItemVersion) -> Int64? {
@@ -80,6 +80,13 @@ final class FileItem: NSObject, NSFileProviderItem, Sendable {
     /// stay, and “Remove Download” fails.
     var contentPolicy: NSFileProviderContentPolicy { .inherited }
     var isShared: Bool { item.shared }
+    /// The folder that others were given, or a space of several people. Not
+    /// what is in it, or everything there would have a badge.
+    private var isSharedFolder: Bool { item.isShare == true || item.kind == .space && item.shared }
+    /// As in Info.plist.
+    var decorations: [NSFileProviderItemDecorationIdentifier]? {
+        isSharedFolder && item.trashed == nil ? [.init("\(Bundle.main.bundleIdentifier ?? "").shared")] : nil
+    }
     /// For the rule in Info.plist that decides where Finder offers to share.
     var userInfo: [AnyHashable: Any]? { item.canShare.map { ["share": $0 ? "yes" : "no"] } }
     var isUploaded: Bool { true }

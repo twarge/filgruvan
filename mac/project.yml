@@ -39,6 +39,12 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: com.twarge.filgruvan
             CFBundleURLSchemes: [filgruvan]
+        UTExportedTypeDeclarations:
+          # The two people that Finder puts on the icon of a shared folder.
+          - UTTypeIdentifier: com.twarge.filgruvan.badge.shared
+            UTTypeDescription: Shared folder
+            UTTypeConformsTo: [com.apple.icon-decoration.badge]
+            UTTypeIcons: { UTTypeSymbolName: person.2.fill }
         NSAppTransportSecurity: &ats
           # Only so that a server on this Mac can be tried without a certificate.
           NSAllowsLocalNetworking: true
@@ -72,6 +78,11 @@ targets:
           NSExtensionFileProviderSupportsFailingUploadOnConflict: true
           NSExtensionFileProviderDownloadPipelineDepth: 4
           NSExtensionFileProviderUploadPipelineDepth: 4
+          NSFileProviderDecorations:
+            - Identifier: $(PRODUCT_BUNDLE_IDENTIFIER).shared
+              BadgeImageType: com.twarge.filgruvan.badge.shared
+              Category: FolderBadge
+              Label: Shared
           NSExtensionFileProviderActions:
             - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.history
               NSExtensionFileProviderActionName: Browse History…
