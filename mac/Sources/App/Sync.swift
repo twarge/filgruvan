@@ -34,13 +34,25 @@ final class Sync {
             case .connecting, .connected: "externaldrive"
             }
         }
+
+        /// The same, with what is still to be synced in mind.
+        func words(with pending: [Pending]) -> String {
+            guard self == .connected, !pending.isEmpty else { return words }
+            let stuck = pending.count(where: \.isStuck)
+            if stuck > 0 { return stuck == 1 ? "1 item isn’t synced" : "\(stuck) items aren’t synced" }
+            if pending.count >= Pending.most { return "Syncing many items…" }
+            return pending.count == 1 ? "Syncing 1 item…" : "Syncing \(pending.count) items…"
+        }
     }
 
     private(set) var state = State.signedOut
     private(set) var account: Account?
     /// What the system is moving right now, for all files together.
-    private(set) var uploads: Progress?
-    private(set) var downloads: Progress?
+    private(set) var uploads: Transfer?
+    private(set) var downloads: Transfer?
+    /// What isn't synced yet, and why if the system can't.
+    private(set) var pending: [Pending] = []
+    private(set) var pendingProblem: String?
     /// What the history window should show: an item, or everything. The number
     /// tells one wish from the next, even for the same item.
     private(set) var past: (id: String?, turn: Int)?
@@ -50,6 +62,7 @@ final class Sync {
 
     init() {
         Task { await watchDomains() }
+        Task { await watchPending() }
         #if DEBUG
         // For tests that can't click through a browser.
         if let text = ProcessInfo.processInfo.environment["FILGRUVAN_ACCOUNT"],
@@ -93,7 +106,7 @@ final class Sync {
         // someone ends it on the web.
         _ = try? await account.server.call("POST", "/auth/logout")
         Account.forget()
-        (self.account, state, uploads, downloads) = (nil, .signedOut, nil, nil)
+        clear(.signedOut)
     }
 
     /// Takes the account's files off this Mac. Changes that never reached the
@@ -114,8 +127,8 @@ final class Sync {
             Self.log.error("The place in Finder couldn't be made: \(error)")
         }
         self.manager = manager
-        uploads = manager.globalProgress(for: .uploading)
-        downloads = manager.globalProgress(for: .downloading)
+        uploads = Transfer(manager.globalProgress(for: .uploading))
+        downloads = Transfer(manager.globalProgress(for: .downloading))
         var wait = 1
         state = .connecting
         while !Task.isCancelled {
@@ -141,15 +154,14 @@ final class Sync {
         if state != .connected {
             state = .connected
             // What waited for the server can be tried again at once.
-            for code in [NSFileProviderError.serverUnreachable, .notAuthenticated, .insufficientQuota, .cannotSynchronize] {
-                try? await manager.signalErrorResolved(NSFileProviderError(code))
-            }
+            await retry(manager)
         }
         do {
             try await manager.signalEnumerator(for: .workingSet)
         } catch {
             Self.log.error("The system wasn't told of a change: \(error)")
         }
+        await lookAtPending()
     }
 
     /// Whether the user lets the system show these files. A new place has to
@@ -175,7 +187,58 @@ final class Sync {
             Self.log.error("The files couldn't be removed: \(error)")
         }
         Account.forget()
-        (self.account, state, uploads, downloads) = (nil, .ended, nil, nil)
+        clear(.ended)
+    }
+
+    private func clear(_ state: State) {
+        (account, self.state, manager) = (nil, state, nil)
+        (uploads, downloads, pending, pendingProblem) = (nil, nil, [], nil)
+    }
+
+    // MARK: What is still to be synced
+
+    var words: String { state.words(with: pending) }
+
+    var symbol: String {
+        state == .connected && pending.contains(where: \.isStuck) ? State.disabled.symbol : state.symbol
+    }
+
+    private func watchPending() async {
+        for await _ in NotificationCenter.default.notifications(named: .fileProviderPendingSetDidChange).map({ _ in () }) {
+            await lookAtPending()
+        }
+    }
+
+    func lookAtPending() async {
+        guard let manager, state != .disabled else { return (pending, pendingProblem) = ([], nil) }
+        do {
+            let found = try await Pending.all(of: manager)
+            // Signed out while the system was looking.
+            guard self.manager === manager else { return }
+            if found != pending { pending = found }
+            pendingProblem = nil
+        } catch {
+            guard self.manager === manager else { return }
+            pendingProblem = error.localizedDescription
+        }
+    }
+
+    /// Has the system try everything again, and the app the server.
+    func tryAgain() async {
+        guard let account, let manager else { return }
+        if case .offline = state {
+            listening?.cancel()
+            listening = Task { await follow(account) }
+        } else {
+            await retry(manager)
+        }
+        await lookAtPending()
+    }
+
+    private func retry(_ manager: NSFileProviderManager) async {
+        for code in [NSFileProviderError.serverUnreachable, .notAuthenticated, .insufficientQuota, .cannotSynchronize] {
+            try? await manager.signalErrorResolved(NSFileProviderError(code))
+        }
     }
 
     // MARK: Showing
@@ -189,6 +252,11 @@ final class Sync {
     }
 
     func showHistory(of id: String?) { past = (id, (past?.turn ?? 0) + 1) }
+
+    func showInFinder(_ id: String) async {
+        guard let manager, let url = try? await manager.getUserVisibleURL(for: .init(id)) else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
 
     func openInFinder() async {
         guard let account, let manager = NSFileProviderManager(for: account.domain),

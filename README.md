@@ -169,6 +169,7 @@ This isn't a backup of its own: it is on the same NAS as the files.
 
 | | |
 | --- | --- |
+| A file doesn’t sync | Choose *Sync Status…* from the menu bar icon. It lists what is still to be synced, says what is wrong, and can try again. |
 | The NAS is away | Files can't be opened or saved until it is back; Macs keep working with what they have and catch up. Nothing needs a restart. |
 | The server's disk died | Install again with the same settings and your copy of the master key, then `filgruvan restore`. Everything up to the last hourly backup is there. Macs send what they have that is newer, and keep both where a file differs; something deleted since the backup comes back. A Mac does the folders you open at once and the others when macOS finds the time. |
 | Is everything intact? | `filgruvan verify` decrypts every file. |

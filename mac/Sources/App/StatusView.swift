@@ -1,43 +1,60 @@
 import SwiftUI
 
-/// What the menu bar icon shows.
+/// The window that tells what is being synced, and what can't be.
 struct StatusView: View {
     @Environment(Sync.self) private var sync
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.openURL) private var openURL
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: symbol).font(.title2).foregroundStyle(tint).frame(width: 26)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(sync.account?.user.name ?? "Filgruvan").font(.headline)
-                    Text(sync.state.words).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+        Form {
+            Section {
+                HStack(spacing: 12) {
+                    Image(systemName: symbol).font(.title).foregroundStyle(tint).frame(width: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(sync.words).font(.headline)
+                        if let host = sync.account?.address.host() {
+                            Text(host).font(.callout).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if sync.account == nil {
+                        Button("Sign In…") { show("account", openWindow) }
+                    } else if canTryAgain {
+                        Button("Try Again") { Task { await sync.tryAgain() } }
+                    }
                 }
+                if sync.state == .disabled { EnableHint() }
+                if let up = sync.uploads, let fraction = up.fraction { Bar(title: "Uploading", words: up.words, fraction: fraction) }
+                if let down = sync.downloads, let fraction = down.fraction { Bar(title: "Downloading", words: down.words, fraction: fraction) }
             }
-            if sync.state == .disabled { EnableHint() }
-            if let uploads = sync.uploads { Transfer(progress: uploads, title: "Uploading") }
-            if let downloads = sync.downloads { Transfer(progress: downloads, title: "Downloading") }
-            Divider()
-            VStack(spacing: 2) {
-                if let account = sync.account {
-                    Row("Open in Finder", "folder") { Task { await sync.openInFinder() } }
-                    Row("Browse History", "clock.arrow.circlepath") { sync.showHistory(of: nil) }
-                    Row("Open on the Web", "globe") { openURL(account.address) }
-                    Row("Account…", "person.crop.circle") { showAccount(openWindow) }
-                } else {
-                    Row("Sign In…", "person.crop.circle") { showAccount(openWindow) }
-                }
-                Row("Quit Filgruvan", "power") { NSApp.terminate(nil) }
+            if let problem = sync.pendingProblem {
+                Section { Text("macOS couldn’t say what is still to be synced: \(problem)").foregroundStyle(.orange) }
+            }
+            Items(title: "Not Synced", items: sync.pending.filter(\.isStuck))
+            Items(title: "Waiting", items: sync.pending.filter { !$0.isStuck })
+        }
+        .formStyle(.grouped)
+        .frame(minWidth: 380, idealWidth: 460, minHeight: 200, idealHeight: 380)
+        // The system tells of changes, but not always at once.
+        .task {
+            while !Task.isCancelled {
+                await sync.lookAtPending()
+                try? await Task.sleep(for: .seconds(3))
             }
         }
-        .padding(12)
-        .frame(width: 270)
+    }
+
+    private var isStuck: Bool { sync.pending.contains(where: \.isStuck) }
+
+    private var canTryAgain: Bool {
+        if case .offline = sync.state { return true }
+        return sync.pending.contains { $0.problem != nil }
     }
 
     private var symbol: String {
         switch sync.state {
+        case .connected where isStuck: "exclamationmark.triangle.fill"
+        case .connected where !sync.pending.isEmpty: "arrow.triangle.2.circlepath"
         case .connected: "checkmark.circle.fill"
         case .connecting: "arrow.triangle.2.circlepath"
         case .signedOut: "person.crop.circle"
@@ -47,20 +64,12 @@ struct StatusView: View {
 
     private var tint: Color {
         switch sync.state {
+        case .connected where isStuck: .orange
+        case .connected where !sync.pending.isEmpty: .secondary
         case .connected: .green
         case .connecting, .signedOut: .secondary
         case .ended, .disabled, .offline: .orange
         }
-    }
-
-    private func Row(_ title: LocalizedStringKey, _ symbol: String, _ action: @escaping () -> Void) -> some View {
-        Button {
-            dismiss()
-            action()
-        } label: {
-            Label(title, systemImage: symbol).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
-        }
-        .buttonStyle(MenuRow())
     }
 }
 
@@ -78,41 +87,59 @@ struct EnableHint: View {
     }
 }
 
-private struct MenuRow: ButtonStyle {
-    @State private var isOver = false
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .padding(.horizontal, 6)
-            .padding(.vertical, 5)
-            .background(.primary.opacity(configuration.isPressed ? 0.15 : isOver ? 0.08 : 0), in: .rect(cornerRadius: 6))
-            .onHover { isOver = $0 }
+private struct Bar: View {
+    let title: LocalizedStringKey
+    let words: String
+    let fraction: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(words).foregroundStyle(.secondary).monospacedDigit()
+            }
+            .font(.callout)
+            ProgressView(value: fraction)
+        }
     }
 }
 
-/// Files on the move, while there are any. `Progress` isn't observable, so
-/// this looks once a second for as long as the menu is open.
-private struct Transfer: View {
-    let progress: Progress
+private struct Items: View {
     let title: LocalizedStringKey
+    let items: [Pending]
+    @Environment(Sync.self) private var sync
+    private static let most = 100
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
-            if progress.totalUnitCount > 0, !progress.isFinished {
-                VStack(alignment: .leading, spacing: 3) {
+        if !items.isEmpty {
+            Section(title) {
+                ForEach(items.prefix(Self.most)) { item in
                     HStack {
-                        Text(title)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.name).lineLimit(1).truncationMode(.middle)
+                            Text(item.problem ?? words(item))
+                                .font(.callout)
+                                .foregroundStyle(item.isStuck ? Color.orange : .secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         Spacer()
-                        Text(sizes).foregroundStyle(.secondary).monospacedDigit()
+                        Button("Show in Finder", systemImage: "magnifyingglass") { Task { await sync.showInFinder(item.id) } }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .help("Show in Finder")
                     }
-                    .font(.callout)
-                    ProgressView(value: min(max(progress.fractionCompleted, 0), 1))
                 }
+                if items.count > Self.most { Text("And \(items.count - Self.most) more").foregroundStyle(.secondary) }
             }
         }
     }
 
-    private var sizes: String {
-        let style = ByteCountFormatStyle(style: .file)
-        return "\(style.format(progress.completedUnitCount)) of \(style.format(progress.totalUnitCount))"
+    private func words(_ item: Pending) -> String {
+        switch item.activity {
+        case .waiting: "Waiting"
+        case .uploading: "Uploading"
+        case .downloading: "Downloading"
+        }
     }
 }

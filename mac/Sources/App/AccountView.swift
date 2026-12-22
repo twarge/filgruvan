@@ -89,7 +89,7 @@ private struct SignedInView: View {
                 LabeledContent("Name", value: account.user.name)
                 LabeledContent("Email", value: account.user.email)
                 LabeledContent("Server") { Link(account.address.host() ?? "", destination: account.address) }
-                LabeledContent("Status", value: sync.state.words)
+                LabeledContent("Status", value: sync.words)
                 if sync.state == .disabled { EnableHint() }
             }
             Section {

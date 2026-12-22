@@ -10,16 +10,24 @@ struct FilgruvanApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            StatusView().environment(sync)
+            AppMenu().environment(sync)
         } label: {
             MenuBarLabel().environment(sync)
         }
-        .menuBarExtraStyle(.window)
+        .menuBarExtraStyle(.menu)
 
         Window("Filgruvan", id: "account") {
             AccountView().environment(sync)
         }
         .windowResizability(.contentSize)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .handlesExternalEvents(matching: [])
+
+        Window("Sync Status", id: "status") {
+            StatusView().environment(sync)
+        }
+        .defaultSize(width: 460, height: 380)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .handlesExternalEvents(matching: [])
@@ -49,10 +57,10 @@ private struct MenuBarLabel: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Image(systemName: sync.state.symbol)
-            .accessibilityLabel("Filgruvan, \(sync.state.words)")
+        Image(systemName: sync.symbol)
+            .accessibilityLabel("Filgruvan, \(sync.words)")
             .task {
-                if sync.account == nil { showAccount(openWindow) }
+                if sync.account == nil { show("account", openWindow) }
             }
             .onChange(of: sync.past?.turn, initial: true) {
                 guard sync.past != nil else { return }
@@ -64,7 +72,7 @@ private struct MenuBarLabel: View {
 
 /// An app without a Dock icon has to step forward by itself.
 @MainActor
-func showAccount(_ openWindow: OpenWindowAction) {
-    openWindow(id: "account")
+func show(_ window: String, _ openWindow: OpenWindowAction) {
+    openWindow(id: window)
     NSApp.activate()
 }
