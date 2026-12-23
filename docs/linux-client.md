@@ -222,7 +222,7 @@ It also builds on a Mac, without inotify and leases, to work on. Only Linux is s
 
 ## What was built, and tested
 
-The first step is done, in about 5,900 lines, and 1,900 more for tests: more than estimated, mostly for the order in which moves and names have to happen. All of this was **tested** on 23 December 2026 on Ubuntu 24.04 (ARM, kernel 6.8, ext4, OpenSSL 3.0.13), in a virtual machine, against a development server.
+The first step is done, in about 5,900 lines, and 2,000 more for tests: more than estimated, mostly for the order in which moves and names have to happen. All of this was **tested** on 23 December 2026 on Ubuntu 24.04 (ARM, kernel 6.8, ext4, OpenSSL 3.0.13), in a virtual machine, against a development server.
 
 ### Differences from the plan
 
@@ -259,17 +259,18 @@ The first step is done, in about 5,900 lines, and 1,900 more for tests: more tha
 - **Stopped at every step:** the same work again and again, stopped one step later each time, both before and after each change on the disk, in the records and on the server. Signing out is tested the same way.
 - **Encrypted:** the same server with TLS. A certificate that nobody vouches for is refused, and so is one for another name.
 - **Cut lines:** 30 MB through a connection that breaks every 7 or 14 MB. It goes on where it was.
-- **Anything at any time:** two computers on which files, folders and packages are written, moved and deleted at random, while syncs are stopped and cut off. Each text is written only once, so at the end each can be accounted for. SEEDS
+- **Anything at any time:** two computers on which files, folders and packages are written, moved and deleted at random, while syncs are stopped and cut off. Each text is written only once, so at the end each can be accounted for. At the end 1,800 such histories passed, 600 of them never tried before.
 - **Deleted and here again:** files that were moved over another, or away and back, just as the client was stopped.
 - **The program itself:** signing in with a code and with a browser, `kill -9`, a folder that is missing, a session that the server ends, signing out.
 
 ### What the random test found
 
-Almost all of these were found by no other test, and each has a test of its own now, except where noted.
+No other test had found these. Each has a test of its own now. The two that lost something turned up about once in 600 histories, so rarer ones may be left.
 
 | Found | What happened | Now |
 |---|---|---|
 | A file is moved over another one, the client is stopped just after it told the server of the deletion, and the file is moved on | **The file was removed here.** It was still in the server's trash | What is deleted is let go of before the server hears of it |
+| A save is cut off, the file goes away here, and much later it comes back from the server with other contents | **An older file was sent over the newer one.** The newer one was still among its versions | A save that is out of date isn't finished any more |
 | The answer to a save gets lost, and someone else saves | The client held the older state for the present one, and never got the newer contents | It asks again |
 | Two folders are moved into each other, one on each side | Both sides waited | The server's order counts |
 | A file goes into a new folder that has the name which the file has on the other side | Both sides waited, without a word | The file lets go of its name for a moment |
