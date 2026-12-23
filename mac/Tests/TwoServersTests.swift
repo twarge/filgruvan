@@ -130,7 +130,7 @@ final class Wire: Sendable {
         let parts = try #require(FileEntity.parts(of: files[1].id))
         #expect(try await servers.look(up: parts.item, on: parts.server)?.item.name == there.name)
         #expect(try await servers.look(up: parts.item, on: a.id) == nil, "the first server doesn't have it")
-        try await b.account.server.call("PATCH", "/api/items/\(there.id)", body: Patch(trashed: true), as: Item.self)
+        try await b.account.server.call("PATCH", "/api/items/\(there.id)", body: Patch(base: there.contentRev, seen: there.metaRev, trashed: true), as: Item.self)
         #expect(try await servers.look(up: parts.item, on: parts.server) == nil)
 
         #expect(try await servers.check() == (true, "Everything is synced."))

@@ -38,6 +38,9 @@ pub struct Item {
     #[serde(default)]
     pub executable: bool,
     pub content_rev: i64,
+    /// Goes with its name, place and all else that isn't contents.
+    #[serde(default)]
+    pub meta_rev: i64,
     /// Milliseconds since 1970.
     pub modified: i64,
     pub trashed: Option<i64>,
@@ -81,6 +84,10 @@ pub struct Changes {
 pub struct Committed {
     pub item: Item,
     pub conflict_copy: Option<Item>,
+    /// Asked about again, the server tells of the item as it was saved then,
+    /// and that someone has saved it since.
+    #[serde(default)]
+    pub refresh: bool,
 }
 
 /// An upload that is complete, but not yet anyone's contents.

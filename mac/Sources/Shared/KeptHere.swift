@@ -29,26 +29,37 @@ struct KeptHere: Sendable {
 
     init(_ store: UserDefaults) { self.store = Handed(store) }
 
-    private func read(_ list: List) -> [String: String] { store.value.dictionary(forKey: list.rawValue) as? [String: String] ?? [:] }
+    // A shared folder has the same ID in two accounts. Use a separate key
+    // for each place. Older clients wrote one map of item ID to place.
+    private func key(_ list: List, _ place: String) -> String { "\(list.rawValue).v2.\(place)" }
 
-    private func items(_ list: List, in place: String) -> Set<String> { Set(read(list).filter { $0.value == place }.keys) }
-
-    private func set(_ list: List, _ ids: Set<String>, in place: String, to on: Bool) {
-        let old = read(list)
-        var new = old
-        for id in ids { new[id] = on ? place : nil }
-        if new != old { store.value.set(new, forKey: list.rawValue) }
+    private func read(_ list: List, in place: String) -> [String: String] {
+        if let own = store.value.dictionary(forKey: key(list, place)) as? [String: String] { return own }
+        let old = store.value.dictionary(forKey: list.rawValue) as? [String: String] ?? [:]
+        return old.filter { $0.value == place }
     }
 
-    func contains(_ id: String) -> Bool { read(.taken)[id] != nil }
+    private func items(_ list: List, in place: String) -> Set<String> { Set(read(list, in: place).keys) }
+
+    private func set(_ list: List, _ ids: Set<String>, in place: String, to on: Bool) {
+        guard !ids.isEmpty else { return }
+        let old = read(list, in: place)
+        var new = old
+        for id in ids { new[id] = on ? place : nil }
+        if new != old { store.value.set(new, forKey: key(list, place)) }
+    }
+
+    func contains(_ id: String, in place: String) -> Bool { read(.taken, in: place)[id] != nil }
 
     /// Whether an item stays downloaded on this Mac. None if that is up to its
     /// folder.
-    func choice(for item: Item) -> Bool? {
-        let taken = read(.taken)[item.id]
-        if let place = taken ?? read(.left)[item.id], isApart(place) { return taken != nil }
-        // What this Mac leaves out isn't kept, whatever its folder is.
-        return item.keep.map { $0 && taken != nil }
+    func choice(for item: Item, in place: String) -> Bool? {
+        let taken = contains(item.id, in: place)
+        if isApart(place) {
+            if taken { return true }
+            return read(.left, in: place)[item.id] == nil ? nil : false
+        }
+        return item.keep.map { $0 && taken }
     }
     func taken(in place: String) -> Set<String> { items(.taken, in: place) }
     /// Those that this Mac's user doesn't want here.
@@ -73,11 +84,25 @@ struct KeptHere: Sendable {
         taken(in: place).symmetricDifference(items(.told, in: place)).union(items(.again, in: place))
     }
 
-    func tell(_ ids: Set<String>, in place: String) {
+    /// Keep every offered ID pending until File Provider returns the anchor
+    /// containing this receipt. An interrupted enumeration reoffers the IDs.
+    func offer(in place: String) -> (ids: Set<String>, receipt: String?) {
+        let ids = untold(in: place)
+        guard !ids.isEmpty else { return ([], nil) }
+        let receipt = UUID().uuidString
+        let pending = Dictionary(uniqueKeysWithValues: ids.map { ($0, receipt) })
+        store.value.set(pending, forKey: key(.again, place))
         let taken = taken(in: place)
         set(.told, ids.intersection(taken), in: place, to: true)
         set(.told, ids.subtracting(taken), in: place, to: false)
-        set(.again, ids, in: place, to: false)
+        return (ids, receipt)
+    }
+
+    func acknowledge(_ receipt: String?, in place: String) {
+        guard let receipt else { return }
+        let pending = read(.again, in: place)
+        let remaining = pending.filter { $0.value != receipt }
+        if remaining != pending { store.value.set(remaining, forKey: key(.again, place)) }
     }
 
     func forget(place: String) { for list in List.allCases { set(list, items(list, in: place), in: place, to: false) } }
@@ -86,7 +111,7 @@ struct KeptHere: Sendable {
     /// server doesn't know is still to be here.
     func pause(place: String) {
         let own: [List] = isApart(place) ? [.taken, .left] : []
-        for list in List.allCases where !([.wanted, .apart] + own).contains(list) {
+        for list in List.allCases where !([.wanted, .apart, .declined] + own).contains(list) {
             set(list, items(list, in: place), in: place, to: false)
         }
     }
@@ -94,9 +119,9 @@ struct KeptHere: Sendable {
     // MARK: Apart
 
     /// Whether this Mac's choice is its own.
-    func isApart(_ place: String) -> Bool { read(.apart)[place] != nil }
+    func isApart(_ place: String) -> Bool { read(.apart, in: place)[place] != nil }
     /// Whether its user wants that. It takes the server to make it so.
-    func wantsApart(_ place: String) -> Bool { read(.wanted)[place] != nil }
+    func wantsApart(_ place: String) -> Bool { read(.wanted, in: place)[place] != nil }
     func want(apart: Bool, _ place: String) { set(.wanted, [place], in: place, to: apart) }
 
     /// All that was chosen on this Mac, while apart.

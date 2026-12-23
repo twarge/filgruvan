@@ -568,6 +568,92 @@ async fn what_is_saved_is_never_cleaned_up() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn overlapping_part_retries_cannot_replace_the_receipted_bytes() {
+    let w = World::new().await;
+    let ann = w.mac("ann").await;
+    let upload = ann.call("POST", "/api/uploads", json!({ "size": 3 })).await.ok();
+    let id = upload["id"].as_str().unwrap();
+    let path = format!("/api/uploads/{id}/parts/0");
+    let put = |body: &'static str| ann.raw("PUT", &path, &[], body);
+    let (a, b) = tokio::join!(put("one"), put("two"));
+    let winner = match (a.status, b.status) {
+        (200, 409) => "one",
+        (409, 200) => "two",
+        other => panic!("expected one accepted part, got {other:?}"),
+    };
+    let (a, b) = tokio::join!(put(winner), put(winner));
+    a.ok();
+    b.ok();
+    ann.call("POST", &format!("/api/uploads/{id}/finish"), json!({})).await.ok();
+    assert_eq!(w.app.store.open(id).unwrap().read_chunk(0).unwrap(), winner.as_bytes());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn multipart_verification_rejects_damaged_or_mismatched_middle_parts() {
+    use std::os::unix::fs::FileExt;
+    let w = World::new().await;
+    let ann = w.mac("ann").await;
+    let upload = ann.call("POST", "/api/uploads", json!({ "size": CHUNK * 2 + 1 })).await.ok();
+    let id = upload["id"].as_str().unwrap();
+    let url = format!("/api/uploads/{id}");
+    let finish = format!("{url}/finish");
+    let part = async |i: u64| {
+        let bytes = vec![i as u8; if i == 2 { 1 } else { CHUNK as usize }];
+        ann.raw("PUT", &format!("{url}/parts/{i}"), &[], bytes).await.ok();
+    };
+    part(0).await;
+    part(1).await;
+    part(2).await;
+    let file = fs::OpenOptions::new().write(true).open(w.app.store.root().join("incoming").join(id)).unwrap();
+    file.write_all_at(&[0; 4096], CHUNK + CHUNK / 2).unwrap();
+    drop(file);
+    for attempt in 0..2 {
+        // What was read back when it came is only in doubt after a restart.
+        w.app.forget_checks(id);
+        let answer = ann.call("POST", &finish, json!({})).await;
+        assert_eq!((answer.status, answer.code()), (409, "part_damaged".into()));
+        assert!(!w.app.store.is_committed(id));
+        assert_eq!(ann.get(&url).await.ok()["received"], json!([0, 2]));
+        part(1).await;
+        if attempt == 0 {
+            // Valid stored bytes but a different payload than the receipt.
+            w.app.store.resume(id).unwrap().write_chunk(1, &vec![7; CHUNK as usize]).unwrap();
+        }
+    }
+    // Simulate interruption between rename and the database update.
+    w.app.forget_checks(id);
+    w.app.store.commit(w.app.store.resume(id).unwrap(), id).unwrap();
+    ann.call("POST", &finish, json!({})).await.ok();
+    assert_eq!(w.app.store.open(id).unwrap().read_chunk(1).unwrap(), vec![1; CHUNK as usize]);
+}
+
+/// A client gives up on an answer after a minute, and asks again. The check of
+/// a large file has to get further each time, not start over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_goes_on_where_an_earlier_try_ended() {
+    let w = World::new().await;
+    let ann = w.mac("ann").await;
+    let upload = ann.call("POST", "/api/uploads", json!({ "size": CHUNK * 2 + 1 })).await.ok();
+    let id = upload["id"].as_str().unwrap();
+    let checked = || (0..3).filter(|part| w.app.is_checked(id, *part)).collect::<Vec<u64>>();
+    for i in [2, 0, 1] {
+        let bytes = vec![i as u8; if i == 2 { 1 } else { CHUNK as usize }];
+        ann.raw("PUT", &format!("/api/uploads/{id}/parts/{i}"), &[], bytes).await.ok();
+    }
+    assert_eq!(checked(), [0, 1, 2], "each when it came");
+    w.app.forget_checks(id);
+    w.app.store.resume(id).unwrap().write_chunk(1, &vec![7; CHUNK as usize]).unwrap();
+    let finish = format!("/api/uploads/{id}/finish");
+    assert_eq!(ann.call("POST", &finish, json!({})).await.code(), "part_damaged");
+    assert_eq!(checked(), [0], "up to where it ended");
+    // Not read again: this would be found.
+    w.app.store.resume(id).unwrap().write_chunk(0, &vec![7; CHUNK as usize]).unwrap();
+    ann.raw("PUT", &format!("/api/uploads/{id}/parts/1"), &[], vec![1; CHUNK as usize]).await.ok();
+    ann.call("POST", &finish, json!({})).await.ok();
+    assert_eq!(checked(), [0; 0], "nothing stays behind");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn uploads_are_checked_and_can_be_resumed() {
     let w = World::new().await;
     let (ann, bob) = (w.mac("ann").await, w.mac("bob").await);
@@ -839,7 +925,7 @@ async fn each_route_asks_who_may() {
         ("DELETE", "/api/items/{id}", file.clone(), none(), CHANGE),
     ];
     let mut covered = std::collections::BTreeSet::new();
-    for (method, route, what, body, expected) in asked {
+    for (method, route, what, mut body, expected) in asked {
         covered.insert(route.to_owned());
         // The rest of the path, if only an id is given.
         let path = match route.split_once("{id}") {
@@ -847,6 +933,11 @@ async fn each_route_asks_who_may() {
             Some((start, _)) => format!("{start}{what}"),
             None => route.to_owned(),
         };
+        if body["trashed"] == true {
+            let current = owner.get(&path).await.ok();
+            body["base"] = current["content_rev"].clone();
+            body["seen"] = current["meta_rev"].clone();
+        }
         for (who, status) in [&admin, &outsider, &viewer, &editor].into_iter().zip(expected) {
             let answer = if method == "GET" { who.get(&path).await } else { who.call(method, &path, body.clone()).await };
             assert_eq!(answer.status, status, "{method} {path} {body}: {:?}", String::from_utf8_lossy(&answer.body));
@@ -1081,7 +1172,10 @@ async fn the_past_can_be_seen_and_brought_back() {
     let then = filgruvan::db::now();
     pause().await;
     ann.upload(b"second!", json!({ "item": file })).await.ok();
-    ann.call("PATCH", &format!("/api/items/{folder}"), json!({ "trashed": true })).await.ok();
+    let path = format!("/api/items/{folder}");
+    assert_eq!(ann.call("PATCH", &path, json!({ "trashed": true })).await.status, 400);
+    let current = ann.get(&path).await.ok();
+    ann.call("PATCH", &path, json!({ "trashed": true, "base": current["content_rev"], "seen": current["meta_rev"] })).await.ok();
 
     let stops = ann.get(&format!("/api/history/{own}/moments")).await.ok();
     assert!(!stops.as_array().unwrap().is_empty());
@@ -1154,6 +1248,33 @@ async fn a_backup_and_the_key_are_enough_to_start_again() {
     let (ok, text) = command(&["restore"]);
     assert!(ok && text.contains(&name), "{text}");
     assert!(!command(&["restore"]).0, "never over a database that is there");
+    // Two branches can have the same first edit sequence. The second
+    // branch must reject an offline delete based on the first branch.
+    let config = Config::load(&new.path().join("filgruvan.toml")).unwrap();
+    let first_edit = |stale: Option<i64>| {
+        use filgruvan::{error::Error, model};
+        let (db, _) = app::open(&config).unwrap();
+        db.run_blocking(|tx| {
+            let user = model::User {
+                id: tx.query_row("SELECT id FROM users", (), |r| r.get(0))?,
+                name: String::new(), email: String::new(), groups: vec![], is_admin: false,
+            };
+            let access = model::Access::of(tx, &user)?;
+            let version = &model::versions(tx, &access, &id)?[0].id;
+            let edited = model::restore_version(tx, &access, &user, &id, version, 50)?;
+            assert!(edited.content_rev < 1 << 53, "exact even in the browser");
+            if stale.is_some() {
+                assert!(matches!(model::delete(tx, &access, &id, stale, None, false), Err(Error::Changed)));
+            }
+            Ok(edited.content_rev)
+        }).unwrap()
+    };
+    let first = first_edit(None);
+    fs::rename(config.database(), new.path().join("first.db")).unwrap();
+    let (ok, text) = command(&["restore", &name]);
+    assert!(ok, "{text}");
+    assert_ne!(first_edit(Some(first)), first);
+
     let (ok, text) = command(&["verify"]);
     assert!(ok && text.contains("1 of 1"), "{text}");
     let (ok, text) = command(&["rotate-key"]);
@@ -1163,7 +1284,6 @@ async fn a_backup_and_the_key_are_enough_to_start_again() {
     let (ok, text) = command(&["check"]);
     assert!(ok, "{text}");
 
-    let config = Config::load(&new.path().join("filgruvan.toml")).unwrap();
     let (db, _) = app::open(&config).unwrap();
     let relist = db.run_blocking(|tx| {
         let user = filgruvan::model::User {

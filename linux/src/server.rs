@@ -89,6 +89,8 @@ impl Server {
 
     /// The token is for one server, so redirects aren't followed.
     async fn send(&self, method: Method, url: &Url, headers: &[(header::HeaderName, String)], body: Bytes) -> Result<Response<Incoming>> {
+        // The whole address could have a sign-in in it.
+        tracing::trace!("{method} {}", url.path());
         let mut request = Request::builder().method(method).uri(url.as_str()).header("x-filgruvan-keeps-apart", "1");
         if let Some(token) = &self.token {
             request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));

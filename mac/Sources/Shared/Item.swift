@@ -101,6 +101,8 @@ struct Upload: Decodable, Sendable {
 
 /// A partial update. Omitted fields keep their current values.
 struct Patch: Encodable, Sendable, Equatable {
+    var base: Int64?
+    var seen: Int64?
     var parent: String?
     var name: String?
     var trashed: Bool?
@@ -137,6 +139,10 @@ struct Commit: Encodable, Sendable {
 struct Committed: Decodable, Sendable {
     let item: Item
     let conflictCopy: Item?
+    let refresh: Bool?
+
+    /// Also true for a lost reply when another Mac has saved in the meantime.
+    var needsFetch: Bool { refresh == true || conflictCopy != nil }
 }
 
 /// The server's explanation of why something wasn't done.
@@ -156,6 +162,9 @@ struct Problem: LocalizedError, Decodable, Sendable {
     }
 
     /// Whether the same thing may well work in a while.
+    /// What was sent can't be used any more, and has to be sent again.
+    var isLostUpload: Bool { ["upload_gone", "part_damaged"].contains(code) }
+
     static func isPassing(_ error: any Error) -> Bool {
         switch error {
         case let error as Problem: [502, 503, 504].contains(error.status)

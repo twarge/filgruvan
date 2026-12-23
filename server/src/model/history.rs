@@ -117,7 +117,7 @@ fn contents_of(db: &Connection, access: &Access, folder: &Item, at: i64) -> Resu
         let here = item.parent.as_ref() == Some(&folder.id);
         if item.trashed.is_some() || if here { folder_gone } else { is_gone(db, &item.id)? } {
             past.now = Now::Deleted;
-        } else if !here || (item.name != past.name && past.now == Now::Same) {
+        } else if !here || item.name != past.name {
             past.now = Now::Moved;
         }
         items.push(past);
@@ -228,7 +228,7 @@ impl Work<'_> {
             let patch = Patch { parent: Some(into.id.clone()), name: Some(name), ..Patch::default() };
             update(db, access, &past.id, &patch)?;
             self.done.restored += 1;
-        } else if current.parent.as_ref() != Some(&into.id) {
+        } else if current.parent.as_ref() != Some(&into.id) || current.name != past.name {
             return self.copy(past, &current, into);
         }
         if past.kind.is_folder() {
@@ -255,18 +255,35 @@ impl Work<'_> {
     fn copy(&mut self, past: &Past, current: &Item, into: &Item) -> Result<Option<String>> {
         let (db, access) = (self.db, self.access);
         if past.kind.is_folder() {
-            let (folder, made) = folder_named(db, access, &into.id, &past.name)?;
+            // A case-only rename still occupies the old lookup key. Never
+            // fill the renamed folder with its own historical contents.
+            let name = if current.parent.as_ref() == Some(&into.id) && name_key(&current.name) == name_key(&past.name) {
+                with_suffix(&past.name, " 2")
+            } else {
+                past.name.clone()
+            };
+            let (folder, made) = folder_named(db, access, &into.id, &name)?;
             self.done.restored += usize::from(made);
             self.fill(current, &folder)?;
             return Ok(Some(folder.id));
         }
-        let there = sibling(db, access, &into.id, &past.name)?;
-        let details = Details { created: Some(current.created), modified: past.modified, attributes: current.attributes.clone() };
-        if past.kind == Kind::Link {
-            // Restoring the same thing twice makes one copy.
-            if let Some(there) = there.filter(|there| there.target == current.target) {
+        // A previous restore may have needed a numbered name. Reuse that
+        // result too, stopping at the first free name.
+        let held = past.version.as_deref().map(|version| self.held(version)).transpose()?.flatten();
+        for n in 1..10_000 {
+            let name = if n == 1 { past.name.clone() } else { with_suffix(&past.name, &format!(" {n}")) };
+            let Some(there) = sibling(db, access, &into.id, &name)? else { break };
+            if n == 1 && there.id == current.id {
+                continue;
+            }
+            if (past.kind == Kind::Link && there.target == current.target)
+                || (held.is_some() && self.holds_now(&there.id)? == held)
+            {
                 return Ok(Some(there.id));
             }
+        }
+        let details = Details { created: Some(current.created), modified: past.modified, attributes: current.attributes.clone() };
+        if past.kind == Kind::Link {
             let name = free_name(db, &into.id, &past.name)?;
             let target = current.target.as_deref().unwrap_or("");
             self.done.restored += 1;
@@ -276,21 +293,14 @@ impl Work<'_> {
             self.done.missing += 1;
             return Ok(None);
         };
-        let held = self.held(version)?;
-        if let Some(there) = there
-            && self.holds_now(&there.id)? == held
-        {
-            return Ok(Some(there.id));
-        }
         let query = "SELECT executable, attributes FROM versions WHERE id = ?1";
         let (executable, attributes): (Option<bool>, Option<String>) =
             db.query_row(query, [version], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let details = if executable.is_some() { Details { attributes, ..details } } else { details };
-        check_quota(db, &into.home, past.size)?;
-        let name = free_name(db, &into.id, &past.name)?;
-        let id = insert(db, into, &name, past.kind, executable.unwrap_or(current.executable), &details)?;
         let contents = contents_of_version(db, &past.id, version)?;
-        put_version(db, &id, &contents, self.user, past.modified, Source::Copy(&past.id))?;
+        // A copy is charged for each object, including the fork and package manifest.
+        let save = Saving { db, access, user: self.user, contents: &contents, commit: &Commit::default() };
+        let id = save.make(into, &past.name, &details, executable.or(Some(current.executable)), Source::Copy(&past.id))?.id;
         self.done.restored += 1;
         Ok(Some(id))
     }
@@ -513,6 +523,59 @@ mod tests {
         assert!(all.is_sorted_by(|a, b| a > b));
         assert!(w.then(&d.id, all[0]).is_empty());
         assert_eq!(w.then(&d.id, all[1]), [is("f", 10, Now::Deleted)]);
+    }
+
+    #[test]
+    fn renamed_items_are_copied_back_without_reverting_the_new_name() {
+        let w = World::new();
+        let folder = w.folder(&w.own, "folder");
+        let file = w.file(&w.own, "old");
+        w.file(&folder.id, "child");
+        let then = w.tick();
+        w.change(&folder, named("elsewhere"));
+        w.change(&file, named("new"));
+        w.put(&w.ann, 20, over(&file, file.content_rev)).unwrap();
+        let done = w.back(&w.own, then, &[&file, &folder]).unwrap();
+        assert_ne!(done.items[0].id, file.id);
+        assert_eq!(done.items[0].size, 10);
+        assert_eq!(w.ann(|db, a| item(db, a, &file.id)).unwrap().size, 20);
+        assert_eq!(w.names(&done.items[1].id), ["child"]);
+        assert_eq!(w.names(&folder.id), ["child"]);
+        assert_eq!(w.names(&w.own), ["elsewhere", "folder", "new", "old"]);
+        assert_eq!(w.back(&w.own, then, &[&file, &folder]).unwrap().restored, 0);
+    }
+
+    #[test]
+    fn a_case_only_rename_keeps_both_folders() {
+        let w = World::new();
+        let folder = w.folder(&w.own, "notes");
+        let file = w.file(&folder.id, "a");
+        let then = w.tick();
+        w.change(&folder, named("Notes"));
+        w.put(&w.ann, 20, over(&file, file.content_rev)).unwrap();
+        let done = w.back(&w.own, then, &[&folder]).unwrap();
+        assert_eq!(done.items[0].name, "notes 2");
+        assert_eq!(w.ann(|db, a| item(db, a, &file.id)).unwrap().size, 20);
+        assert_eq!(w.back(&w.own, then, &[&folder]).unwrap().restored, 0);
+    }
+
+    #[test]
+    fn restored_copies_count_resource_forks_towards_the_limit() {
+        let w = World::new();
+        let object = |size| NewObject { id: new_id(), size, hash: None };
+        let contents = Contents::of_file(object(1)).with_fork(Some(object(500)));
+        let file = w.ann(|db, a| {
+            for new in &contents.new {
+                super::super::tests::uploaded(db, &w.ann, new)?;
+            }
+            commit(db, a, &w.ann, &new_id(), &contents, &to(&w.team, "icon"), 2)
+        }).unwrap().item;
+        let then = w.tick();
+        let d = w.folder(&w.team, "d");
+        w.change(&file, into(&d.id));
+        assert!(matches!(w.back(&w.team, then, &[&file]), Err(Error::OverQuota)));
+        assert_eq!(w.names(&w.team), ["d"]);
+        assert_eq!(w.ann(|db, _| usage(db, &w.team)).unwrap(), 501);
     }
 
     #[test]

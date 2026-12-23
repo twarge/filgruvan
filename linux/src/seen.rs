@@ -135,7 +135,9 @@ struct Match<'a> {
     seen: Seen,
     synced: &'a AllSynced,
     /// By the ID of the folder and the name in it.
-    places: HashMap<(Option<&'a str>, &'a str), &'a str>,
+    /// There can be two: one was deleted here, which the server doesn't know
+    /// yet, and one has come from there since.
+    places: HashMap<(Option<&'a str>, &'a str), Vec<&'a str>>,
     by_one: HashMap<One, Vec<&'a str>>,
     here: HashSet<One>,
 }
@@ -159,11 +161,12 @@ impl Match<'_> {
             for at in self.seen.nodes[folder].children.clone() {
                 let node = &self.seen.nodes[at];
                 let Some(name) = node.name.to_str() else { continue };
-                let Some(&id) = self.places.get(&(self.seen.nodes[folder].id.as_deref(), name)) else { continue };
-                let (look, was) = (node.look, &self.synced[id]);
-                if !self.is_free(id, look.what) {
-                    continue;
-                }
+                let look = node.look;
+                let ids = self.places.get(&(self.seen.nodes[folder].id.as_deref(), name)).into_iter().flatten();
+                let free: Vec<&str> = ids.copied().filter(|id| self.is_free(id, look.what)).collect();
+                let itself = free.iter().find(|id| self.synced[**id].is_same_one(&look));
+                let Some(&id) = itself.or(free.first()) else { continue };
+                let was = &self.synced[id];
                 let is_elsewhere = !was.is_same_one(&look) && self.here.contains(&(was.inode, was.born));
                 // Another one took its place, as when two swapped names.
                 // Nobody saves a folder to a new one, but a file has to have
@@ -220,7 +223,13 @@ pub fn look(disk: &Disk, synced: &AllSynced, items: &Items) -> Result<Seen> {
     for s in synced.values() {
         by_one.entry((s.inode, s.born)).or_default().push(&s.id);
     }
-    let places = synced.values().map(|s| ((s.parent.as_deref(), s.name.as_str()), s.id.as_str())).collect();
+    let mut places: HashMap<_, Vec<&str>> = HashMap::new();
+    for s in synced.values() {
+        places.entry((s.parent.as_deref(), s.name.as_str())).or_default().push(&s.id);
+    }
+    // First the one that the server has there, too.
+    let is_there = |id: &str| items.get(id).is_some_and(|item| item.parent == synced[id].parent && item.name == synced[id].served);
+    places.values_mut().filter(|ids| ids.len() > 1).for_each(|ids| ids.sort_by_key(|id| (!is_there(id), *id)));
     let mut matching = Match { seen, synced, places, by_one, here };
     matching.places_in(0);
     let folders = items.values().filter(|item| item.kind == Kind::Folder && names::is_package(&item.name) && item.trashed.is_none());
@@ -232,7 +241,8 @@ pub fn look(disk: &Disk, synced: &AllSynced, items: &Items) -> Result<Seen> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, path::Path};
+    use crate::records::Synced;
+    use std::{fs, path::Path, sync::Arc};
 
     struct Folder {
         dir: tempfile::TempDir,
@@ -269,6 +279,7 @@ mod tests {
                 size: 0,
                 executable: false,
                 content_rev: 1,
+                meta_rev: 1,
                 modified: 0,
                 trashed: None,
                 role: "editor".into(),
@@ -342,6 +353,23 @@ mod tests {
         f.mv("e", "c");
         f.mv("t", "e");
         assert_eq!(f.look(), "a=b b=a c/1=e/1 c=e e/2=c/2 e=c");
+    }
+
+    /// One was deleted here, and another has come to its place since.
+    #[test]
+    fn knows_which_of_two_it_is() {
+        for (gone, came) in [("a", "b"), ("b", "a")] {
+            let mut f = Folder::new();
+            f.add("a");
+            f.add("b");
+            fs::remove_file(f.at(gone)).unwrap();
+            f.mv(came, gone);
+            let place = f.synced[gone].name.clone();
+            let mut moved = Synced::clone(&f.synced[came]);
+            moved.name = place;
+            f.synced.insert(came.to_owned(), Arc::new(moved));
+            assert_eq!(f.look(), format!("{came}={gone}"));
+        }
     }
 
     #[test]

@@ -12,10 +12,10 @@ Everything below this section describes Filgruvan **before** the fixes; links to
 |---|---|---|
 | 1 Packages stored empty | One item, saved and opened whole or not at all | Empty folders from before stay; the Mac that has the contents must send them again |
 | 2 Half old, half new | Fixed for what macOS hands over as a package, such as `.rtfd`, `.pages` and `.framework` | **`.app`, `.xcodeproj` and unknown endings still go file by file.** macOS decides that |
-| 3 Deleting a folder takes others' work | Goes to the Trash on the web for 30 days. Nobody deletes for good what someone else threw away | Things less than ten minutes old, and empty folders, go at once. Someone who empties the Trash deletes what others had put in that folder too |
+| 3 Deleting a folder takes others' work | Goes to the Trash on the web for 30 days. Nobody deletes for good what someone else threw away | Immediate deletes of new files and empty folders also go to the web Trash. Someone who empties the Trash deletes what others had put in that folder too |
 | 4 Saving something trashed | Comes back, to the nearest folder that still exists | |
 | 5 Same size and date | Compared by SHA-256 | When macOS builds its records again, tags and permissions are the server's, also if they were just changed on this Mac |
-| 6 Lost answer | The same answer is given again | |
+| 6 Lost answer | Replay identifies the original contents and requests a refresh if a newer save won | Older receipts without a recorded revision can require a retry |
 | 7 Resource forks | Kept | Not in `.zip` downloads |
 | 8 Details lost in copies and versions | Kept with each version | Restoring a folder still leaves what was added since |
 | 9 Save and rename at once | Decided together | |

@@ -196,6 +196,10 @@ pub struct Access {
     /// What they want downloaded on their Macs, and what not. This is no part
     /// of what they can see, so `stamp` says nothing about it.
     keeps: BTreeMap<String, bool>,
+    /// Restoring the same backup twice can produce the same SQLite sequence
+    /// on two independent branches. Clients must not compare those as equal.
+    /// After which number each branch began, and its name.
+    restores: Vec<(i64, String)>,
     /// Stands for `zones` in a cursor.
     stamp: String,
 }
@@ -207,6 +211,11 @@ struct Zone {
     space: String,
     /// The zone of the folder it is in. None for a space.
     above: Option<String>,
+}
+
+fn restores(db: &Connection) -> Result<Vec<(i64, String)>> {
+    let mut query = db.prepare_cached("SELECT seq, epoch FROM restores ORDER BY seq")?;
+    Ok(query.query_map((), |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
 }
 
 impl Access {
@@ -244,6 +253,7 @@ impl Access {
             tops: BTreeMap::new(),
             user: user.clone(),
             keeps: keeping::choices(db, user)?,
+            restores: restores(db)?,
             stamp: String::new(),
         };
         let mut done = BTreeSet::new();
@@ -330,6 +340,18 @@ impl Access {
         self.zones.get(zone).is_some_and(|seen| seen.role == Role::Editor && !seen.received)
     }
 
+    /// Keep the existing integer wire format, including exact representation
+    /// in JavaScript. The feed and version history keep their ordered sequence.
+    ///
+    /// What is as old as the backup keeps its number. Otherwise each Mac would
+    /// fetch all it has again, and find a conflict in every edit made offline.
+    fn revision(&self, seq: i64) -> i64 {
+        let Some((_, epoch)) = self.restores.iter().rev().find(|(from, _)| seq > *from) else { return seq };
+        let digest = sha256(format!("{epoch}:{seq}").as_bytes());
+        let value = i64::from_be_bytes(digest[..8].try_into().unwrap());
+        (1 << 52) | (value & ((1 << 52) - 1))
+    }
+
     fn item(&self, row: &Row) -> rusqlite::Result<Option<Item>> {
         let (id, zone): (String, String) = (row.get("id")?, row.get("zone")?);
         let Some(seen) = self.zones.get(&zone) else { return Ok(None) };
@@ -355,8 +377,8 @@ impl Access {
             name: root.name.map_or_else(|| row.get("name"), Ok)?,
             size: row.get("size")?,
             executable: row.get("executable")?,
-            content_rev: row.get("content_rev")?,
-            meta_rev: row.get("meta_rev")?,
+            content_rev: self.revision(row.get("content_rev")?),
+            meta_rev: self.revision(row.get("meta_rev")?),
             created: row.get("created_at")?,
             modified: row.get("modified_at")?,
             trashed,
@@ -664,6 +686,9 @@ pub fn changes(db: &Connection, access: &Access, since: &str, limit: usize) -> R
         /// In the trash, and still with all that is in it.
         Hidden(String),
         Gone(String),
+        // An invisible choice still consumed a row from the bounded query.
+        // Count it for pagination so we never skip an unread choice.
+        Skipped,
     }
     let mut events: Vec<(i64, Event)> = vec![];
     let mut query = db.prepare_cached(&format!(
@@ -692,7 +717,7 @@ pub fn changes(db: &Connection, access: &Access, since: &str, limit: usize) -> R
     for (seq, id) in keeping::changed(db, access, since, limit + 1)? {
         match item(db, access, &id) {
             Ok(item) if !item.hidden => events.push((seq, Event::Changed(Box::new(item)))),
-            Ok(_) | Err(Error::NotFound) => {}
+            Ok(_) | Err(Error::NotFound) => events.push((seq, Event::Skipped)),
             Err(e) => return Err(e),
         }
     }
@@ -708,6 +733,7 @@ pub fn changes(db: &Connection, access: &Access, since: &str, limit: usize) -> R
             Event::Changed(item) => changed.push(*item),
             Event::Hidden(id) => deleted.extend(gone_with(db, &id)?),
             Event::Gone(id) => deleted.push(id),
+            Event::Skipped => {}
         }
     }
     once(&mut deleted);
@@ -963,6 +989,9 @@ pub fn create_link(
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Patch {
+    /// The versions observed before trashing or retargeting an item.
+    pub base: Option<i64>,
+    pub seen: Option<i64>,
     pub parent: Option<String>,
     pub name: Option<String>,
     pub trashed: Option<bool>,
@@ -1005,6 +1034,9 @@ pub fn update(db: &Connection, access: &Access, id: &str, patch: &Patch) -> Resu
     patch.details.check()?;
     if old.fixed && (patch.parent.is_some() || patch.trashed.is_some()) {
         return Err(Error::Forbidden(FIXED));
+    }
+    if patch.base.is_some_and(|base| base != old.content_rev) || patch.seen.is_some_and(|seen| seen != old.meta_rev) {
+        return Err(Error::Changed);
     }
     let trash = patch.trashed == Some(true) && old.trashed.is_none();
     if trash && patch.only_moves_to_trash() {
@@ -1172,10 +1204,6 @@ pub enum Deleted {
     Before,
 }
 
-/// Something this new, deleted without a stop in the trash, was made in
-/// passing: apps do that all the time.
-const PASSING: i64 = 10 * 60_000;
-
 /// Deletes for good what is in the trash. Anything else, which a Mac says to
 /// delete at once, goes into the web's trash and out of everyone's sight:
 /// there may be something in it that the Mac hadn't heard of, or someone may
@@ -1202,7 +1230,7 @@ pub fn delete(
     // Others may see something in it, too.
     let shared = old.shared || holds_share(db, id)?;
     let above: Vec<String> = line_of(db, id)?.into_iter().filter(|step| step.trashed).map(|step| step.id).collect();
-    if !for_good && above.is_empty() && !is_passing(db, &old)? {
+    if !for_good && above.is_empty() {
         return Ok((put_in_trash(db, access, id, true)?, Deleted::Quietly));
     }
     let mut whose = db.prepare_cached("SELECT trashed_by, trashed_quietly FROM nodes WHERE id = ?1")?;
@@ -1214,7 +1242,9 @@ pub fn delete(
     if for_good && shared && whose.iter().any(|(by, _)| by.as_ref() != Some(&access.user.id)) {
         return Err(Error::Forbidden("Only the person who deleted this can delete it for good. After a while it goes by itself."));
     }
-    let unseen = old.trashed.is_some() && seen.is_some_and(|seen| seen != old.meta_rev);
+    // A child of a trashed folder still has its old revisions. Only an
+    // explicitly trashed item with the observed generation can be purged by Finder.
+    let unseen = old.trashed.is_none() || seen != Some(old.meta_rev);
     if !for_good && (unseen || whose.iter().any(|(by, quietly)| *quietly || by.as_ref() != Some(&access.user.id))) {
         // A Mac asks again if it didn't hear the answer, or deletes what it
         // doesn't know to be in the trash already.
@@ -1271,14 +1301,6 @@ fn leave_above(db: &Connection, id: &str, folder: &str, zone: &str) -> Result<()
     move_into(db, id, &Place { folder: to.clone(), zone: zone.into(), space })?;
     db.execute("UPDATE nodes SET parent = ?2, meta_rev = ?3, seq = ?3 WHERE id = ?1", (id, to, next_seq(db)?))?;
     Ok(())
-}
-
-fn is_passing(db: &Connection, item: &Item) -> Result<bool> {
-    if item.kind == Kind::Folder {
-        return Ok(!db.prepare_cached("SELECT 1 FROM nodes WHERE parent = ?1")?.exists([&item.id])?);
-    }
-    let made: Option<i64> = db.query_row("SELECT min(since) FROM places WHERE node = ?1", [&item.id], |r| r.get(0))?;
-    Ok(made.is_some_and(|made| made > now() - PASSING))
 }
 
 fn delete_tree(db: &Connection, id: &str) -> Result<()> {
@@ -1352,6 +1374,9 @@ pub struct Commit {
     pub trashed: bool,
     #[serde(default)]
     pub on_conflict: OnConflict,
+    /// The item and metadata generation shown in the web Replace dialog.
+    pub replacing: Option<String>,
+    pub seen: Option<i64>,
     pub executable: Option<bool>,
     /// A finished upload with the file's resource fork.
     pub fork: Option<String>,
@@ -1420,6 +1445,9 @@ pub struct Committed {
     pub item: Item,
     /// The upload was based on an old version, and became this file instead.
     pub conflict_copy: Option<Item>,
+    /// A later save has superseded the contents acknowledged by this receipt.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub refresh: bool,
 }
 
 /// What was answered to this commit before: the client may not have heard it,
@@ -1430,7 +1458,26 @@ pub fn answered(db: &Connection, access: &Access, key: &str) -> Result<Option<Co
         db.query_row(query, (key, &access.user.id), |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
     let Some((id, copy)) = found else { return Ok(None) };
     let conflict_copy = copy.map(|copy| item(db, access, &copy)).transpose()?;
-    Ok(Some(Committed { item: item(db, access, &id)?, conflict_copy }))
+    // Keep today's permissions, name and location. Only acknowledge the bytes
+    // that were actually saved, even if another writer has already replaced them.
+    let mut saved = item(db, access, &id)?;
+    let query = "SELECT revision, size, hash, fork, modified FROM answer_contents WHERE key = ?1";
+    let mut statement = db.prepare_cached(query)?;
+    let mut rows = statement.query([key])?;
+    // A pre-upgrade receipt has no reliable base. Fail closed and let the
+    // client submit again using its original base.
+    let row = rows.next()?.ok_or(Error::Changed)?;
+    let revision = row.get(0)?;
+    let refresh = saved.content_rev != revision;
+    if refresh {
+        saved.content_rev = revision;
+        saved.size = row.get(1)?;
+        saved.hash = row.get(2)?;
+        saved.fork = row.get(3)?;
+        saved.modified = row.get(4)?;
+        saved.picture = false;
+    }
+    Ok(Some(Committed { item: saved, conflict_copy, refresh }))
 }
 
 /// Someone's own upload that is complete and in its place in the store.
@@ -1446,6 +1493,9 @@ pub fn finished_upload(db: &Connection, access: &Access, id: &str) -> Result<New
 /// `size` is what will arrive.
 pub fn check_commit(db: &Connection, access: &Access, commit: &Commit, kind: Kind, size: u64) -> Result<()> {
     commit.details.check()?;
+    if commit.on_conflict == OnConflict::Replace && commit.item.is_some() {
+        return Err(Error::Invalid("Replace needs a folder and a name.".into()));
+    }
     let target = match (&commit.item, &commit.parent, &commit.name) {
         (Some(id), ..) => {
             let target = editable(db, access, id)?;
@@ -1456,11 +1506,18 @@ pub fn check_commit(db: &Connection, access: &Access, commit: &Commit, kind: Kin
         }
         (None, Some(parent), Some(name)) => {
             let (parent, name) = (destination(db, access, parent)?, clean_name(name)?);
-            if let Some(taken) = sibling(db, access, &parent.id, &name)?
-                && (commit.on_conflict == OnConflict::Fail
-                    || commit.on_conflict == OnConflict::Replace && taken.kind != kind)
-            {
-                return Err(Error::NameTaken(taken.into()));
+            let taken = sibling(db, access, &parent.id, &name)?;
+            if let Some(taken) = taken {
+                // Checked again in the transaction that actually saves it.
+                if commit.on_conflict == OnConflict::Fail
+                    || commit.on_conflict == OnConflict::Replace
+                        && (taken.kind != kind || commit.replacing.as_ref() != Some(&taken.id)
+                            || commit.base != Some(taken.content_rev) || commit.seen != Some(taken.meta_rev))
+                {
+                    return Err(Error::NameTaken(taken.into()));
+                }
+            } else if commit.on_conflict == OnConflict::Replace {
+                return Err(Error::Changed);
             }
             parent
         }
@@ -1486,7 +1543,7 @@ pub fn commit(
         None => {
             let parent = destination(db, access, commit.parent.as_deref().unwrap())?;
             let name = clean_name(commit.name.as_deref().unwrap())?;
-            Committed { item: work.make(&parent, &name, &commit.details, commit.executable, Source::New)?, conflict_copy: None }
+            Committed { item: work.make(&parent, &name, &commit.details, commit.executable, Source::New)?, conflict_copy: None, refresh: false }
         }
         Some(existing) => {
             let stale = commit.base.is_some_and(|base| base != existing.content_rev);
@@ -1494,7 +1551,7 @@ pub fn commit(
             if stale && !same {
                 // Someone saved in between. Neither version may be lost.
                 let conflict_copy = Some(work.copy_beside(&existing)?);
-                Committed { item: item(db, access, &existing.id)?, conflict_copy }
+                Committed { item: item(db, access, &existing.id)?, conflict_copy, refresh: false }
             } else {
                 // In this order the old version keeps its own details, and a
                 // move to another space counts the new contents.
@@ -1503,7 +1560,7 @@ pub fn commit(
                     prune_versions(db, &existing.id, keep)?;
                 }
                 work.settle(&existing)?;
-                Committed { item: item(db, access, &existing.id)?, conflict_copy: None }
+                Committed { item: item(db, access, &existing.id)?, conflict_copy: None, refresh: false }
             }
         }
     };
@@ -1518,6 +1575,11 @@ pub fn commit(
     }
     let copy = done.conflict_copy.as_ref().map(|copy| &copy.id);
     db.execute("INSERT INTO answers VALUES (?1, ?2, ?3, ?4, ?5)", (key, &access.user.id, &done.item.id, copy, now()))?;
+    let saved = &done.item;
+    db.execute(
+        "INSERT INTO answer_contents VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        (key, saved.content_rev, saved.size, &saved.hash, &saved.fork, saved.modified),
+    )?;
     Ok(done)
 }
 
@@ -2066,6 +2128,48 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_leaves_the_revisions_of_what_is_in_the_backup() {
+        let w = World::new();
+        let file = w.file(&w.own, "notes");
+        let seen = |f: &Item| w.ann(|db, a| item(db, a, &f.id)).map(|i| (i.content_rev, i.meta_rev)).unwrap();
+        w.db.run_blocking(|db| Ok(db::restored(db)?)).unwrap();
+        assert_eq!(seen(&file), (file.content_rev, file.meta_rev));
+        let edit = w.put(&w.ann, 11, over(&file, file.content_rev)).unwrap();
+        assert!(edit.conflict_copy.is_none(), "nobody else changed it");
+        assert!(edit.item.content_rev > 1 << 52);
+        // A backup of the restored database is restored in turn.
+        let later = w.file(&w.own, "later");
+        w.db.run_blocking(|db| Ok(db::restored(db)?)).unwrap();
+        assert_eq!(seen(&edit.item), (edit.item.content_rev, edit.item.meta_rev));
+        assert_eq!(seen(&later), (later.content_rev, later.meta_rev));
+    }
+
+    #[test]
+    fn offline_write_from_another_restore_becomes_a_conflict() {
+        let w = World::new();
+        let file = w.file(&w.own, "notes");
+        // Run the same first operation twice from an identical snapshot.
+        let first = w.db.run_blocking(|db| {
+            db.execute_batch("SAVEPOINT branch")?;
+            db::restored(db)?;
+            let a = Access::of(db, &w.ann)?;
+            let new = NewObject { id: new_id(), size: 12, hash: None };
+            uploaded(db, &w.ann, &new)?;
+            let base = item(db, &a, &file.id)?.content_rev;
+            let saved = commit(db, &a, &w.ann, &new_id(), &Contents::of_file(new), &over(&file, base), 3)?;
+            db.execute_batch("ROLLBACK TO branch; RELEASE branch")?;
+            db::restored(db)?;
+            Ok(saved.item.content_rev)
+        }).unwrap();
+        let base = w.ann(|db, a| item(db, a, &file.id)).unwrap().content_rev;
+        let second = w.put(&w.ann, 13, over(&file, base)).unwrap().item;
+        assert_ne!(first, second.content_rev);
+        let offline = w.put(&w.ann, 14, over(&file, first)).unwrap();
+        assert_eq!(offline.item.content_rev, second.content_rev);
+        assert_eq!(offline.conflict_copy.unwrap().size, 14);
+    }
+
+    #[test]
     fn versions_are_kept_restored_and_pruned() {
         let w = World::new();
         let file = w.file(&w.own, "f");
@@ -2124,6 +2228,89 @@ mod tests {
     }
 
     #[test]
+    fn replace_checks_the_item_name_and_both_revisions() {
+        let w = World::new();
+        let a = w.file(&w.team, "notes");
+        let replace = |seen: &Item| Commit {
+            on_conflict: OnConflict::Replace,
+            replacing: Some(seen.id.clone()),
+            base: Some(seen.content_rev),
+            seen: Some(seen.meta_rev),
+            ..at(&w.team, "notes")
+        };
+        let newer = w.put(&w.bob, 20, over(&a, a.content_rev)).unwrap().item;
+        assert!(matches!(w.put(&w.ann, 1, replace(&a)), Err(Error::NameTaken(_))));
+        let rename = |name: &str| w.bob(|db, x| update(db, x, &a.id, &Patch { name: Some(name.into()), ..Patch::default() })).unwrap();
+        rename("Notes");
+        assert!(matches!(w.put(&w.ann, 1, replace(&newer)), Err(Error::NameTaken(_))));
+        rename("moved");
+        assert!(matches!(w.put(&w.ann, 1, replace(&newer)), Err(Error::Changed)));
+        let other = w.file(&w.team, "notes");
+        assert!(matches!(w.put(&w.ann, 1, replace(&newer)), Err(Error::NameTaken(_))));
+        assert_eq!(w.ann(|db, x| item(db, x, &other.id)).unwrap().content_rev, other.content_rev);
+        let done = w.put(&w.ann, 1, replace(&other)).unwrap().item;
+        assert_eq!((done.id, done.size), (other.id, 1));
+    }
+
+    #[test]
+    fn patches_cannot_trash_a_new_save_or_overwrite_another_link_target() {
+        let w = World::new();
+        let file = w.file(&w.team, "notes");
+        let observed = |i: &Item| Patch { base: Some(i.content_rev), seen: Some(i.meta_rev), ..Patch::default() };
+        w.put(&w.bob, 20, over(&file, file.content_rev)).unwrap();
+        let trash = Patch { trashed: Some(true), ..observed(&file) };
+        assert!(matches!(w.ann(|db, x| update(db, x, &file.id, &trash)), Err(Error::Changed)));
+        let link = w.ann(|db, x| create_link(db, x, &w.team, "link", "a", &Details::default())).unwrap();
+        let retarget = |to: &str| Patch { target: Some(to.into()), ..observed(&link) };
+        w.bob(|db, x| update(db, x, &link.id, &retarget("b"))).unwrap();
+        assert!(matches!(w.ann(|db, x| update(db, x, &link.id, &retarget("c"))), Err(Error::Changed)));
+        assert_eq!(w.ann(|db, x| item(db, x, &link.id)).unwrap().target.as_deref(), Some("b"));
+        assert_eq!(w.names(&w.team).len(), 2);
+    }
+
+    #[test]
+    fn stale_child_delete_should_be_recoverable() {
+        let w = World::new();
+        let folder = w.folder(&w.own, "Reports");
+        let file = w.file(&folder.id, "notes");
+        let change = |yes| w.ann(|db, a| update(db, a, &folder.id, &trashed(yes))).unwrap();
+        let first = change(true);
+        let remove = |i: &Item, seen| w.ann(|db, a| delete(db, a, &i.id, Some(i.content_rev), seen, false)).unwrap().1;
+        for _ in 0..2 {
+            assert_eq!(remove(&file, Some(file.meta_rev)), Deleted::Before);
+        }
+        change(false);
+        assert_eq!(w.names(&folder.id), ["notes"]);
+        let second = change(true);
+        assert_eq!(remove(&first, None), Deleted::Before);
+        assert_eq!(remove(&first, Some(first.meta_rev)), Deleted::Before);
+        assert_eq!(remove(&second, Some(second.meta_rev)), Deleted::ForGood);
+    }
+
+    #[test]
+    fn replay_should_identify_committed_revision() {
+        let w = World::new();
+        let file = w.file(&w.team, "notes");
+        let saved = w.put_as(&w.ann, "retry", "first", 5, over(&file, file.content_rev)).unwrap().item;
+        let replay = || w.ann(|db, a| answered(db, a, "retry")).unwrap().unwrap();
+        w.bob(|db, a| update(db, a, &file.id, &Patch { name: Some("next".into()), ..Patch::default() })).unwrap();
+        assert!(!replay().refresh);
+        assert_eq!(replay().item.name, "next");
+        let later = w.put(&w.bob, 6, over(&saved, saved.content_rev)).unwrap().item;
+        let receipt = replay();
+        assert!(receipt.refresh);
+        assert_eq!(receipt.item.content_rev, saved.content_rev);
+        assert_eq!((receipt.item.hash, receipt.item.size), (saved.hash, 5));
+        let next = w.put(&w.ann, 7, over(&file, receipt.item.content_rev)).unwrap();
+        assert!(next.conflict_copy.is_some());
+        assert_eq!(next.item.content_rev, later.content_rev);
+        w.ann(|db, a| update(db, a, &file.id, &trashed(true))).unwrap();
+        assert!(replay().item.trashed.is_some());
+        w.ann(|db, a| delete(db, a, &file.id, None, None, true)).unwrap();
+        assert!(matches!(w.ann(|db, a| answered(db, a, "retry")), Err(Error::NotFound)));
+    }
+
+    #[test]
     fn deleting_at_once_leaves_a_way_back() {
         let w = World::new();
         let long_ago = || _ = w.db.run_blocking(|tx| Ok(tx.execute("UPDATE places SET since = 1", ())?)).unwrap();
@@ -2131,7 +2318,7 @@ mod tests {
         let (old, passing) = (w.file(&folder.id, "old"), w.file(&w.team, "passing"));
         let since = w.ann(cursor).unwrap();
         let gone = |item: &Item| w.ann(|db, a| delete(db, a, &item.id, None, None, false)).unwrap().1;
-        assert_eq!(gone(&passing), Deleted::ForGood);
+        assert_eq!(gone(&passing), Deleted::Quietly);
         // Bob adds to the folder, which Ann's Mac hasn't heard of.
         let new = w.put(&w.bob, 1, at(&folder.id, "new")).unwrap().item;
         assert_eq!(gone(&folder), Deleted::Quietly);
@@ -2144,7 +2331,7 @@ mod tests {
         expected.sort();
         assert_eq!(deleted, expected);
         assert!(w.ann(|db, a| item(db, a, &folder.id)).unwrap().hidden);
-        assert_eq!(w.bob(all_trash).unwrap().len(), 1);
+        assert_eq!(w.bob(all_trash).unwrap().len(), 2);
         w.bob(|db, a| update(db, a, &folder.id, &trashed(false))).unwrap();
         assert_eq!(w.names(&folder.id), ["new", "old"]);
         // One file of some age, and one with other contents by now.
@@ -2190,6 +2377,28 @@ mod tests {
         w.ann(|db, x| update(db, x, &a.id, &trashed(true))).unwrap();
         let saved = w.put(&w.ann, 30, Commit { trashed: true, ..over(&a, w.ann(|db, x| item(db, x, &a.id)).unwrap().content_rev) }).unwrap();
         assert!(saved.item.trashed.is_some() && saved.item.size == 30);
+    }
+
+    #[test]
+    fn immediate_deletes_are_recoverable_across_the_alert_threshold() {
+        let w = World::new();
+        let folder = w.folder(&w.own, "fresh");
+        let files: Vec<_> = (1..=501).map(|i| w.file(&folder.id, &i.to_string())).collect();
+        w.ann(|db, a| {
+            for (i, file) in files.iter().enumerate() {
+                assert_eq!(delete(db, a, &file.id, Some(file.content_rev), Some(file.meta_rev), false)?.1, Deleted::Quietly);
+                if i >= 498 {
+                    assert_eq!(deletions(db, a, 0)?.files, i + 1);
+                }
+            }
+            assert_eq!(undo_deletions(db, a, 0, None)?, 501);
+            db.execute("UPDATE places SET since = 1", ())?;
+            assert_eq!(delete(db, a, &folder.id, None, None, false)?.1, Deleted::Quietly);
+            assert_eq!(deletions(db, a, 0)?.files, 501);
+            assert_eq!(undo_deletions(db, a, 0, None)?, 1);
+            Ok(())
+        }).unwrap();
+        assert_eq!(w.ann(|db, a| children(db, a, &folder.id, None, 502)).unwrap().items.len(), 501);
     }
 
     #[test]

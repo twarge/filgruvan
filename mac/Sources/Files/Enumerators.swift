@@ -3,9 +3,11 @@ import FileProvider
 /// Lists a folder, the spaces, or the trash.
 final class FolderEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
     private let server: Server
+    private let place: String
     private let container: NSFileProviderItemIdentifier
 
-    init(_ server: Server, _ container: NSFileProviderItemIdentifier) {
+    init(_ server: Server, _ container: NSFileProviderItemIdentifier, place: String = "") {
+        self.place = place
         (self.server, self.container) = (server, container)
     }
 
@@ -16,7 +18,7 @@ final class FolderEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
         Task {
             do {
                 let page = try await list(from: page, limit: observer.value.suggestedPageSize ?? 500)
-                observer.value.didEnumerate(page.items.map(FileItem.init))
+                observer.value.didEnumerate(page.items.map { FileItem($0, place: self.place) })
                 observer.value.finishEnumerating(upTo: page.next.map { NSFileProviderPage(Data($0.utf8)) })
             } catch {
                 observer.value.finishEnumeratingWithError(providerError(error))
@@ -49,8 +51,24 @@ final class FolderEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
     }
 }
 
-/// The server uses one change sequence across all folders, so its cursor
-/// doubles as the File Provider sync anchor.
+/// Legacy anchors contain only a server cursor. Local changes attach a
+/// receipt that comes back only after the system accepts the page.
+struct ChangeAnchor {
+    let cursor: String
+    let receipt: String?
+
+    init(_ anchor: NSFileProviderSyncAnchor) {
+        let fields = String(decoding: anchor.rawValue, as: UTF8.self).split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        cursor = String(fields[0])
+        receipt = fields.count == 2 ? String(fields[1]) : nil
+    }
+
+    static func make(_ cursor: String, _ receipt: String?) -> NSFileProviderSyncAnchor {
+        let value = cursor + (receipt.map { "\n" + $0 } ?? "")
+        return NSFileProviderSyncAnchor(Data(value.utf8))
+    }
+}
+
 final class ChangeEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
     private let server: Server
     private let place: String
@@ -72,13 +90,18 @@ final class ChangeEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
         let observer = Handed(observer)
         Task {
             do {
-                let since = String(decoding: anchor.rawValue, as: UTF8.self)
-                let changes = try await server.call("GET", "/api/changes", query: ["since": since], as: Changes.self)
-                let changed = changes.changed + (try await decidedHere(besides: Set(changes.changed.map(\.id))))
-                if !changed.isEmpty { observer.value.didUpdate(changed.map { FileItem($0, here) }) }
+                let since = ChangeAnchor(anchor)
+                here.acknowledge(since.receipt, in: place)
+                var server = server
+                if !place.isEmpty { server.keepsApart = here.isApart(place) }
+                let changes = try await server.call("GET", "/api/changes", query: ["since": since.cursor], as: Changes.self)
+                let offer = here.offer(in: place)
+                let known = Set(changes.changed.map(\.id)).union(changes.deleted)
+                let changed = changes.changed + (try await decidedHere(offer.ids.subtracting(known), server))
+                if !changed.isEmpty { observer.value.didUpdate(changed.map { FileItem($0, here, place: place) }) }
                 if !changes.deleted.isEmpty { observer.value.didDeleteItems(withIdentifiers: changes.deleted.map { .init($0) }) }
-                let reached = NSFileProviderSyncAnchor(Data(changes.cursor.utf8))
-                observer.value.finishEnumeratingChanges(upTo: reached, moreComing: changes.more)
+                let reached = ChangeAnchor.make(changes.cursor, offer.receipt)
+                observer.value.finishEnumeratingChanges(upTo: reached, moreComing: changes.more || offer.receipt != nil)
             } catch {
                 // The server was restored from a backup, or this Mac was away
                 // very long. The system stops asking for changes after this
@@ -93,15 +116,13 @@ final class ChangeEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
     }
 
     /// Items that only this Mac treats in another way than before.
-    private func decidedHere(besides known: Set<String>) async throws -> [Item] {
-        let untold = here.untold(in: place)
+    private func decidedHere(_ ids: Set<String>, _ server: Server) async throws -> [Item] {
         var items: [Item] = []
-        for id in untold.subtracting(known) {
+        for id in ids {
             do {
                 items.append(try await server.visible(id))
             } catch where (error as? Problem)?.code == "not_found" || (error as? NSFileProviderError)?.code == .noSuchItem {}
         }
-        here.tell(untold, in: place)
         return items
     }
 
@@ -122,17 +143,18 @@ final class SearchEnumerator: NSObject, NSFileProviderSearchEnumerator {
     private let text: String
     private var task: Task<Void, Never>?
 
-    init(_ server: Server, _ text: String) { (self.server, self.text) = (server, text) }
+    private let place: String
+    init(_ server: Server, _ text: String, place: String = "") { (self.server, self.text, self.place) = (server, text, place) }
 
     func invalidate() { task?.cancel() }
 
     func enumerateSearchResults(for observer: any NSFileProviderSearchEnumerationObserver, startingAt page: NSFileProviderPage?) {
-        let (observer, server, text) = (Handed(observer), server, text)
+        let (observer, server, text, place) = (Handed(observer), server, text, place)
         task = Task {
             do {
                 let found = try await server.call("GET", "/api/search", query: ["q": text], as: [Item].self)
                 let most = observer.value.maximumNumberOfResultsPerPage
-                observer.value.didEnumerate(found.prefix(most).map(FileItem.init))
+                observer.value.didEnumerate(found.prefix(most).map { FileItem($0, place: place) })
                 observer.value.finishEnumerating(upTo: nil)
             } catch {
                 observer.value.finishEnumeratingWithError(providerError(error))

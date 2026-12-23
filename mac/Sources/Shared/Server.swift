@@ -201,14 +201,31 @@ struct Server: Sendable {
         }
     }
 
+    /// Does what sends and finishes an upload, and all of it anew if the server
+    /// found that it lost some. An error would leave it to the system, which
+    /// may not try again before the next connection.
+    func sendingAgain<Answer>(_ progress: Progress, _ work: () async throws -> Answer) async throws -> Answer {
+        for _ in 0..<2 {
+            do {
+                return try await work()
+            } catch let problem as Problem where problem.isLostUpload {
+                progress.completedUnitCount = 0
+            }
+        }
+        return try await work()
+    }
+
     /// Sends contents that something larger will refer to. They stay a few
     /// days if nothing does.
     func uploadWhole(_ file: URL, _ size: Int64) async throws -> (id: String, hash: String?) {
         struct Answer: Decodable, Sendable { let id: String, hash: String? }
         guard size <= Self.partSize else {
-            let id = try await upload(file, progress: Progress())
-            let done = try await Self.patiently { try await call("POST", "/api/uploads/\(id)/finish", as: Answer.self) }
-            return (done.id, done.hash)
+            let progress = Progress()
+            return try await sendingAgain(progress) {
+                let id = try await upload(file, progress: progress)
+                let done = try await Self.patiently { try await call("POST", "/api/uploads/\(id)/finish", as: Answer.self) }
+                return (done.id, done.hash)
+            }
         }
         return try await uploadWhole(Data(contentsOf: file))
     }

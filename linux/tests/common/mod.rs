@@ -191,8 +191,7 @@ impl World {
         fs::copy(backup, config.database()).unwrap();
         let lock = Lock::take(&config).unwrap();
         let new = Self::start(dir, self.idp.clone(), config, lock).await;
-        new.sql("UPDATE meta SET value = hex(randomblob(16)) WHERE key = 'epoch';
-                 UPDATE meta SET value = value + (1 << 32) WHERE key = 'seq'; DELETE FROM views;").await;
+        new.app.db.run(|tx| Ok(filgruvan::db::restored(tx)?)).await.unwrap();
         new
     }
 
@@ -280,7 +279,9 @@ impl Elsewhere {
     }
 
     pub async fn remove(&self, path: &str) {
-        self.server.update(&self.at(path).await.id, &json!({ "trashed": true })).await.unwrap();
+        let item = self.at(path).await;
+        let patch = json!({ "trashed": true, "base": item.content_rev, "seen": item.meta_rev });
+        self.server.update(&item.id, &patch).await.unwrap();
     }
 
     pub async fn read(&self, item: &Item) -> Vec<u8> {

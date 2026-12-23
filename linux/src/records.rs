@@ -256,6 +256,7 @@ impl Records {
     // MARK: Synced
 
     pub fn note(&mut self, synced: Synced) -> Result<()> {
+        tracing::trace!("note {} in {:?}: {:?} as {:?}, revision {}, inode {}", synced.id, synced.parent, synced.name, synced.served, synced.rev, synced.inode);
         self.db.prepare_cached("INSERT OR REPLACE INTO synced VALUES (?1, ?2)")?.execute([&synced.id, &text(&synced)])?;
         self.synced.insert(synced.id.clone(), Arc::new(synced));
         Ok(())
@@ -270,6 +271,7 @@ impl Records {
     }
 
     pub fn forget(&mut self, id: &str) -> Result<()> {
+        tracing::trace!("forget {id}");
         self.db.prepare_cached("DELETE FROM synced WHERE id = ?1")?.execute([id])?;
         self.synced.remove(id);
         Ok(())

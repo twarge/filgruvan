@@ -4,7 +4,7 @@ use crate::{
     crypto::{self, PART},
     disk::{self, Look, Opened, complete, with_execution},
     error::{Error, Refusal, Result},
-    item::{Item, Kind},
+    item::{Committed, Item, Kind},
     names, package,
     records::{Kept, Synced, Upload},
     sync::Work,
@@ -357,7 +357,7 @@ async fn commit(work: &Work, job: &Job, upload: Upload) -> Result<()> {
         body["fork"] = json!(send_bytes(work, fork).await?.0);
     }
     let done = match work.server.commit(&upload.upload, &body).await {
-        Err(Error::Refused(r)) if ["upload_gone", "name_taken", "not_found", "forbidden", "invalid"].contains(&r.code.as_str()) => {
+        Err(Error::Refused(r)) if ["upload_gone", "part_damaged", "changed", "name_taken", "not_found", "forbidden", "invalid"].contains(&r.code.as_str()) => {
             let mut records = work.records();
             records.end_upload(&key)?;
             if let Some(was) = job.was.as_ref().filter(|_| r.code == "not_found") {
@@ -368,6 +368,7 @@ async fn commit(work: &Work, job: &Job, upload: Upload) -> Result<()> {
         }
         done => done?,
     };
+    let there = as_it_is_now(work, &done).await?;
     // It may have been changed since, both here and there. So what is noted is
     // what was sent, and not what is there now.
     let sent = Look {
@@ -391,7 +392,7 @@ async fn commit(work: &Work, job: &Job, upload: Upload) -> Result<()> {
             let mut records = work.records();
             records.note(now.clone())?;
             records.forget(&done.item.id)?;
-            records.learn(vec![done.item, copy.clone()], &[], &[], None)?;
+            records.learn(there.into_iter().chain([copy.clone()]).collect(), &[], &[], None)?;
             records.end_upload(&key)?;
         }
         let look = job.look.as_ref().ok_or(Error::Moved)?;
@@ -413,8 +414,19 @@ async fn commit(work: &Work, job: &Job, upload: Upload) -> Result<()> {
     }
     let mut records = work.records();
     records.note(now)?;
-    records.learn(vec![item], &[], &[], None)?;
+    records.learn(there.into_iter().collect(), &[], &[], None)?;
     records.end_upload(&key)
+}
+
+/// The item that something was just saved as.
+pub async fn as_it_is_now(work: &Work, done: &Committed) -> Result<Option<Item>> {
+    if !done.refresh {
+        return Ok(Some(done.item.clone()));
+    }
+    match work.server.item(&done.item.id).await {
+        Err(e) if e.is("not_found") => Ok(None),
+        item => item.map(Some),
+    }
 }
 
 async fn read_all(work: &Work, path: &str) -> Result<Bytes> {

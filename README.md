@@ -1,5 +1,7 @@
 # Filgruvan
 
+[User handbook and sync internals](docs/guide.md) · [Server operations](docs/operations.md) · [Correctness review](docs/correctness-review.md)
+
 Filgruvan syncs files across your Macs and Linux computers and gives you a web
 interface to the same folders. Run the server on a Mac or Linux machine and store the encrypted
 files on a UniFi NAS.
@@ -71,6 +73,8 @@ Module validation doesn't certify Filgruvan as a product.
 
 ## Set up a server
 
+For an existing installation, read the [upgrade instructions](docs/operations.md#upgrading-from-the-reviewed-build) before switching versions.
+
 For AWS, give an agent with access to your account the
 [AWS deployment guide](deploy/aws/README.md).
 
@@ -90,7 +94,8 @@ the same machine. Each hostname needs a certificate your Macs trust.
 
 ### 2. Configure Pocket ID
 
-Copy `deploy/pocket-id`, fill in `.env` and put the certificate in `tls/`.
+Copy `deploy/pocket-id`, copy `.env.example` to `.env`, fill it in and put the
+certificate in `tls/`.
 On Linux, give the container user (UID 65532) ownership of `data/` and `tls/`.
 
 Run `docker compose up -d` and immediately open `https://id.example.com:1411`.
@@ -329,9 +334,10 @@ also ends the keeping on your other Macs. They leave the files in place until
 they need the space. Used on something inside a kept folder, it makes an
 exception for that.
 
-- **Small disks.** If less than 10% of the disk or 20 GB would stay free, a Mac
-  asks first. The account window then lists the folders with a switch for each,
-  for this Mac only, and does so for as long as one of them is off.
+- **Small disks.** Before accepting a new choice automatically, Filer looks at
+  what is still to be downloaded and aims to leave at least 10% of the disk or
+  20 GB free, whichever is larger. If it doesn’t fit, use the switches in the
+  account window to decide what to keep on this Mac.
 - **Time.** macOS decides when to download. It usually starts within a minute or
   two, but can wait longer on a busy Mac. Open the folder to get it at once.
 - **Finder's *Download Now*** gets files for this Mac and keeps nothing.
@@ -383,17 +389,16 @@ contents and leaves newer additions in place.
 | --- | --- |
 | You edited a file | Saves the old contents as a new version |
 | You deleted an item | Moves it out of the Trash |
-| You moved an item | Creates a copy in its original location |
+| You renamed or moved an item | Creates a copy in its original location and leaves the current item in place |
 
 By default, Filgruvan keeps 50 versions per file and holds items in the Trash
 for 30 days. Deleting a file in Finder moves it to the Trash on every device.
 Deleting an item from the Trash removes it permanently.
 
-If you use `rm` or *Delete Immediately*, check the Trash on the web. It keeps
-those items for 30 days unless they were less than ten minutes old when
-deleted. In a shared space, all members can see who deleted each item.
-If you delete 500 or more files at once, the Mac asks you to confirm and
-offers to restore them.
+If you use `rm` or *Delete Immediately*, look in the Trash on the web.
+This includes new files and empty folders. In a shared space, members can
+see who deleted each item. The Mac can offer to undo 500 or more recoverable
+deletions after they happen. Emptying the Trash still removes items permanently.
 
 For changes made before the server supported folder history, you can recover
 older file contents, but Filgruvan has no record of moves or renames.
@@ -412,12 +417,10 @@ History shares the NAS with your files, so keep a separate backup.
 
 ### Recover from a server disk failure
 
-Reinstall the server with the same settings and your saved master key.
-Run `filgruvan restore` to recover the database from the latest hourly backup.
-
-Macs upload newer local changes and keep both versions of conflicting files.
-Files deleted since the backup reappear. Each Mac syncs folders you open
-immediately and catches up on the rest as macOS schedules background work.
+Follow the [server recovery procedure](docs/operations.md#restore-a-server).
+Preserve unsent changes before reconnecting devices. Recovery requires the
+matching master key, database backup and stored file objects. Verify the
+restored data before resuming sync.
 
 ## Limitations
 

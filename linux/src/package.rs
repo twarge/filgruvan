@@ -207,16 +207,17 @@ async fn send(work: &Work, job: &Job, look: &Look, tree: String, mut entries: Ve
         }
         done => done?,
     };
-    if let Some(copy) = done.conflict_copy {
+    if let Some(copy) = &done.conflict_copy {
+        let there = transfer::as_it_is_now(work, &done).await?;
         let list = manifest(work, &copy.id).await?;
-        let mut now = Synced::new(&copy, &copy.name, look);
+        let mut now = Synced::new(copy, &copy.name, look);
         (now.tree, now.manifest) = (Some(tree), serde_json::to_string(&list.entries).ok());
         now.parent = Some(job.folder.clone());
         {
             let mut records = work.records();
             records.note(now)?;
             records.forget(&done.item.id)?;
-            records.learn(vec![done.item, copy.clone()], &[], &[], None)?;
+            records.learn(there.into_iter().chain([copy.clone()]).collect(), &[], &[], None)?;
             records.end_upload(&key)?;
         }
         return work.disk.rename(&job.path, look, &job.path.with_file_name(&copy.name)).map(drop);

@@ -18,7 +18,7 @@
 //! directories. The server checks `STORE.json` before every commit.
 
 use crate::{
-    crypto::{Key, OVERHEAD, WRAPPED, new_id, unhex},
+    crypto::{Key, OVERHEAD, WRAPPED, new_id, sha256, unhex},
     keys::MasterKeys,
 };
 use serde::{Deserialize, Serialize};
@@ -387,6 +387,23 @@ impl Object {
         assert!(index < chunks(self.size) && plain.len() == chunk_len(self.size, index), "a chunk of the wrong length");
         let sealed = self.key.seal(&self.context(index), plain);
         Ok(self.file.write_all_at(&sealed, HEADER as u64 + index * SEALED_CHUNK)?)
+    }
+
+    /// A receipt can survive a server restart. Flush its bytes before
+    /// recording it, including the header on the first part.
+    pub fn write_part(&self, index: u64, plain: &[u8]) -> Result<()> {
+        self.write_chunk(index, plain)?;
+        sync(&self.file)?;
+        Ok(())
+    }
+
+    /// An interrupted write may leave a hole in a full-length object.
+    pub fn matches_part(&self, index: u64, hash: &[u8]) -> Result<bool> {
+        match self.read_chunk(index) {
+            Ok(bytes) => Ok(sha256(&bytes) == hash),
+            Err(StoreError::Damaged(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn read_chunk(&self, index: u64) -> Result<Vec<u8>> {

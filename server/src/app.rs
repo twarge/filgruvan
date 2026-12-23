@@ -11,7 +11,7 @@ use crate::{
     store::{Store, StoreError},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     sync::{Arc, Mutex},
     time::Duration,
@@ -30,6 +30,9 @@ pub struct Inner {
     pub started: i64,
     /// Held for reading while a part is written, for writing by a commit.
     uploads: Mutex<HashMap<String, Arc<RwLock<()>>>>,
+    /// The parts of unfinished uploads that were read back since the server
+    /// started, and were as sent.
+    checked: Mutex<HashMap<String, HashSet<u64>>>,
     /// Keeps a NAS that has stopped answering from using up every thread.
     io: Arc<Semaphore>,
     _lock: Lock,
@@ -94,6 +97,7 @@ pub fn start(config: Config, lock: Lock) -> std::result::Result<App, String> {
         crypto,
         started: now(),
         uploads: Mutex::default(),
+        checked: Mutex::default(),
         io: Arc::new(Semaphore::new(32)),
         config,
         _lock: lock,
@@ -130,6 +134,20 @@ impl Inner {
 
     pub fn forget_upload_lock(&self, id: &str) {
         self.uploads.lock().unwrap().remove(id);
+        self.forget_checks(id);
+    }
+
+    pub fn note_checked(&self, id: &str, part: u64) {
+        self.checked.lock().unwrap().entry(id.to_owned()).or_default().insert(part);
+    }
+
+    pub fn is_checked(&self, id: &str, part: u64) -> bool {
+        self.checked.lock().unwrap().get(id).is_some_and(|parts| parts.contains(&part))
+    }
+
+    /// As a restart does.
+    pub fn forget_checks(&self, id: &str) {
+        self.checked.lock().unwrap().remove(id);
     }
 
     /// Copies the database to the NAS, encrypted.

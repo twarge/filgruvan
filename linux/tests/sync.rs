@@ -3,6 +3,7 @@
 mod common;
 
 use common::{Computer, Elsewhere, World};
+use filer::item::Item;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 use url::Url;
 
@@ -477,6 +478,69 @@ async fn links_lead_nowhere() {
     assert_eq!(fs::read(outside.join("secret")).unwrap(), b"s");
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
     assert!(Path::new(&there.at("in").await.target.unwrap()).is_absolute());
+}
+
+/// Deleted here, while someone moved it away and put another in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn deletes_what_another_has_replaced() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    there.folder("To").await;
+    there.write("To/one", "one").await;
+    there.write("two", "two").await;
+    let mut a = world.computer("Ann").await;
+    a.sync_well().await;
+    there.mv("To/one", "moved").await;
+    there.mv("two", "To/one").await;
+    fs::remove_file(a.at("To/one")).unwrap();
+    a.sync_well().await;
+    assert_eq!(a.read("To/one"), "two");
+    assert_eq!(a.tree(), there.tree().await);
+    assert_eq!(a.tree().len(), 2, "{:?}", a.tree());
+}
+
+/// The server only takes a deletion of what was seen. One that is refused is
+/// looked at anew.
+#[tokio::test(flavor = "multi_thread")]
+async fn deletes_only_what_it_has_seen() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    let mut a = world.computer("Ann").await;
+    a.sync_well().await;
+    a.write("old", "old");
+    std::os::unix::fs::symlink("one", a.at("link")).unwrap();
+    a.sync_well().await;
+    {
+        // As if someone had changed both in the last moment.
+        let mut records = a.engine.as_ref().unwrap().work.records();
+        let seen: Vec<_> = records.items.values().filter(|item| ["old", "link"].contains(&item.name.as_str())).map(|item| Item::clone(item)).collect();
+        assert_eq!(seen.len(), 2);
+        records.learn(seen.into_iter().map(|item| Item { meta_rev: item.meta_rev - 1, ..item }).collect(), &[], &[], None).unwrap();
+    }
+    fs::remove_file(a.at("old")).unwrap();
+    fs::remove_file(a.at("link")).unwrap();
+    std::os::unix::fs::symlink("two", a.at("link")).unwrap();
+    a.sync_well().await;
+    assert!(there.find("old").await.is_none());
+    assert_eq!(there.at("link").await.target.as_deref(), Some("two"));
+}
+
+/// Renamed here and moved there, to where the new name is taken.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_counts_more_than_a_new_name() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    there.folder("From").await;
+    there.folder("To").await;
+    there.write("From/plan", "plan").await;
+    there.write("To/new", "another").await;
+    let mut a = world.computer("Ann").await;
+    a.sync_well().await;
+    there.mv("From/plan", "To/plan").await;
+    a.mv("From/plan", "From/new");
+    a.sync_well().await;
+    assert_eq!((a.read("To/plan"), a.read("To/new")), ("plan".into(), "another".into()));
+    assert_eq!(a.tree(), there.tree().await);
 }
 
 /// Each goes into the other, on two sides at once. Neither may vanish.

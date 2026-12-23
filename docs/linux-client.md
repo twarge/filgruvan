@@ -180,7 +180,7 @@ Each step checks once more, right before it acts, that things are as it thinks. 
 | A program writes on into a file that was just replaced | The old file is kept aside for a minute. If it changes there, it comes back as a conflicted copy |
 | A crash or lost connection | Each step either happened or didn't. Large uploads and downloads go on where they were. A commit whose answer was lost is asked about again, and the server gives the same answer |
 | Many deletions at once | From 500 files on, they wait until someone says `filer delete`, or `filer put-back` to fetch them again. The Mac asks afterwards; a computer that nobody looks at should ask before |
-| Server restored from a backup | Its change number jumps by 2³² then. Files that it lost are sent again, and newer ones here replace older ones there |
+| Server restored from a backup | The first part of its change number is another one then. Files that it lost are sent again, and newer ones here replace older ones there |
 | Session ended by the server | Files that are on the server are removed here. What was never sent goes to `~/Filer - Not Sent 2026-12-23` |
 | `Readme` and `README` in one folder | Two files on Linux, one name to a Mac. The second stays here and `filer status` says so. It is never renamed by itself |
 | Unicode | The server has one form of `é`, the disk may have the other. Both names are remembered, and none is changed |

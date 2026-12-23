@@ -246,11 +246,6 @@ fn with_mark(name: &str, id: &str) -> String {
     names::fit(name, &format!("~{id}"))
 }
 
-/// The number in a cursor. It only grows, and jumps when a server is restored.
-fn number(cursor: &str) -> i64 {
-    cursor.split('-').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0)
-}
-
 impl Engine {
     /// `folder` is what the folder on the disk is known by.
     pub fn new(server: Server, disk: Disk, records: Records, folder: String, person: String, settings: Settings) -> Self {
@@ -421,15 +416,24 @@ impl Engine {
         let items: Items = tops.items.into_iter().chain(below).map(|item| (item.id.clone(), Arc::new(item))).collect();
         {
             let mut records = self.work.records();
-            // A server that was restored from a backup counts on from 2^32
-            // further, so that nobody takes its new numbers for old ones.
-            if let Some(last) = last.map(|last| number(&last)).filter(|last| number(&cursor) - last >= 1 << 31) {
+            // The first part of a cursor changes when the server is restored
+            // from a backup.
+            if last.is_some_and(|last| last.split('-').next() != cursor.split('-').next()) {
                 tracing::warn!("the server was restored from a backup: comparing everything");
-                reconsider(&mut records, &items, last)?;
+                reconsider(&mut records, &items)?;
             }
             records.learn_all(items, &cursor)?;
         }
         Box::pin(self.pull()).await
+    }
+
+    /// For what turns out not to be as it was thought to be.
+    async fn ask_about(&mut self, id: &str) -> Result<()> {
+        match self.work.server.item(id).await {
+            // The next round hears of that.
+            Err(e) if e.is("not_found") => Ok(()),
+            item => self.work.records().learn(vec![item?], &[], &[], None),
+        }
     }
 
     // MARK: Old versions
@@ -645,6 +649,13 @@ impl Engine {
         let item = if is_new {
             match self.work.server.update(&id, &patch).await {
                 Err(Error::Refused(r)) if r.code == "name_taken" => {
+                    if patch.get("parent").is_none() && item.parent.as_ref() != Some(&parent) {
+                        // Someone moved it to where this name is taken. Only
+                        // one of the two can be had, and that is the move.
+                        // Without the name that the server has, `follow` does it.
+                        self.work.records().note(Synced { name, served: String::new(), ..Synced::clone(&was) })?;
+                        return Ok(Step::Stop);
+                    }
                     let taken = r.item.map(|item| item.id).or_else(|| view.named(&parent, &name).map(|item| item.id.clone()));
                     let taken = taken.unwrap_or_default();
                     if view.synced.contains_key(&taken) {
@@ -730,7 +741,13 @@ impl Engine {
         }
         now.target = Some(target.clone());
         if item.target.as_ref() != Some(&target) {
-            match self.work.server.update(&item.id, &json!({ "target": target })).await {
+            // The server refuses if someone was faster.
+            let patch = json!({ "target": target, "base": item.content_rev, "seen": item.meta_rev });
+            match self.work.server.update(&item.id, &patch).await {
+                Err(e) if e.is("changed") => {
+                    self.ask_about(&item.id).await?;
+                    return Ok(Step::Stop);
+                }
                 Err(e) if e.is("forbidden") => {
                     self.recover(&node.path, &node.look)?;
                     self.forget(std::slice::from_ref(&item.id))?;
@@ -906,12 +923,21 @@ impl Engine {
         let mut progress = !forget.is_empty();
         for id in delete {
             let place = self.place_of(&id).unwrap_or_default();
-            // The very last look. Something else can have its name by now.
-            if self.work.disk.look(&place)?.is_some_and(|look| look.what == view.synced[&id].what()) {
+            // The very last look: it can be back by now. What was seen there
+            // before is another one that has its name.
+            let is_other = |look: &Look| view.seen.nodes.iter().any(|node| node.look.inode == look.inode && node.path == place);
+            if self.work.disk.look(&place)?.is_some_and(|look| look.what == view.synced[&id].what() && !is_other(&look)) {
                 self.again(quiet);
                 continue;
             }
-            match self.work.server.update(&id, &json!({ "trashed": true })).await {
+            // Only what was seen may go. If someone changed it just now, it stays.
+            let item = &view.items[&id];
+            let patch = json!({ "trashed": true, "base": item.content_rev, "seen": item.meta_rev });
+            match self.work.server.update(&id, &patch).await {
+                Err(e) if e.is("changed") => {
+                    self.ask_about(&id).await?;
+                    return Ok(true);
+                }
                 Ok(item) => {
                     self.forget(&view.synced_below(&id).into_iter().filter(|id| missing.contains(id.as_str())).collect::<Vec<_>>())?;
                     self.work.records().learn(vec![item], &[], &[], None)?;
@@ -1400,7 +1426,9 @@ fn below<'a>(view: &'a View, id: &'a str) -> Vec<&'a str> {
 
 /// A restored server has forgotten the latest changes. What it lost is sent
 /// again: nothing that is only here is taken for deleted or old.
-fn reconsider(records: &mut Records, items: &Items, last: i64) -> Result<()> {
+fn reconsider(records: &mut Records, items: &Items) -> Result<()> {
+    /// Revisions since a restore begin here, and follow no order.
+    const SINCE: i64 = 1 << 52;
     for was in records.synced.values().cloned().collect::<Vec<_>>() {
         let Some(item) = items.get(&was.id) else {
             records.forget(&was.id)?;
@@ -1410,10 +1438,10 @@ fn reconsider(records: &mut Records, items: &Items, last: i64) -> Result<()> {
             continue;
         }
         let mut now = Synced::clone(&was);
-        if item.content_rev < was.rev {
+        if item.content_rev < was.rev.min(SINCE) {
             // It has an older version, which this one follows.
             now.rev = item.content_rev;
-        } else if item.content_rev > last {
+        } else if item.content_rev >= SINCE {
             // Someone went on from an older version. Both are kept.
             now.rev = -1;
         } else {

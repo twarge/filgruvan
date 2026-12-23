@@ -21,6 +21,16 @@ private func item(_ change: (inout Item) -> Void = { _ in }) -> Item {
         #expect(read.metaRev == 2 && read.kind == .space && read.parent == nil && read.attributes == nil)
     }
 
+    @Test func aSupersededReceiptRequiresANewDownload() throws {
+        let bytes = try JSONEncoder().encode(item())
+        let decoder = JSONDecoder()
+        for flag in ["", ",\"refresh\":true"] {
+            let json = "{\"item\":\(String(decoding: bytes, as: UTF8.self))\(flag)}"
+            let receipt = try decoder.decode(Committed.self, from: Data(json.utf8))
+            #expect(receipt.needsFetch == !flag.isEmpty)
+        }
+    }
+
     @Test func belongsWhereItIs() {
         #expect(FileItem(item()).parentItemIdentifier.rawValue == "p1")
         #expect(FileItem(item { $0.trashed = 9 }).parentItemIdentifier == .trashContainer)
@@ -247,6 +257,30 @@ private func item(_ change: (inout Item) -> Void = { _ in }) -> Item {
     func speaksTheSystemsLanguage(code: String, expected: NSFileProviderError.Code) {
         let error = providerError(Problem(status: 0, code: code, message: ""))
         #expect(error.domain == NSFileProviderErrorDomain && error.code == expected.rawValue)
+    }
+
+    @Test func sendsAgainWhatTheServerLost() async throws {
+        let server = Server(address: URL(string: "http://localhost:1")!), progress = Progress(totalUnitCount: 4)
+        for (code, most) in [("part_damaged", 3), ("upload_gone", 3), ("invalid", 1)] {
+            var tries = 0
+            await #expect(throws: Problem.self) {
+                try await server.sendingAgain(progress) {
+                    #expect(progress.completedUnitCount == 0, "from the start")
+                    progress.completedUnitCount = 4
+                    tries += 1
+                    throw Problem(status: 409, code: code, message: "")
+                }
+            }
+            #expect(tries == most)
+            progress.completedUnitCount = 0
+        }
+        var tries = 0
+        let answer = try await server.sendingAgain(progress) {
+            tries += 1
+            if tries == 1 { throw Problem(status: 409, code: "part_damaged", message: "") }
+            return "saved"
+        }
+        #expect(answer == "saved" && tries == 2)
     }
 
     @Test func namesWhatIsInTheWay() {

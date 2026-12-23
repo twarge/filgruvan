@@ -7,6 +7,8 @@ struct Copy: Sendable, Equatable {
     let parent: String
     let name: String
     let isFolder: Bool
+    /// None if the system doesn't say.
+    var size: Int64?
 }
 
 /// What is on this Mac of one place in Finder. Behind a protocol, as tests
@@ -64,7 +66,8 @@ struct SystemCopies: Copies {
             copies += updatedItems.map {
                 Copy(
                     id: $0.itemIdentifier.rawValue, parent: $0.parentItemIdentifier.rawValue, name: $0.filename,
-                    isFolder: $0.contentType?.conforms(to: .folder) ?? false)
+                    isFolder: $0.contentType?.conforms(to: .folder) ?? false,
+                    size: $0.documentSize??.int64Value)
             }
         }
 

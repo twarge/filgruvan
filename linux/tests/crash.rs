@@ -11,7 +11,7 @@ use filer::server::Fuse;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -40,7 +40,8 @@ fn all_texts(computer: &Computer) -> BTreeMap<String, usize> {
 /// Syncs all until they have the same.
 async fn agree(computers: &mut [Computer], log: &[String]) {
     for _ in 0..6 {
-        for computer in computers.iter_mut() {
+        for (who, computer) in computers.iter_mut().enumerate() {
+            tracing::info!("at last: sync {who}");
             let done = computer.sync().await;
             assert!(done.problems.is_empty(), "{done:?}\n{}\n{}", log.join("\n"), computer.dump());
         }
@@ -61,6 +62,44 @@ async fn stopped_at_every_step() {
     (0..4).for_each(|first| _ = running.spawn(stopped_at(first)));
     let steps = running.join_all().await;
     assert!(steps.iter().all(|steps| *steps > 40), "only {steps:?} steps");
+}
+
+/// It never heard that its save arrived, and someone has saved since.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_never_came() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    let mut a = world.computer("Ann").await;
+    a.sync_well().await;
+    let mut overtaken = 0;
+    for steps in 0.. {
+        let name = format!("doc{steps}");
+        a.write(&name, "first");
+        a.sync_well().await;
+        a.write(&name, "mine");
+        let fuse = Fuse::after(steps);
+        a.start(fuse.clone());
+        let done = loop {
+            match a.step().await {
+                Ok(done) if done.again.is_some_and(|again| again < Duration::from_secs(1)) => tokio::time::sleep(Duration::from_millis(10)).await,
+                done => break done,
+            }
+        };
+        let arrived = there.read(&there.at(&name).await).await == b"mine";
+        if arrived {
+            overtaken += usize::from(done.is_err());
+            there.write(&name, "theirs").await;
+        }
+        a.start(Fuse::default());
+        a.sync_well().await;
+        assert_eq!(a.read(&name), if arrived { "theirs" } else { "mine" }, "after {steps} steps");
+        assert_eq!(a.tree(), there.tree().await, "after {steps} steps");
+        assert_eq!(a.tree().len() as i64, steps + 1, "nothing was in conflict: {:?}", a.tree());
+        if arrived && !fuse.has_blown() {
+            break;
+        }
+    }
+    assert!(overtaken > 0);
 }
 
 async fn stopped_at(first: i64) -> i64 {
@@ -254,6 +293,7 @@ async fn chaos(seed: u64) {
         let after = all_texts(computer);
         living.retain(|text| after.get(text) >= before.get(text));
         let gone: Vec<_> = tree.iter().filter(|(path, text)| text.starts_with("text-") && computer.tree().get(*path) != Some(text)).collect();
+        tracing::info!("{turn}: {who} {what}");
         log.push(format!("{turn}: {who} {what} {}", if gone.is_empty() { String::new() } else { format!("instead of {gone:?}") }));
         // Sync now and then, and be stopped or cut off now and then.
         if dice.roll(3) == 0 {
@@ -266,7 +306,9 @@ async fn chaos(seed: u64) {
             }
             computers[who].start(fuse);
             tokio::time::sleep(Duration::from_millis(dice.roll(50) as u64)).await;
+            tracing::info!("{turn}: sync {who}");
             let done = computers[who].step().await;
+            tracing::info!("{turn}: sync {who} ends: {:?}", done.as_ref().map(|done| &done.problems));
             log.push(format!("{turn}: sync {who}: {:?}", done.map(|done| done.problems).map_err(|e| e.to_string())));
             line.mend();
             computers[who].start(Fuse::default());
@@ -278,7 +320,23 @@ async fn chaos(seed: u64) {
     assert!(lost.is_empty(), "seed {seed} lost {lost:?}\n{}\n{:#?}", log.join("\n"), computers[0].tree());
 }
 
-/// `FILER_SEEDS=100-200` tries others.
+/// Collects what the client says that it does.
+#[derive(Clone, Default)]
+struct Trace(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Trace {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `FILER_SEEDS=100-200` tries others. Of those that fail, all that happened
+/// is in `target/tmp/seed-….txt`.
 #[test]
 fn anything_at_any_time() {
     let seeds = std::env::var("FILER_SEEDS").unwrap_or_else(|_| "0-12".into());
@@ -290,13 +348,22 @@ fn anything_at_any_time() {
             scope.spawn(|| {
                 while let Some(seed) = { left.lock().unwrap().next() } {
                     // Its server ends with it.
-                    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+                    let trace = Trace::default();
+                    let writer = trace.clone();
+                    let log = tracing_subscriber::fmt().with_env_filter("filer=trace,crash=trace").with_ansi(false).without_time();
+                    let log = tracing::Dispatch::new(log.with_writer(move || writer.clone()).finish());
+                    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+                    // For as long as the thread lives.
+                    runtime.on_thread_start(move || std::mem::forget(tracing::dispatcher::set_default(&log)));
+                    let runtime = runtime.worker_threads(2).enable_all().build().unwrap();
                     let done = runtime.block_on(async {
                         tokio::time::timeout(Duration::from_secs(120), tokio::spawn(chaos(seed))).await
                     });
                     if !matches!(done, Ok(Ok(()))) {
                         eprintln!("seed {seed} {}", if done.is_ok() { "failed" } else { "never ended" });
                         failed.lock().unwrap().push(seed);
+                        let path = format!("{}/seed-{seed}.txt", env!("CARGO_TARGET_TMPDIR"));
+                        fs::write(path, &*trace.0.lock().unwrap()).unwrap();
                     }
                     runtime.shutdown_background();
                 }

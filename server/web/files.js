@@ -229,7 +229,7 @@ const newFolder = () => attempt(async () => {
 });
 
 const toTrash = (items) => attempt(async () => {
-  for (const item of items) await api("PATCH", `/api/items/${item.id}`, { trashed: true });
+  for (const item of items) await api("PATCH", `/api/items/${item.id}`, { trashed: true, base: item.content_rev, seen: item.meta_rev });
   chosen.clear();
   toast(items.length === 1 ? `“${items[0].name}” is in the trash.` : `${count(items.length, "item")} are in the trash.`, {
     label: "Undo", run: () => attempt(async () => {
@@ -495,16 +495,26 @@ async function send({ file, parent, stop, progress, note }) {
   };
   try {
     await Promise.all([worker(), worker(), worker()]);
-    const commit = (on_conflict) => api("POST", `/api/uploads/${id}/commit`, { parent, name: file.name, modified: file.lastModified, on_conflict }, signal);
-    try {
-      await commit("fail");
-    } catch (error) {
-      if (error.code !== "name_taken") throw error;
-      // One question at a time, however many files clash.
-      const answer = (asking = asking.then(() => clash(file.name, error.item)));
-      const choice = await answer;
-      if (!choice) throw new DOMException("", "AbortError");
-      await commit(choice);
+    let on_conflict = "fail", expected = {};
+    while (true) {
+      try {
+        await api("POST", `/api/uploads/${id}/commit`, { parent, name: file.name, modified: file.lastModified, on_conflict, ...expected }, signal);
+        break;
+      } catch (error) {
+        // The name became free. A normal create still checks for a new occupant.
+        if (error.code === "changed" && on_conflict === "replace") {
+          on_conflict = "fail";
+          expected = {};
+          continue;
+        }
+        if (error.code !== "name_taken") throw error;
+        const item = error.item, changed = on_conflict === "replace";
+        // One question at a time, however many files clash.
+        const answer = (asking = asking.then(() => clash(file.name, item, changed)));
+        on_conflict = await answer;
+        if (!on_conflict) throw new DOMException("", "AbortError");
+        expected = on_conflict === "replace" ? { replacing: item.id, base: item.content_rev, seen: item.meta_rev } : {};
+      }
     }
   } catch (error) {
     api("DELETE", `/api/uploads/${id}`).catch(() => {});
@@ -513,8 +523,8 @@ async function send({ file, parent, stop, progress, note }) {
   }
 }
 
-const clash = (name, item) => dialog((close) => h("div", { className: "body" },
-  h("h2", {}, `“${name}” already exists here`),
+const clash = (name, item, changed) => dialog((close) => h("div", { className: "body" },
+  h("h2", {}, changed ? `“${name}” changed while you were deciding` : `“${name}” already exists here`),
   h("p", { className: "soft" }, item.kind === "file" ? "Replacing it keeps the old one as an earlier version." : "It isn’t a file, so a file can’t replace it."),
   h("div", { className: "buttons" }, button("Don’t upload", () => close()), button("Keep both", () => close("rename")),
     item.kind === "file" && button("Replace", () => close("replace"), { kind: "main" }))));

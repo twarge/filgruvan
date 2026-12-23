@@ -237,6 +237,7 @@ impl Disk {
 
     /// Moves something that looks as expected to where nothing is yet.
     pub fn rename(&self, from: &Path, expected: &Look, to: &Path) -> Result<Look> {
+        tracing::trace!("rename {from:?} {to:?}");
         let ((folder, name), (into, new)) = (self.place(from)?, self.place(to)?);
         if !look_in(&folder, name)?.is_some_and(|now| now.inode == expected.inode && now.what == expected.what) {
             return Err(Error::Moved);
@@ -271,6 +272,7 @@ impl Disk {
 
     /// Puts something prepared aside where nothing is yet.
     pub fn put(&self, aside: &str, path: &Path) -> Result<Look> {
+        tracing::trace!("put {aside:?} {path:?}");
         let (folder, name) = self.place(path)?;
         let prepared = self.look_aside(aside)?.ok_or(Error::Moved)?;
         self.fuse.step()?;
@@ -285,6 +287,7 @@ impl Disk {
     /// until it is done. What they then write goes to the old one, so that is
     /// kept and looked at again later.
     pub fn swap(&self, aside: &str, path: &Path, expected: &Look) -> Result<Look> {
+        tracing::trace!("swap {aside:?} {path:?}");
         let (folder, name) = self.place(path)?;
         let prepared = self.look_aside(aside)?.ok_or(Error::Moved)?;
         let _held = hold_in(&folder, name, expected)?;
@@ -303,6 +306,7 @@ impl Disk {
 
     /// Takes something away that looks as expected, and keeps it aside.
     pub fn take_away(&self, path: &Path, expected: &Look, aside: &str) -> Result<()> {
+        tracing::trace!("take_away {path:?} {aside:?}");
         let (folder, name) = self.place(path)?;
         let _held = hold_in(&folder, name, expected)?;
         self.fuse.step()?;
