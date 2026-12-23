@@ -20,7 +20,7 @@ struct KnownPlace: Sendable, Equatable {
 }
 
 /// One account's place in Finder.
-@MainActor protocol Place {
+@MainActor protocol Place: Sendable {
     /// Makes the place. If it is there, it only gets the account's name.
     func add() async throws
     /// Takes it off this Mac. Changes that never reached the server are kept,
@@ -38,6 +38,8 @@ struct KnownPlace: Sendable, Equatable {
     /// Has the system try again what failed.
     func retry() async
     func pending() async throws -> [Pending]
+    /// Whether the server has every change. A long upload counts as unsent.
+    func isAllSent(within seconds: Double) async -> Bool
     func url(of item: NSFileProviderItemIdentifier) async -> URL?
 }
 
@@ -98,7 +100,7 @@ private struct SystemPlace: Place {
         // Someone may have taken it away already, and all that was in it.
         guard try await NSFileProviderManager.domains().contains(where: { $0.identifier == domain.identifier }) else { return nil }
         var kept: URL?
-        if !(await isAllSent()) {
+        if !(await isAllSent(within: 10)) {
             if let root = await url(of: .rootContainer) {
                 var known: [URL] = []
                 for item in (try? await pending()) ?? [] where item.activity != .downloading && !item.isFolder {
@@ -111,24 +113,6 @@ private struct SystemPlace: Place {
         }
         try await NSFileProviderManager.remove(domain)
         return kept
-    }
-
-    /// Whether the server has every change. A long upload counts as unsent.
-    private func isAllSent() async -> Bool {
-        guard let manager else { return false }
-        let answers = AsyncStream<Bool> { answer in
-            manager.waitForChanges(below: .rootContainer) {
-                answer.yield($0 == nil)
-                answer.finish()
-            }
-            Task {
-                try? await Task.sleep(for: .seconds(10))
-                answer.yield(false)
-                answer.finish()
-            }
-        }
-        for await isSent in answers { return isSent }
-        return false
     }
     #endif
 
@@ -145,6 +129,23 @@ private struct SystemPlace: Place {
     func pending() async throws -> [Pending] {
         guard let manager else { return [] }
         return try await Pending.all(of: manager)
+    }
+
+    func isAllSent(within seconds: Double) async -> Bool {
+        guard let manager else { return false }
+        let answers = AsyncStream<Bool> { answer in
+            manager.waitForChanges(below: .rootContainer) {
+                answer.yield($0 == nil)
+                answer.finish()
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(seconds))
+                answer.yield(false)
+                answer.finish()
+            }
+        }
+        for await isSent in answers { return isSent }
+        return false
     }
 
     func url(of item: NSFileProviderItemIdentifier) async -> URL? { try? await manager?.getUserVisibleURL(for: item) }

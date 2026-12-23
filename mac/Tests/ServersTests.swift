@@ -54,6 +54,8 @@ final class MemoryStore: AccountStore {
     var asked: [String: [String]] = [:]
     var pending: [String: [Pending]] = [:]
     var transfers: [String: Progress] = [:]
+    /// Places with something that the server hasn't heard of.
+    var unsent: Set<String> = []
 
     init(_ known: [KnownPlace] = []) { self.known = known }
 
@@ -101,6 +103,7 @@ final class MemoryStore: AccountStore {
         func refresh() async throws { try ask("refresh") }
         func retry() async { try? ask("retry") }
         func pending() async throws -> [Pending] { finder.pending[id] ?? [] }
+        func isAllSent(within seconds: Double) async -> Bool { !finder.unsent.contains(id) }
         func url(of item: NSFileProviderItemIdentifier) async -> URL? { nil }
     }
 }

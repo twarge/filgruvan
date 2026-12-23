@@ -115,6 +115,36 @@ final class Wire: Sendable {
         await end(servers)
     }
 
+    /// As Siri and Shortcuts ask.
+    @Test func filesAreFoundOnBoth() async throws {
+        let (servers, a, b) = try await both()
+        let word = "w\(UUID().uuidString.prefix(8))"
+        let here = try await file(word, "here", on: driver(a)), there = try await file("My \(word)", "there", on: driver(b))
+        let finds = try await servers.find(word)
+        #expect(finds.found.map(\.item.id) == [here.id, there.id] && finds.silent.isEmpty, "the name that starts so comes first")
+        #expect(finds.found.map(\.server) == [a.id, b.id] && finds.found[0].path.last?.name == here.name)
+        let files = servers.entities(finds.found)
+        #expect(files.map(\.link.port) == [one.address.port, two.address.port] && files[0].folder == "My Files")
+        #expect(try await servers.tops().map(\.server).contains(b.id))
+
+        let parts = try #require(FileEntity.parts(of: files[1].id))
+        #expect(try await servers.look(up: parts.item, on: parts.server)?.item.name == there.name)
+        #expect(try await servers.look(up: parts.item, on: a.id) == nil, "the first server doesn't have it")
+        try await b.account.server.call("PATCH", "/api/items/\(there.id)", body: Patch(trashed: true), as: Item.self)
+        #expect(try await servers.look(up: parts.item, on: parts.server) == nil)
+
+        #expect(try await servers.check() == (true, "Everything is synced."))
+        finder.pending = [b.id: [Pending(id: "x", name: "x", isFolder: false)]]
+        #expect(try await servers.check() == (false, "\(b.account.name): Syncing 1 item…"))
+        finder.pending = [:]
+        finder.unsent = [a.id]
+        #expect(try await servers.check() == (false, "\(a.account.name): Still syncing…"))
+        two.cut()
+        let left = try await servers.find(word)
+        #expect(left.found.map(\.item.id) == [here.id] && left.silent == [b.account.name])
+        await end(servers)
+    }
+
     @Test func oneFailsAndTheOtherGoesOn() async throws {
         let (servers, a, b) = try await both()
         finder.pending = [b.id: [Pending(id: "x", name: "x", isFolder: false)]]

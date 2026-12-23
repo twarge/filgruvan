@@ -180,6 +180,20 @@ Files app, tap *Browse* and *Filgruvan*, and choose *Turn On*. iOS asks this
 once. When you sign out, files that never reached the server are copied to
 *On My iPhone › Filgruvan*.
 
+### Use Siri and Shortcuts
+
+On a Mac, iPhone or iPad, say these to Siri, or find them in the Shortcuts app
+and in Spotlight:
+
+- "Find a file in Filgruvan" searches by name, also for files that aren't on the device.
+- "Open a file in Filgruvan" asks for its name, downloads it and opens it.
+- "Copy a link in Filgruvan" copies its web address, for people who can already open it.
+- "Is everything synced in Filgruvan?"
+
+In your own shortcuts, these actions pass files, links and answers on to others.
+The names are looked up on the server each time, so Siri keeps no list of them.
+On a Mac, programs and files of unknown kinds are only shown in Finder, never started.
+
 ### Connect another server or account
 
 From the menu bar, choose *Account…*, then *Add Server…*. Click *Enable* in

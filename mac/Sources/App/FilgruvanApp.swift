@@ -1,3 +1,4 @@
+import AppIntents
 import SwiftUI
 
 /// The menu bar app handles sign-in and forwards remote changes to File Provider.
@@ -57,7 +58,9 @@ final class Delegate: NSObject, NSApplicationDelegate {
     private(set) lazy var servers = Servers(notifier: notifier)
 
     func applicationWillFinishLaunching(_ notification: Notification) {
-        notifier.answered = { [servers] notice, answer in Task { await servers.answer(notice, putBack: answer == .putBack) } }
+        let servers = servers
+        AppDependencyManager.shared.add { servers }
+        notifier.answered = { notice, answer in Task { await servers.answer(notice, putBack: answer == .putBack) } }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) { urls.forEach(servers.open) }

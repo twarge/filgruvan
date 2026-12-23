@@ -1,3 +1,4 @@
+import AppIntents
 import SwiftUI
 
 /// Signs in, and says how things are. The files are in the Files app and in
@@ -29,7 +30,9 @@ final class Delegate: NSObject, UIApplicationDelegate {
     private(set) lazy var servers = Servers(notifier: notifier)
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        notifier.answered = { [servers] notice, answer in Task { await servers.answer(notice, putBack: answer == .putBack) } }
+        let servers = servers
+        AppDependencyManager.shared.add { servers }
+        notifier.answered = { notice, answer in Task { await servers.answer(notice, putBack: answer == .putBack) } }
         return true
     }
 }

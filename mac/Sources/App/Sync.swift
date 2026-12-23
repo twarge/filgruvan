@@ -377,6 +377,25 @@ final class Sync: Identifiable {
         await lookAtPending()
     }
 
+    /// What isn't as it should be, asked anew. None if all is well.
+    func check() async -> String? {
+        guard state != .ended else { return State.ended.words }
+        guard await isEnabled() else { return State.disabled.words }
+        do {
+            let server = account.server
+            _ = try await within(10) { try await server.call("GET", "/api/me") }
+        } catch where Problem.isSignedOut(error) {
+            return State.ended.words
+        } catch {
+            return "The server can’t be reached"
+        }
+        let place = place
+        guard let found = try? await within(5, { try await place.pending() }) else { return "It isn’t known what is still to be synced" }
+        if !found.isEmpty { return State.connected.words(with: found) }
+        // That list can leave out what the server hasn't heard of at all.
+        return await place.isAllSent(within: 5) ? nil : "Still syncing…"
+    }
+
     // MARK: Showing
 
     /// False if the system doesn't know it, at least not yet.
@@ -385,6 +404,16 @@ final class Sync: Identifiable {
         guard let url = await place.url(of: .init(id)) else { return false }
         Here.reveal(url)
         return true
+    }
+
+    /// Opens it, though maybe the system has never heard of it.
+    func open(_ found: Found) async throws {
+        guard await isEnabled() else { throw Refusal(words: "\(account.name) is turned off in \(Here.files).") }
+        guard let url = await place.url(of: .init(found.item.id)) else {
+            // The web knows it in any case.
+            return Here.open(web: account.server.url("/open/\(found.item.id)"))
+        }
+        if found.item.kind == .link || !Here.isSafe(found.item) { Here.reveal(url) } else { Here.open(url) }
     }
 
     // MARK: Many deleted files
