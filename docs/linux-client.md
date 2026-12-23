@@ -1,6 +1,6 @@
 # A Linux client
 
-A study from 23 December 2026, at commit `f53ba01`: how Seafile and Nextcloud do it, and what Filgruvan should do.
+A study from 23 December 2026, at commit `f53ba01`: how Seafile and Nextcloud do it, and what Filgruvan should do. The first version was then built this way, in `linux/`. The [README](../README.md#set-up-a-linux-computer) says how to use it, and the [last part](#what-was-built-and-tested) what was tested.
 
 ## Short answer
 
@@ -13,6 +13,8 @@ A study from 23 December 2026, at commit `f53ba01`: how Seafile and Nextcloud do
 | **Written in what?** | Rust, as a crate of its own in `linux/`, with the system's OpenSSL |
 
 **Recommendation:** a first version that keeps `~/Filer` in sync both ways, as a systemd user service with a `filer` command. Then the desktop: marks in the file managers, notices, a choice of folders. Files on demand last, and only when they can be made safe.
+
+**Decided** on 23 December 2026, as recommended: full copies first, in `~/Filer`. A command and a service first, tested on Ubuntu 24.04. A page on the server that shows a code, for computers without a browser.
 
 ### How sure this is
 
@@ -194,7 +196,7 @@ Each step checks once more, right before it acts, that things are as it thinks. 
 ### Signing in
 
 - **With a browser on the computer**, nothing changes on the server. The client opens `/auth/device`, and the answer comes back as `filgruvan://signed-in`, for which it registers itself.
-- **Without one**, someone opens the address on another computer. That one can't open `filgruvan://`, or worse, has the Mac app that does. So the server needs a small addition: a page that shows the code, to be typed in at the terminal. The code alone is worth nothing, as only the computer that asked can use it (PKCE), and it lasts ten minutes.
+- **Without one**, someone opens the address on another computer. That one can't open `filgruvan://`, or worse, has the Mac app that does. So the server got a small addition: with `&show=1` at the end of `/auth/device`, a page shows the code, to be typed in at the terminal. The code alone is worth nothing, as only the computer that asked can use it (PKCE), and it lasts ten minutes. What remains is someone who sends you *their* address and asks for the code. The page warns of that, and names the computer.
 - **The session** is in a file that only its user can read, like an SSH key. The synced files lie next to it with the same protection. Desktop keyrings are missing on servers and often locked after an automatic login.
 
 ### Cryptography

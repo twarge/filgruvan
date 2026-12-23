@@ -113,6 +113,8 @@ pub struct Engine {
     missing: HashMap<String, Instant>,
     later: HashMap<String, Later>,
     outcome: Outcome,
+    /// What can't be sent before something else is done.
+    waiting: Vec<PathBuf>,
     /// What someone said about many deletions, for as long as this goes on.
     may_delete: bool,
     put_back: bool,
@@ -259,6 +261,7 @@ impl Engine {
             missing: HashMap::new(),
             later: HashMap::new(),
             outcome: Outcome::default(),
+            waiting: vec![],
             may_delete: false,
             put_back: false,
             tell: Box::new(|_| {}),
@@ -275,6 +278,7 @@ impl Engine {
         // More rounds than this mean that two are undoing each other's work.
         for _ in 0..500 {
             self.outcome = Outcome::default();
+            self.waiting.clear();
             self.work.disk.check(&self.folder)?;
             self.pull().await?;
             self.look_aside()?;
@@ -283,6 +287,14 @@ impl Engine {
                 Ok(false) => {}
                 Err(Error::Moved | Error::Busy) => self.again(self.work.settings.quiet),
                 Err(e) => return Err(e),
+            }
+            if self.outcome.again.is_none() && self.outcome.held == 0 {
+                for path in std::mem::take(&mut self.waiting) {
+                    self.problem(&path, "It waits for another one to give up its name.");
+                }
+            }
+            if self.outcome.again.is_none() && self.outcome.problems.is_empty() {
+                self.tidy(Duration::ZERO)?;
             }
             self.outcome.problems.sort();
             self.outcome.problems.dedup();
@@ -425,12 +437,17 @@ impl Engine {
     /// Throws away what was replaced or removed a while ago. If someone has
     /// written to it since, it comes back as a file of its own.
     fn look_aside(&mut self) -> Result<()> {
+        self.clear_old(false)
+    }
+
+    /// With `all`, whatever may still be written to comes back too.
+    pub fn clear_old(&mut self, all: bool) -> Result<()> {
         let (kept, work) = (self.work.records().kept()?, self.work.clone());
         let disk = &work.disk;
         let mut soonest = None;
         for old in &kept {
             let age = Duration::from_nanos(crate::disk::now().saturating_sub(old.at).unsigned_abs());
-            if age < self.work.settings.aside {
+            if age < self.work.settings.aside && !all {
                 let left = self.work.settings.aside - age;
                 soonest = Some(soonest.map_or(left, |s: Duration| s.min(left)));
                 continue;
@@ -446,12 +463,13 @@ impl Engine {
                 Some(tree) => crate::disk::fingerprint(&disk.tree_aside(&old.aside)?) == *tree,
                 None => (look.size, look.modified) == (old.size, old.modified),
             };
-            if look.what == crate::disk::What::File && !disk.is_idle_aside(&old.aside)? {
+            let is_idle = look.what != crate::disk::What::File || disk.is_idle_aside(&old.aside)?;
+            if !is_idle && !all {
                 // Whoever writes to it isn't done.
                 soonest = Some(self.work.settings.aside);
                 continue;
             }
-            if is_same {
+            if is_same && is_idle {
                 disk.clear_aside(&old.aside)?;
             } else {
                 let name = names::conflicted(&old.name, &self.work.person, 1);
@@ -463,11 +481,16 @@ impl Engine {
         if let Some(soonest) = soonest {
             self.again(soonest);
         }
-        // What is left of downloads that nobody needs any more.
-        for (name, look) in disk.list_aside()? {
-            let is_kept = kept.iter().any(|old| name == *old.aside);
-            if !is_kept && look.quiet_for() > Duration::from_secs(24 * 3600) && !name.to_string_lossy().starts_with("old-") {
-                disk.clear_aside(&name.to_string_lossy())?;
+        self.tidy(Duration::from_secs(24 * 3600))
+    }
+
+    /// Removes what is left of downloads that were cut off. What was replaced
+    /// goes only when its time has come.
+    fn tidy(&self, age: Duration) -> Result<()> {
+        for (name, look) in self.work.disk.list_aside()? {
+            let name = name.to_string_lossy();
+            if !name.starts_with("old-") && look.quiet_for() >= age {
+                self.work.disk.clear_aside(&name)?;
             }
         }
         Ok(())
@@ -711,12 +734,20 @@ impl Engine {
         if let Some(there) = view.named(&parent, &name).cloned() {
             if view.synced.contains_key(&there.id) {
                 let holder = view.seen.by_id.get(&there.id);
+                let was = &view.synced[&there.id];
+                if there.parent != was.parent || there.name != was.served {
+                    // It gets this name here only now. `follow` makes room.
+                    return Ok(Step::Nothing);
+                }
                 if holder.is_some_and(|node| !view.is_moved(*node)) {
                     return Err(clash(&there.name));
                 }
                 if holder.is_some() {
                     // It is moving away, perhaps into this very folder.
                     stuck.push((path, there.id.clone()));
+                } else {
+                    // It is deleted soon.
+                    self.waiting.push(path);
                 }
                 return Ok(Step::Nothing);
             }
@@ -953,6 +984,14 @@ impl Engine {
                     if is_leaving {
                         stuck.push(other);
                         return Ok(Step::Nothing);
+                    }
+                    if view.is_moved(other) {
+                        // Moved to this place here, while this one got it there.
+                        self.work.step_aside(&to, &there.look)?;
+                        return Ok(Step::Stop);
+                    }
+                    if item.parent.is_some() {
+                        return Err(Error::Moved);
                     }
                     // Only at the top can two have the same name.
                     now.name = with_mark(&item.name, &item.id);
@@ -1296,7 +1335,12 @@ enum Fate {
 /// is gone here too, and nobody has changed it since.
 fn can_go(view: &View, ripe: &HashSet<&str>, id: &str) -> Fate {
     let (item, Some(was)) = (&view.items[id], view.synced.get(id)) else { return Fate::Stay };
-    if view.seen.by_id.contains_key(id) || !ripe.contains(id) {
+    if let Some(node) = view.seen.by_id.get(id) {
+        // Either it was moved out of there here, which the server hears of
+        // first, or someone has just moved it in.
+        return if view.is_moved(*node) { Fate::Wait } else { Fate::Stay };
+    }
+    if !ripe.contains(id) {
         return Fate::Wait;
     }
     if item.content_rev != was.rev && item.kind.has_contents() || item.target != was.target {

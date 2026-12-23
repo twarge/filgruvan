@@ -324,6 +324,11 @@ impl Records {
     }
 
     /// What someone asked for with a command. Told only once.
+    /// For what is only done when all of it is.
+    pub fn is_requested(&self, what: &str) -> Result<bool> {
+        Ok(self.db.query_row("SELECT EXISTS (SELECT 1 FROM requests WHERE what = ?1)", [what], |row| row.get(0))?)
+    }
+
     pub fn take_request(&self, what: &str) -> Result<bool> {
         Ok(self.db.execute("DELETE FROM requests WHERE what = ?1", [what])? > 0)
     }

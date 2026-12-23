@@ -35,27 +35,36 @@ fn all_texts(computer: &Computer) -> BTreeSet<String> {
 }
 
 /// Syncs all until they have the same.
-async fn agree(computers: &mut [Computer]) {
+async fn agree(computers: &mut [Computer], log: &[String]) {
     for _ in 0..6 {
         for computer in computers.iter_mut() {
-            computer.sync_well().await;
+            let done = computer.sync().await;
+            assert!(done.problems.is_empty(), "{done:?}\n{}\n{}", log.join("\n"), computer.dump());
         }
         if computers.windows(2).all(|pair| pair[0].tree() == pair[1].tree()) {
             return;
         }
     }
-    panic!("they don’t come to the same:\n{:#?}\n{:#?}", computers[0].tree(), computers[1].tree());
+    let both = computers.iter().map(|c| format!("{:#?}\n{}", c.tree(), c.dump())).collect::<String>();
+    panic!("they don’t come to the same:\n{}\n{both}", log.join("\n"));
 }
 
 /// Does the same work again and again, and stops it one step later each time.
 #[tokio::test(flavor = "multi_thread")]
 async fn stopped_at_every_step() {
+    // Four at once, as this takes a while.
+    let mut running = tokio::task::JoinSet::new();
+    (0..4).for_each(|first| _ = running.spawn(stopped_at(first)));
+    let steps = running.join_all().await;
+    assert!(steps.iter().all(|steps| *steps > 40), "only {steps:?} steps");
+}
+
+async fn stopped_at(first: i64) -> i64 {
     let world = World::new().await;
     let there = world.elsewhere("Ann").await;
     let mut a = world.computer("Ann").await;
     a.sync_well().await;
-    let mut stopped = 0;
-    for steps in 0.. {
+    for steps in (first..).step_by(4) {
         let n = |what: &str| format!("text-{what}-{steps}");
         // The start: a folder with some things in it that both sides have.
         let dir = format!("run{steps}");
@@ -106,13 +115,12 @@ async fn stopped_at_every_step() {
         assert!(tree.contains_key(&p("new place/x")));
         if !fuse.has_blown() {
             // It came to the end this time.
-            stopped = steps;
-            assert_eq!(tree.len(), 14, "{tree:#?}");
-            break;
+            assert_eq!(tree.len(), 15, "{tree:#?}");
+            assert_eq!(a.tree(), there.tree().await);
+            return steps;
         }
     }
-    assert!(stopped > 40, "only {stopped} steps");
-    assert_eq!(a.tree(), there.tree().await);
+    unreachable!()
 }
 
 /// A large file whose connection is cut again and again arrives all the same,
@@ -257,7 +265,7 @@ async fn chaos(seed: u64) {
             computers[who].start(Fuse::default());
         }
     }
-    agree(&mut computers).await;
+    agree(&mut computers, &log).await;
     let have = all_texts(&computers[0]);
     let lost: Vec<_> = living.difference(&have).collect();
     assert!(lost.is_empty(), "seed {seed} lost {lost:?}\n{}\n{:#?}", log.join("\n"), computers[0].tree());

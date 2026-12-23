@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Filer
+Comment=Finishes a sign-in to a Filgruvan server
+Exec=filer signed-in %u
+Terminal=false
+NoDisplay=true
+MimeType=x-scheme-handler/filgruvan;

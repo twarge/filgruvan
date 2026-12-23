@@ -152,7 +152,7 @@ impl World {
         new
     }
 
-    async fn sql(&self, sql: &'static str) {
+    pub async fn sql(&self, sql: &'static str) {
         self.app.db.run(move |tx| Ok(tx.execute_batch(sql)?)).await.unwrap();
     }
 
@@ -367,6 +367,21 @@ impl Computer {
     pub async fn sync_well(&mut self) {
         let done = self.sync().await;
         assert!(done.problems.is_empty() && done.held == 0, "{done:?}");
+    }
+
+    /// What it has noted, for when a test fails.
+    pub fn dump(&self) -> String {
+        let records = self.engine.as_ref().unwrap().work.records();
+        let mut lines: Vec<_> = records
+            .items
+            .values()
+            .map(|i| format!("server {} in {:?}: “{}” {:?} rev {} trashed {:?}", &i.id[..4], i.parent.as_deref().map(|p| &p[..4]), i.name, i.kind, i.content_rev, i.trashed))
+            .chain(records.synced.values().map(|s| {
+                format!("synced {} in {:?}: “{}” “{}” {:?} rev {} inode {}", &s.id[..4], s.parent.as_deref().map(|p| &p[..4]), s.name, s.served, s.kind, s.rev, s.inode)
+            }))
+            .collect();
+        lines.sort();
+        lines.join("\n")
     }
 
     /// All that is in the personal space here.

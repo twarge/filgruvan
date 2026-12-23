@@ -9,6 +9,7 @@ use crate::{
     error::{Error, Result},
     names,
     server::Fuse,
+    watch::Watch,
 };
 use rustix::{
     fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, fsync, mkdirat, openat, readlinkat, renameat_with, symlinkat, unlinkat},
@@ -23,6 +24,7 @@ use std::{
         unix::{ffi::OsStrExt, fs::FileExt},
     },
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -92,6 +94,7 @@ pub struct Disk {
     aside: OwnedFd,
     device: u64,
     pub fuse: Fuse,
+    pub watch: Option<Arc<Watch>>,
 }
 
 impl Disk {
@@ -136,7 +139,7 @@ impl Disk {
         }
         let aside = openat(&own, "aside", FOLDER, Mode::empty()).map_err(|_| missing("has lost a part that Filer needs"))?;
         let device = look_at(&top)?.device;
-        Ok(Self { root: root.to_owned(), top, aside, device, fuse: Fuse::default() })
+        Ok(Self { root: root.to_owned(), top, aside, device, fuse: Fuse::default(), watch: None })
     }
 
     /// Whether the folder is still where it was.
@@ -195,9 +198,14 @@ impl Disk {
         look.device == self.device
     }
 
-    /// All that is in a folder.
+    /// All that is in a folder. It is watched from before that on, so that
+    /// nothing slips through in between.
     pub fn list(&self, path: &Path) -> Result<Vec<(OsString, Look)>> {
-        list(&self.folder(path)?)
+        let folder = self.folder(path)?;
+        if let Some(watch) = &self.watch {
+            watch.add(&folder);
+        }
+        list(&folder)
     }
 
     pub fn target(&self, path: &Path) -> Result<String> {

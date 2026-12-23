@@ -1,7 +1,7 @@
 # Filgruvan
 
-Filgruvan syncs files across your Macs and gives you a web interface to the
-same folders. Run the server on a Mac or Linux machine and store the encrypted
+Filgruvan syncs files across your Macs and Linux computers and gives you a web
+interface to the same folders. Run the server on a Mac or Linux machine and store the encrypted
 files on a UniFi NAS.
 
 - **Finder** uses the same File Provider framework as iCloud Drive. Files
@@ -18,6 +18,7 @@ files on a UniFi NAS.
 - **Share** any folder with people or groups, to view or to edit. It appears
   beside *My Files* in their Finder and stays shared when someone renames it.
 - **Siri and Shortcuts** find a file by name, open it and copy its link.
+- **On Linux**, a small service keeps `~/Filer` in sync, with or without a desktop.
 - **On the web**, browse, upload, preview, share and restore files. Admins
   can manage users, groups, shared folders and spaces, quotas and devices,
   review activity and check storage, encryption and backups.
@@ -26,7 +27,7 @@ files on a UniFi NAS.
 
 ```
   Finder ── Filgruvan.app ─┐                        ┌─ database, master key (local disk)
-                           ├─ TLS 1.3 ── server ────┤
+  Linux ─── filer ─────────┼─ TLS 1.3 ── server ────┤
   Browser ─────────────────┘                │       └─ encrypted files, backups (UniFi NAS)
                                         Pocket ID
 ```
@@ -61,6 +62,8 @@ For an audit, check the scope of each certificate.
   whether they require the exact build tested.
 - **Macs.** Each Mac handles its end of the TLS connection. FileVault
   protects downloaded files on disk.
+- **Linux computers.** `filer` uses the system's OpenSSL, so the first two rows
+  hold there too. It doesn't encrypt the files on that computer's disk.
 - **Pocket ID and browsers.** Both handle sign-ins, and browsers also handle
   open files. Their cryptography falls outside this table.
 
@@ -240,6 +243,53 @@ drive can't be renamed. Signing out turns it off.
 **It is off by default because it hasn't been tried with real folders yet.** Try it
 with a spare Mac or macOS account and a backup before you allow it.
 
+## Set up a Linux computer
+
+The Linux client is new. It was tried on Ubuntu 24.04 only, so keep a copy of
+important files elsewhere for now. It needs the folder to be on a disk of the
+computer itself, such as ext4. Network drives and most USB sticks can't do
+what it needs, and it says so.
+
+1. Build and install it for yourself, without `sudo`, with
+   [Rust](https://rustup.rs):
+
+   ```bash
+   sudo apt install build-essential pkg-config libssl-dev
+   ```
+   ```bash
+   make linux && linux/install.sh
+   ```
+2. Sign in. Your browser opens, and your files then arrive in `~/Filer`.
+
+   ```bash
+   filer sign-in files.example.com
+   ```
+3. See how it is going.
+
+   ```bash
+   filer status
+   ```
+
+**Without a browser**, as over SSH, `filer sign-in` shows an address instead. Open it
+on any computer and sign in there. The page shows a code to type in at the
+terminal. The server needs a version that can do this. To keep syncing
+while nobody is signed in to that computer, run `loginctl enable-linger`.
+
+All files are downloaded, so they have to fit on the disk. The service starts
+by itself when you sign in to the computer.
+
+| Command | What it does |
+| --- | --- |
+| `filer sign-in <address>` | Adds a server. A second one gets a folder of its own, such as `~/Filer - Twinleaf` |
+| `filer status` | Shows what is going on and which files need a look |
+| `filer delete`, `filer put-back` | Answers when 500 or more files were deleted at once. Until then, the server keeps them |
+| `filer sign-out` | Sends what is new, then takes the files off the computer |
+| `journalctl --user -u filer` | Shows what the service has been doing |
+
+If the server ends the session, the files are removed from the computer. What
+was never sent stays, in a folder such as `~/Filer - Not Sent 2026-12-23`.
+[How it works](docs/linux-client.md)
+
 ## Sharing a folder
 
 In Finder, right-click a folder in *My Files* and choose *Share with…*. On the
@@ -385,6 +435,10 @@ The iPhone and iPad app signs in and puts your files in the Files app, where
 there. While the app is closed, no notifications come and changes from other
 devices can take a while to show.
 
+On Linux, there are no marks in the file manager, notifications or choice of folders
+yet, and files aren't downloaded on demand. Sharing and history are on the web
+there. Mac tags stay as they are on the server but can't be seen.
+
 Filgruvan has no full-text search. It runs one server at a time without failover.
 The activity list records whole downloads and omits individual byte ranges
 requested when a media player seeks through a file.
@@ -396,14 +450,17 @@ activity list records.
 
 ## Development
 
-The server lives in `server`, the web interface in `server/web` and the Mac,
-iPhone and iPad apps with their File Provider extensions in `mac`.
+The server lives in `server`, the web interface in `server/web`, the Linux client
+in `linux` and the Mac, iPhone and iPad apps with their File Provider extensions
+in `mac`.
 
 | Command | Purpose |
 | --- | --- |
 | `make` | Build the project |
 | `make dev` | Run locally on a Mac at <http://localhost:8443> with a stand-in for Pocket ID |
 | `make test` | Run all tests |
+| `make test-linux` | Run the Linux client's tests. On a Mac this leaves out the service, so run them on Linux too |
+| `FILER_SEEDS=100-200 cargo test --test crash anything` | Try more random histories, from the `linux` directory |
 | `cargo test --features openssl` | Exercise the Linux code on a Mac from the `server` directory |
 
 To run a second development server, choose a separate data directory and

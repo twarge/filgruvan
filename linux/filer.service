@@ -1,0 +1,23 @@
+[Unit]
+Description=Filer: files in sync with a Filgruvan server
+Documentation=https://github.com/twarge/filgruvan
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.local/bin/filer run
+Restart=on-failure
+RestartSec=10
+# What someone is doing at this computer comes first.
+Nice=5
+IOSchedulingClass=idle
+
+NoNewPrivileges=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictRealtime=true
+RestrictSUIDSGID=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=default.target
