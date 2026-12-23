@@ -126,6 +126,7 @@ async function signOut() {
 function door(problem, provider) {
   turn++;
   events?.close();
+  clearTimeout(deferred);
   document.title = "Filgruvan";
   const words = {
     "no-access": "Your Pocket ID account isn’t in a group that may use Filgruvan. Ask an administrator to add you.",
@@ -143,25 +144,39 @@ function door(problem, provider) {
     provider && h("a", { className: "soft", href: provider }, "Sign out of Pocket ID too"))));
 }
 
-let events;
+let events, deferred;
+function redrawWhenIdle() {
+  clearTimeout(deferred);
+  if (!state.me) return;
+  // Keep the pending refresh while a dialog, selection or drag is active.
+  if (document.querySelector("dialog, .menu") || files.busy()) {
+    deferred = setTimeout(redrawWhenIdle, 500);
+  } else {
+    render();
+  }
+}
+
 function listen() {
   events = new EventSource("/api/events");
-  events.addEventListener("changed", async () => {
+  const refresh = async () => {
     await loadSpaces();
-    // Never pull a page out from under someone's hands.
-    if (!document.querySelector("dialog, .menu") && !files.busy()) render();
-  });
-  // Connected again, perhaps after a search that failed.
-  events.addEventListener("ready", () => { if (document.querySelector("[data-failed]")) render(); });
+    redrawWhenIdle();
+  };
+  // Each connection starts at a fresh cursor. Replay anything missed while
+  // disconnected, including the gap between initial load and subscription.
+  events.addEventListener("ready", refresh);
+  events.addEventListener("changed", refresh);
   events.onerror = () => {
     // A closed stream was refused: perhaps the session ended.
     if (events.readyState === EventSource.CLOSED) setTimeout(() => attempt(async () => { await api("GET", "/api/me"); listen(); }), 5000);
   };
 }
 
+let request = 0;
 export async function loadSpaces() {
+  const mine = ++request;
   const answer = await attempt(() => api("GET", "/api/spaces"));
-  if (answer) state.spaces = answer.items;
+  if (answer && mine === request) state.spaces = answer.items;
 }
 
 document.addEventListener("click", (e) => {

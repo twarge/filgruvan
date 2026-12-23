@@ -44,7 +44,10 @@ final class Sharing {
     private(set) var found: [Person]?
     private(set) var hasLeft = false
     private(set) var problem: String?
-    var text = ""
+    var text = "" {
+        // Return must never select a result from the previous search.
+        didSet { if text != oldValue { found = nil } }
+    }
     var role = Item.Role.viewer
 
     init(server: Server) { self.server = server }
@@ -68,12 +71,14 @@ final class Sharing {
             try await Task.sleep(for: .milliseconds(200))
             let all = try await server.call("GET", "/api/people", query: ["q": text], as: [Person].self)
             try Task.checkCancellation()
+            guard text == self.text.trimmingCharacters(in: .whitespaces) else { return }
             found = all.filter { one in one.principal != shares?.home.owner && shares?.grants.contains { $0.person.id == one.id } != true }
         }
     }
 
     func share(with person: Person) async {
-        (text, found) = ("", nil)
+        guard found?.contains(person) == true else { return }
+        text = ""
         await set(person, role)
     }
 

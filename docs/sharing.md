@@ -89,6 +89,8 @@ A share is ended, someone leaves a group, or is taken off the server. Then:
 2. Their Mac hears that everything in the folder is gone, the contents first, and removes it. If they can still see parts of it in another way, those stay.
 3. **Changes that weren't sent yet are kept.** The Mac puts them in *Recovered* in *My Files* when it finds that their place is gone, or that they may no longer change it. Files that are new go there within a folder of the shared folder's name. This holds for any folder that is gone, shared or not.
 
+On macOS and Linux, if *Recovered* is itself shared or is a file, look for *Recovered 2*, *Recovered 3* and so on. The client checks that the destination is a private folder in *My Files*. On Linux, a folder that stays shared independently moves out of its former parent before the client recovers any unsent work from that parent.
+
 Someone who left a group in Pocket ID is noticed within the hour, as with shared spaces. Someone removed from Filgruvan altogether has no session, so their Mac removes nothing until it signs out; it can't get anything new.
 
 When a person is removed, *My Files* goes, with all shares of folders in it.
@@ -135,7 +137,7 @@ SCIM is the better one to add later. An API key isn't worth its risk.
 | Packages | One item, as everywhere |
 | Activity list | Sharing, changed roles, ended shares, leaving, groups and who is in them |
 
-## What the Mac hears
+## What the sync clients hear
 
 What someone sees can change without any item changing. The server keeps for each cursor what its holder could see, and tells the difference:
 
@@ -145,6 +147,10 @@ What someone sees can change without any item changing. The server keeps for eac
 | Another role in a zone | All of it once more, without files |
 | Only the shared folder's own place or shown name | Only that folder |
 | A lost zone | All that was in it as deleted, the contents before their folders, except what is visible in another way |
+
+A change of permissions can fill several pages. If sharing changes again partway through, the server repeats the affected zones with current permissions, even when someone has gone back to their original role.
+
+The web app refreshes its list of places and the current page when the event stream reconnects. It waits for an open dialog, menu, selection or drag to finish before redrawing.
 
 ## Older versions of the app
 

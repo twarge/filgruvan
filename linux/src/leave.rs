@@ -22,7 +22,7 @@ pub async fn leave(engine: &mut Engine) -> Result<Option<PathBuf>> {
     work.records().set("leaving", "1")?;
     work.records().hurry()?;
     work.disk.is_leaving.store(true, Ordering::Relaxed);
-    engine.clear_old(true)?;
+    engine.clear_old(true).await?;
     let (synced, items) = {
         let records = work.records();
         (records.synced.clone(), records.items.clone())
@@ -54,7 +54,7 @@ pub async fn leave(engine: &mut Engine) -> Result<Option<PathBuf>> {
             Err(_) => left |= !(node.kind == Kind::Folder && was.is_some()) || node.look.what != What::Folder,
         }
     }
-    engine.clear_old(true)?;
+    engine.clear_old(true).await?;
     let root = work.disk.root.clone();
     if work.disk.list_aside()?.iter().any(|(name, _)| name.to_string_lossy().starts_with("old-")) {
         // It isn't known what this is, so it isn't thrown away.

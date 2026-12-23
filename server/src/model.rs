@@ -162,6 +162,10 @@ pub fn content_hash<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Seen {
     role: Role,
+    /// Only in a saved cursor. Some pages of this zone may already have
+    /// been delivered with another role. Always finish refreshing it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    partial: bool,
     /// Others see it too.
     shared: bool,
     /// They may change things here, but only through a share: not theirs to pass on.
@@ -271,8 +275,7 @@ impl Access {
             }
         }
         access.name_apart(db, &zones)?;
-        let text = meta(db, "epoch")?.unwrap_or_default() + &serde_json::to_string(&access.zones).unwrap();
-        access.stamp = hex(&sha256(text.as_bytes())[..6]);
+        access.stamp = view_stamp(db, &access.zones)?;
         Ok(access)
     }
 
@@ -290,6 +293,7 @@ impl Access {
         let owner = if is_space || own == Some(&zone.space) { None } else { Some(sharing::home(db, &zone.space)?.name) };
         let seen = Seen {
             role,
+            partial: false,
             shared: own != Some(&zone.id),
             received: role > through_space.unwrap_or(Role::Viewer),
             root: Root { top, fixed: !is_space && above != Some(Role::Editor), name: None, owner },
@@ -670,17 +674,22 @@ pub struct Changes {
 
 /// The present, as a cursor to ask for changes from.
 pub fn cursor(db: &Connection, access: &Access) -> Result<String> {
-    remember(db, access)?;
+    remember(db, &access.stamp, &access.zones)?;
     let seq = db.query_row("SELECT value FROM meta WHERE key = 'seq'", (), |r| r.get(0))?;
     Ok(access.cursor(seq))
 }
 
+fn view_stamp(db: &Connection, zones: &View) -> Result<String> {
+    let text = meta(db, "epoch")?.unwrap_or_default() + &serde_json::to_string(zones).unwrap();
+    Ok(hex(&sha256(text.as_bytes())[..6]))
+}
+
 /// Notes what a cursor with this stamp could see, to tell later what differs.
-fn remember(db: &Connection, access: &Access) -> Result<()> {
-    let known = db.prepare_cached("SELECT 1 FROM views WHERE stamp = ?1")?.exists([&access.stamp])?;
+fn remember(db: &Connection, stamp: &str, zones: &View) -> Result<()> {
+    let known = db.prepare_cached("SELECT 1 FROM views WHERE stamp = ?1")?.exists([stamp])?;
     if !known {
-        let zones = serde_json::to_string(&access.zones).unwrap();
-        db.execute("INSERT INTO views VALUES (?1, ?2)", (&access.stamp, zones))?;
+        let zones = serde_json::to_string(zones).unwrap();
+        db.execute("INSERT INTO views VALUES (?1, ?2)", (stamp, zones))?;
     }
     Ok(())
 }
@@ -700,10 +709,11 @@ pub fn changes(db: &Connection, access: &Access, since: &str, limit: usize) -> R
     if since < oldest {
         return Err(Error::CursorExpired);
     }
-    if stamp != access.stamp {
-        // Progress towards what was visible at some other time is worth nothing.
-        let progress = if parts.next() == Some(&access.stamp) { number(parts.next()) } else { None };
-        return changes_of_view(db, access, stamp, since, progress.unwrap_or(0), limit);
+    let target = parts.next();
+    if stamp != access.stamp || target.is_some() {
+        let interrupted = target.is_some_and(|t| t != access.stamp);
+        let progress = if interrupted { 0 } else { number(parts.next()).unwrap_or(0) };
+        return changes_of_view(db, access, stamp, since, progress, interrupted, limit);
     }
     let ids = access.ids();
     enum Event {
@@ -801,21 +811,24 @@ pub fn in_gone_folder(db: &Connection, access: &Access, item: &Item) -> Result<b
 /// see now. Macs can't be told to start over for this: they put it off for so
 /// long that a new space would never seem to come.
 fn changes_of_view(
-    db: &Connection, access: &Access, stamp: &str, since: i64, progress: i64, limit: usize,
+    db: &Connection, access: &Access, stamp: &str, since: i64, progress: i64, interrupted: bool, limit: usize,
 ) -> Result<Changes> {
     let old: Option<String> =
         db.query_row("SELECT zones FROM views WHERE stamp = ?1", [stamp], |r| r.get(0)).optional()?;
-    let old: View = old.and_then(|text| serde_json::from_str(&text).ok()).ok_or(Error::CursorExpired)?;
+    let mut old: View = old.and_then(|text| serde_json::from_str(&text).ok()).ok_or(Error::CursorExpired)?;
+    // Older servers did not mark partially delivered zones. If an old
+    // comparison was interrupted we cannot tell which ones need repairing.
+    let legacy = interrupted && !old.values().any(|seen| seen.partial);
     // Another role changes what may be done with every single item.
     let differs = |(id, seen): &(&String, &Seen)| {
-        old.get(*id).is_some_and(|before| Seen { root: seen.root.clone(), ..before.clone() } != **seen)
+        old.get(*id).is_some_and(|before| legacy || Seen { root: seen.root.clone(), ..before.clone() } != **seen)
     };
     let differing: Vec<&String> = access.zones.iter().filter(differs).map(|(id, _)| id).collect();
-    let differing = serde_json::to_string(&differing).unwrap();
+    let ids = serde_json::to_string(&differing).unwrap();
     let mut query = db.prepare_cached(&format!(
         "{ITEM} WHERE n.zone IN (SELECT value FROM json_each(?1)) AND n.seq > ?2 ORDER BY n.seq LIMIT ?3"
     ))?;
-    let rows = query.query_map((differing, progress, limit as i64), |r| {
+    let rows = query.query_map((ids, progress, limit as i64), |r| {
         Ok((r.get::<_, i64>("seq")?, shown(access, r)?))
     })?;
     let (mut changed, mut seen, mut last) = (vec![], 0, progress);
@@ -829,6 +842,22 @@ fn changes_of_view(
         }
     }
     if seen == limit {
+        // Each page is applied immediately. Preserve the original roots
+        // for moves and deletions, but mark roles that may now be mixed.
+        // A reversal must replay them even if the final view equals the first.
+        let mut marked = false;
+        for id in differing {
+            let zone = old.get_mut(id).unwrap();
+            marked |= !zone.partial;
+            zone.partial = true;
+        }
+        let stamp = if marked {
+            let stamp = view_stamp(db, &old)?;
+            remember(db, &stamp, &old)?;
+            stamp
+        } else {
+            stamp.to_owned()
+        };
         let cursor = format!("{stamp}-{since}-{}-{last}", access.stamp);
         return Ok(Changes { changed, deleted: vec![], cursor, more: true });
     }
@@ -873,7 +902,7 @@ fn changes_of_view(
         deleted.append(&mut all);
     }
     once(&mut deleted);
-    remember(db, access)?;
+    remember(db, &access.stamp, &access.zones)?;
     Ok(Changes { changed, deleted, cursor: access.cursor(since), more: true })
 }
 

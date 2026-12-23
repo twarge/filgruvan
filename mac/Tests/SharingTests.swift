@@ -34,6 +34,28 @@ import Testing
         if let contents { #expect(try await bobs.fetch(item.id).0 == Data(contents.utf8)) }
     }
 
+    @Test func changingTheSearchImmediatelyInvalidatesTheSelection() async throws {
+        let (_, sharing) = try await folder()
+        sharing.text = "bob li"
+        await sharing.look()
+        let stale = try #require(sharing.found?.first)
+        sharing.text = "someone else"
+        #expect(sharing.found == nil)
+        await sharing.share(with: stale)
+        #expect(sharing.shares?.grants.isEmpty == true)
+    }
+
+    @Test func recoverySkipsSharedFoldersAndFiles() async throws {
+        let (shared, _) = try await folder(.viewer)
+        let own = try #require(shared.parent)
+        _ = try await anns.create(Live.item("\(shared.name) 2", in: own), Data("occupied".utf8))
+        let id = try #require(try await anns.recovered(ann.server, named: shared.name))
+        let safe = try await anns.see(id)
+        #expect(safe.parent == own && safe.name == "\(shared.name) 3" && !safe.shared)
+        #expect(try await anns.recovered(ann.server, named: shared.name) == id)
+        #expect(try await bobs.list(.init(shared.id)).isEmpty)
+    }
+
     @Test func theWindowSharesAndEnds() async throws {
         let (folder, sharing) = try await folder()
         #expect(folder.canShare == true && sharing.shares?.home.owner == ann.user.id && sharing.shares?.grants.isEmpty == true)

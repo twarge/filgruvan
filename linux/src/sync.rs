@@ -278,7 +278,7 @@ impl Engine {
             self.waiting.clear();
             self.work.disk.check(&self.folder)?;
             self.pull().await?;
-            self.look_aside()?;
+            self.clear_old(false).await?;
             match self.round().await {
                 Ok(true) => continue,
                 Ok(false) => {}
@@ -454,12 +454,8 @@ impl Engine {
 
     /// Throws away what was replaced or removed a while ago. If someone has
     /// written to it since, it comes back as a file of its own.
-    fn look_aside(&mut self) -> Result<()> {
-        self.clear_old(false)
-    }
-
     /// With `all`, whatever may still be written to comes back too.
-    pub fn clear_old(&mut self, all: bool) -> Result<()> {
+    pub async fn clear_old(&mut self, all: bool) -> Result<()> {
         let (kept, work) = (self.work.records().kept()?, self.work.clone());
         let disk = &work.disk;
         let mut soonest = None;
@@ -492,7 +488,7 @@ impl Engine {
             } else {
                 let name = names::conflicted(&old.name, &self.work.person, 1);
                 tracing::warn!("a program wrote to “{}” after it was replaced: it comes back as “{name}”", old.name);
-                self.bring_back(&old.aside, old.parent.as_deref(), &name)?;
+                self.bring_back(&old.aside, old.parent.as_deref(), &name, all).await?;
             }
             self.work.records().end_kept(&old.aside)?;
         }
@@ -514,11 +510,13 @@ impl Engine {
         Ok(())
     }
 
-    fn bring_back(&self, aside: &str, parent: Option<&str>, name: &str) -> Result<()> {
+    async fn bring_back(&mut self, aside: &str, parent: Option<&str>, name: &str, leaving: bool) -> Result<()> {
         let folder = parent.and_then(|id| self.place_of(id)).filter(|path| self.work.disk.look(path).is_ok_and(|look| look.is_some()));
         let folder = match folder {
             Some(folder) => folder,
-            None => self.recovered()?,
+            // Sign-out can run offline. Nothing here will be uploaded again.
+            None if leaving => PathBuf::new(),
+            None => self.recovered().await?,
         };
         for number in 1..100 {
             let name = if number > 1 { names::fit(name, &format!(" {number}")) } else { name.to_owned() };
@@ -544,23 +542,57 @@ impl Engine {
 
     /// The folder for changes to what is gone, or may only be viewed. The Mac
     /// app has the same.
-    fn recovered(&self) -> Result<PathBuf> {
+    async fn recovered(&mut self) -> Result<PathBuf> {
         let mine = {
             let records = self.work.records();
             let mine = records.items.values().find(|item| item.parent.is_none() && item.kind == Kind::Space && !item.shared);
-            mine.and_then(|mine| records.synced.get(&mine.id)).map(|mine| mine.name.clone())
+            mine.and_then(|mine| records.synced.get(&mine.id)).cloned().ok_or(Error::Moved)?
         };
-        let path = Path::new(&mine.ok_or(Error::Moved)?).join("Recovered");
-        if self.work.disk.look(&path)?.is_none() {
-            self.work.disk.make_folder(&path)?;
+        let root = Path::new(&mine.name);
+        if !self.work.disk.look(root)?.is_some_and(|look| mine.is_same_one(&look)) {
+            return Err(Error::Moved);
         }
-        Ok(path)
+        for number in 1..=1000 {
+            let name = if number == 1 { "Recovered".to_owned() } else { format!("Recovered {number}") };
+            let path = root.join(&name);
+            // The name alone doesn't tell us who can see the folder. Check
+            // both the current server item and its identity on this disk.
+            if let Some(look) = self.work.disk.look(&path)? {
+                let known = {
+                    let records = self.work.records();
+                    records.synced.values().find(|s| s.parent.as_ref() == Some(&mine.id) && s.name == name && s.is_same_one(&look)).cloned()
+                };
+                let Some(known) = known.filter(|s| s.kind == Kind::Folder) else { continue };
+                let item = match self.work.server.item(&known.id).await {
+                    Err(e) if e.is("not_found") => continue,
+                    answer => answer?,
+                };
+                if item.parent.as_ref() != Some(&mine.id) || item.trashed.is_some() || item.shared || item.is_share {
+                    continue;
+                }
+                if !self.work.disk.look(&path)?.is_some_and(|look| known.is_same_one(&look)) {
+                    return Err(Error::Moved);
+                }
+            } else {
+                let item = match self.work.server.make_folder(&mine.id, &name, crate::disk::now() / 1_000_000).await {
+                    Err(e) if e.is("name_taken") => continue,
+                    answer => answer?,
+                };
+                let look = self.work.disk.make_folder(&path)?;
+                let synced = Synced::new(&item, &name, &look);
+                let mut records = self.work.records();
+                records.learn(vec![item], &[], &[], None)?;
+                records.note(synced)?;
+            }
+            return Ok(path);
+        }
+        Err(Error::Unfit("Couldn’t find a private folder for recovered files.".into()))
     }
 
     /// Moves something to where it isn't in anyone's way, with its changes.
-    fn recover(&self, path: &Path, look: &Look) -> Result<()> {
-        let (folder, name) = (self.recovered()?, path.file_name().unwrap_or_default());
-        tracing::warn!("{} was changed here, but can’t be sent: it goes to “Recovered”", path.display());
+    async fn recover(&mut self, path: &Path, look: &Look) -> Result<()> {
+        let (folder, name) = (self.recovered().await?, path.file_name().unwrap_or_default());
+        tracing::warn!("{} was changed here, but can’t be sent: it goes to “{}”", path.display(), folder.display());
         let mut new = folder.join(name);
         if self.work.disk.look(&new)?.is_some() {
             let name = name.to_string_lossy();
@@ -771,7 +803,7 @@ impl Engine {
                     return Ok(Step::Stop);
                 }
                 Err(e) if e.is("forbidden") => {
-                    self.recover(&node.path, &node.look)?;
+                    self.recover(&node.path, &node.look).await?;
                     self.forget(std::slice::from_ref(&item.id))?;
                     return Ok(Step::Stop);
                 }
@@ -1169,7 +1201,12 @@ impl Engine {
         for at in (1..view.seen.nodes.len()).rev() {
             let node = &view.seen.nodes[at];
             let Some(id) = node.id.clone().filter(|id| !view.alive.contains(id)) else { continue };
-            let failed = node.shut.is_some() || node.children.iter().any(|child| unsure.contains(child));
+            // A nested grant may survive the loss of its parent. Leave its
+            // ancestors in place until follow_move has moved it out, or we
+            // would recover the entire live subtree and forget its identity.
+            let failed = node.shut.is_some() || node.children.iter().any(|child| {
+                unsure.contains(child) || view.seen.nodes[*child].id.as_ref().is_some_and(|id| view.alive.contains(id))
+            });
             if failed {
                 unsure.insert(at);
                 continue;
@@ -1229,7 +1266,7 @@ impl Engine {
                     continue;
                 }
                 // The whole of a shared folder that is shared no more.
-                self.recover(&path, &look)?;
+                self.recover(&path, &look).await?;
                 self.forget(&view.synced_below(&id))?;
                 return Ok(true);
             };
@@ -1285,7 +1322,7 @@ impl Engine {
                     progress = true;
                 }
                 Err(Error::Refused(r)) if r.code == "forbidden" && job.look.is_some() => {
-                    progress |= self.recover_job(&job)?;
+                    progress |= self.recover_job(&job).await?;
                 }
                 Err(e) if e.is_general() => stopped = Some(e),
                 Err(e) => {
@@ -1301,12 +1338,12 @@ impl Engine {
 
     /// Someone changed what they may only view. The change goes where it is
     /// theirs, and the other one is fetched again.
-    fn recover_job(&mut self, job: &Job) -> Result<bool> {
+    async fn recover_job(&mut self, job: &Job) -> Result<bool> {
         let (Some(look), Some(was)) = (&job.look, &job.was) else {
             self.problem(&job.path, "It can’t be sent: you may only view this folder.");
             return Ok(false);
         };
-        self.recover(&job.path, look)?;
+        self.recover(&job.path, look).await?;
         self.forget(std::slice::from_ref(&was.id))?;
         Ok(true)
     }
