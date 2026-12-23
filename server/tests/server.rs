@@ -615,6 +615,46 @@ async fn an_administrator_manages_without_reading() {
     assert_eq!((&log[0]["action"], &log[0]["detail"]), (&json!("delete_user"), &json!("Bob")));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_logo_of_ones_own() {
+    let w = World::new().await;
+    let (ann, bob) = (w.browser("ann").await, w.mac("bob").await);
+    let logo = async |who: &Person<'_>| who.get("/api/me").await.ok()["logo"].clone();
+    assert_eq!(logo(&bob).await, json!({ "light": null, "dark": null }));
+    assert_eq!(bob.get("/api/logo/light").await.status, 404);
+
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>";
+    let now = ann.raw("PUT", "/api/admin/logo/light", &[], svg).await.ok();
+    assert!(now["light"].is_string() && now["dark"].is_null());
+    assert_eq!(logo(&bob).await, now);
+    let shown = bob.get("/api/logo/light").await;
+    assert_eq!((shown.status, &shown.body[..]), (200, svg.as_bytes()));
+    assert_eq!(shown.headers["content-type"], "image/svg+xml");
+    assert_eq!(shown.headers["x-content-type-options"], "nosniff");
+    let policy = shown.headers["content-security-policy"].to_str().unwrap();
+    assert!(policy.contains("sandbox") && !policy.contains("script"), "{policy}");
+    assert_eq!(w.raw("GET", "/api/logo/light").await, 401);
+
+    // Another one has another tag. What isn't a picture changes nothing.
+    let png = [b"\x89PNG\r\n\x1a\n".to_vec(), sample(1000)].concat();
+    let next = ann.raw("PUT", "/api/admin/logo/light", &[], png.clone()).await.ok();
+    assert_ne!(next["light"], now["light"]);
+    ann.raw("PUT", "/api/admin/logo/dark", &[], svg).await.ok();
+    let large = [&png[..], &sample(1 << 20)].concat();
+    for wrong in [b"<html></html>".to_vec(), vec![], large] {
+        let answer = ann.raw("PUT", "/api/admin/logo/light", &[], wrong).await;
+        assert_eq!((answer.status, answer.code()), (400, "invalid".into()));
+    }
+    assert_eq!(ann.raw("PUT", "/api/admin/logo/blue", &[], svg).await.status, 400);
+    assert_eq!(bob.get("/api/logo/light").await.body[..], png[..]);
+
+    ann.call("DELETE", "/api/admin/logo/light", json!({})).await.ok();
+    assert_eq!(logo(&bob).await, json!({ "light": null, "dark": now["light"] }));
+    assert_eq!(bob.get("/api/logo/light").await.status, 404);
+    let log = ann.get("/api/admin/audit").await.ok();
+    assert_eq!((&log[0]["action"], &log[0]["detail"]), (&json!("remove_logo"), &json!("light")));
+}
+
 /// The paths of all routes in these files.
 fn routes(files: &[&str]) -> std::collections::BTreeSet<String> {
     let paths = files.iter().flat_map(|text| text.split("route(\"").skip(1));
@@ -774,11 +814,13 @@ async fn each_route_asks_who_may() {
     assert!(!String::from_utf8_lossy(&editor.get("/api/sessions").await.body).contains(&session));
     assert_eq!(editor.call("DELETE", &format!("/api/sessions/{session}"), none()).await.status, 404);
     covered.insert("/api/sessions/{id}".into());
+    // Anyone signed in sees the logo: `a_logo_of_ones_own`.
+    covered.insert("/api/logo/{theme}".into());
     // `events_arrive_when_something_visible_changes` has this one.
     covered.extend(["/api/events", "/api/{*unknown}"].map(str::to_owned));
     let all = [include_str!("../src/api/mod.rs"), include_str!("../src/api/files.rs"), include_str!("../src/api/sharing.rs"),
-        include_str!("../src/api/keeping.rs")];
-    let all = routes(&all);
+        include_str!("../src/api/keeping.rs"), include_str!("../src/api/logo.rs")];
+    let all = routes(&all).into_iter().filter(|route| !route.starts_with("/api/admin/")).collect::<std::collections::BTreeSet<_>>();
     assert_eq!(all.difference(&covered).collect::<Vec<_>>(), Vec::<&String>::new(), "routes without a check here");
 }
 
@@ -827,8 +869,9 @@ async fn only_administrators_manage() {
     let (ann, bob) = (w.browser("ann").await, w.mac("bob").await);
     let own = bob.space("My Files").await;
     let folder = bob.call("POST", "/api/folders", json!({ "parent": own, "name": "Plans" })).await.ok()["id"].as_str().unwrap().to_owned();
-    for route in routes(&[include_str!("../src/api/admin.rs")]) {
-        let path = route.replace("{id}", &folder).replace("{folder}", &folder) + "?kind=user&principal=x";
+    let all = routes(&[include_str!("../src/api/admin.rs"), include_str!("../src/api/logo.rs")]);
+    for route in all.into_iter().filter(|route| route.starts_with("/api/admin/")) {
+        let path = route.replace("{theme}", "light").replace("{id}", &folder).replace("{folder}", &folder) + "?kind=user&principal=x";
         for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
             let answer = bob.call(method, &path, json!({ "name": "x", "members": [] })).await.status;
             assert!(answer == 403 || answer == 405, "{method} {route}: {answer}");

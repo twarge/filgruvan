@@ -4,6 +4,7 @@
 mod admin;
 mod files;
 mod keeping;
+mod logo;
 mod sharing;
 
 use crate::{
@@ -37,6 +38,7 @@ pub fn routes() -> Router<App> {
         .merge(sharing::routes())
         .merge(keeping::routes())
         .merge(admin::routes())
+        .merge(logo::routes())
         .route("/api/{*unknown}", any(async || Error::NotFound))
 }
 
@@ -48,14 +50,16 @@ async fn with_access<T: Send + 'static>(
     app.db.run(move |tx| work(tx, &Access::of(tx, &Session::user(tx, &id)?)?)).await
 }
 
-async fn me(State(app): State<App>, session: Session) -> Json<Value> {
-    Json(json!({
+async fn me(State(app): State<App>, session: Session) -> Result<Json<Value>> {
+    let logo = app.db.run(|tx| logo::tags(tx)).await?;
+    Ok(Json(json!({
         "user": session.user,
         "session": session.id,
         "server": env!("CARGO_PKG_VERSION"),
         "part_size": crate::store::CHUNK,
         "trash_days": app.config.retention.trash_days,
-    }))
+        "logo": logo,
+    })))
 }
 
 #[derive(Serialize)]

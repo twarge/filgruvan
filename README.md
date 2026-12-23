@@ -169,6 +169,12 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/com.twarge.filgruvan.serv
 Keep an offline copy of `master.key` somewhere safe, separate from the NAS.
 **Losing the key makes every file and backup unreadable.**
 
+### 6. Use your own logo
+
+As an administrator, open *Overview* on the web and choose a picture under
+*Logo*. It takes the place of Filgruvan's icon and name at the top left. You can
+give one for light screens and one for dark ones. A single one serves for both.
+
 ## Set up a Mac
 
 1. Run `make app`, move Filgruvan.app to Applications and open it.

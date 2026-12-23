@@ -1827,7 +1827,7 @@ mod tests {
     use crate::db::Db;
 
     pub struct World {
-        pub dir: tempfile::TempDir,
+        _dir: tempfile::TempDir, // goes with it
         pub db: Db,
         pub ann: User,
         pub bob: User,
@@ -1863,7 +1863,7 @@ mod tests {
                     Ok((own, team))
                 })
                 .unwrap();
-            Self { dir, db, ann, bob, own, team }
+            Self { _dir: dir, db, ann, bob, own, team }
         }
 
         pub fn as_user<T>(&self, user: &User, work: impl FnOnce(&Connection, &Access) -> Result<T>) -> Result<T> {
