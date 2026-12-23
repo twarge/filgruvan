@@ -51,9 +51,6 @@ struct FileDeeds: View {
                 }
                 if timeline.next != nil {
                     Button("Show Earlier") { Task { await timeline.showEarlier() } }.disabled(timeline.isBusy)
-                } else if let since = timeline.completeSince {
-                    Text("This is complete since \(Deed.time(since)). Of the time before that, only some is known.")
-                        .font(.callout).foregroundStyle(.secondary)
                 }
             }
             .listStyle(.inset)
@@ -93,7 +90,7 @@ private struct DeedRow: View {
                 Spacer()
                 if let size = deed.size {
                     if let version = deed.versions.first {
-                        Kept(version: version, timeline: timeline, preview: $preview)
+                        KeptVersion(version: version, timeline: timeline, preview: $preview)
                     } else {
                         Text(size, format: .byteCount(style: .file)).foregroundStyle(.secondary)
                         Text("No longer kept").foregroundStyle(.secondary)
@@ -111,7 +108,7 @@ private struct DeedRow: View {
                         HStack(spacing: 10) {
                             Text(Deed.time(version.created))
                             Spacer()
-                            Kept(version: version, timeline: timeline, preview: $preview)
+                            KeptVersion(version: version, timeline: timeline, preview: $preview)
                         }
                         .font(.callout)
                     }

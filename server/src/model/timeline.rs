@@ -71,50 +71,6 @@ pub(super) fn note(db: &Connection, node: &str, user: &str, what: &str, other: O
     Ok(())
 }
 
-/// Fills the timeline with what an older database still knows: the versions it
-/// kept, and names and places without who changed them.
-pub fn recall(db: &Connection) -> rusqlite::Result<()> {
-    // Their names went with them.
-    db.execute(
-        "INSERT INTO former SELECT id, 'someone who has left' FROM
-             (SELECT created_by AS id FROM versions UNION SELECT trashed_by FROM nodes WHERE trashed_by IS NOT NULL)
-         WHERE id NOT IN (SELECT id FROM users)",
-        (),
-    )?;
-    // The zone of the time isn't known. Without it, only those who can see the
-    // folder see what happened there.
-    db.execute(
-        "WITH p AS (
-             SELECT p.*, n.trashed_by, lag(p.name) OVER w AS was, lag(p.parent) OVER w AS origin,
-                 lag(p.until) OVER w AS gone, lead(p.since) OVER w AS next
-             FROM places p JOIN nodes n ON n.id = p.node WHERE n.kind IN ('file', 'package')
-             WINDOW w AS (PARTITION BY p.node ORDER BY p.since, p.rowid))
-         INSERT INTO timeline (node, what, user, since, at, other, name, folder)
-             SELECT node, 'trashed', iif(next IS NULL, trashed_by, NULL), until, until, NULL, name, parent FROM p
-                 WHERE until IS NOT NULL AND (next IS NULL OR next > until)
-             UNION ALL SELECT node, 'back', NULL, since, since, NULL, name, parent FROM p WHERE gone < since
-             UNION ALL SELECT node, 'moved', NULL, since, since, origin, name, parent FROM p WHERE origin != parent
-             UNION ALL SELECT node, 'renamed', NULL, since, since, was, name, parent FROM p WHERE was != name",
-        (),
-    )?;
-    let mut all = db.prepare(
-        "SELECT v.id, v.node, v.created_by, v.created_at, v.size,
-             abs(v.created_at - (SELECT min(since) FROM places WHERE node = v.node)) < 1000
-         FROM versions v ORDER BY v.node, v.created_at, v.rowid",
-    )?;
-    type Row = (String, String, String, i64, u64, Option<bool>);
-    let all = all.query_map((), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
-    let all: Vec<Row> = all.collect::<rusqlite::Result<_>>()?;
-    let mut before = None;
-    for (version, node, user, at, size, at_first) in &all {
-        let is_first = before.replace(node) != Some(node) && *at_first == Some(true);
-        let source = if is_first { Source::New } else { Source::Save };
-        let line = note_contents(db, node, user, *at, source, *size, None)?;
-        db.prepare_cached("UPDATE versions SET line = ?2 WHERE id = ?1")?.execute((version, line))?;
-    }
-    db::set_meta(db, "timeline_since", &now().to_string())
-}
-
 #[derive(Debug, Serialize)]
 pub struct Line {
     pub id: i64,
@@ -149,8 +105,6 @@ pub struct Timeline {
     pub lines: Vec<Line>,
     /// Pass as `before` for the next page.
     pub next: Option<i64>,
-    /// Since when all is recorded, if the file is older than that.
-    pub complete_since: Option<i64>,
 }
 
 /// The name of something, for those who can see it.
@@ -210,13 +164,7 @@ pub fn timeline(
         }
         lines.push(line);
     }
-    let made: Option<i64> = db.query_row("SELECT min(since) FROM places WHERE node = ?1", [id], |r| r.get(0))?;
-    let complete_since = meta(db, "timeline_since")?.and_then(|s| s.parse().ok());
-    Ok(Timeline {
-        next: lines.last().filter(|_| more).map(|line| line.id),
-        complete_since: complete_since.filter(|since| made.is_none_or(|made| made < *since)),
-        lines,
-    })
+    Ok(Timeline { next: lines.last().filter(|_| more).map(|line| line.id), lines })
 }
 
 #[cfg(test)]
@@ -360,7 +308,7 @@ mod tests {
         let (mut all, mut before) = (vec![], None);
         for expected in [4, 2] {
             let page = w.ann(|db, a| timeline(db, a, &file.id, before, 4, false)).unwrap();
-            assert_eq!((page.lines.len(), page.next.is_some(), page.complete_since), (expected, expected == 4, None));
+            assert_eq!((page.lines.len(), page.next.is_some()), (expected, expected == 4));
             before = page.next;
             all.extend(page.lines.into_iter().map(|line| line.id));
         }
@@ -440,46 +388,5 @@ mod tests {
         }).unwrap();
         assert_eq!(told(&w, &w.ann, &file), ["Ann made", "Bob saved"]);
         assert_eq!(w.ann(|db, a| versions(db, a, &file.id)).unwrap()[0].by.as_deref(), Some("Bob"));
-    }
-
-    #[test]
-    fn an_older_database_tells_what_it_knows() {
-        let w = World::new();
-        let (d, private) = (w.folder(&w.team, "d"), w.folder(&w.own, "p"));
-        let (file, gone) = (w.file(&w.team, "a"), w.file(&private.id, "s"));
-        let pause = || std::thread::sleep(std::time::Duration::from_millis(3));
-        for (user, patch) in [(&w.bob, named("b")), (&w.ann, into(&d.id)), (&w.ann, trashed(true)), (&w.bob, trashed(false))] {
-            pause();
-            change(&w, user, &file, patch);
-        }
-        change(&w, &w.ann, &gone, named("t"));
-        change(&w, &w.ann, &gone, into(&w.team));
-        pause();
-        change(&w, &w.bob, &gone, trashed(true));
-        later(&w, 30);
-        for size in [11, 12, 13] {
-            save(&w, &w.bob, &file, size); // The first version goes.
-        }
-        // Bob's name is lost, as before version 6.
-        let old = "DROP TABLE timeline; DROP TRIGGER removed; DROP TABLE former; ALTER TABLE versions DROP COLUMN line;
-                   UPDATE spaces SET owner = NULL WHERE owner = 'bob'; DELETE FROM users WHERE id = 'bob';
-                   PRAGMA user_version = 5;";
-        w.db.run_blocking(|tx| Ok(tx.execute_batch(old)?)).unwrap();
-        let before = now();
-        let w = World { db: db::Db::open(&w.dir.path().join("db"), None).unwrap(), ..w };
-        let left = "someone who has left";
-        assert_eq!(told(&w, &w.ann, &file), ["? renamed a", "? moved from Team to d", "? trashed", "? back", &format!("{left} saved x3")]);
-        let page = w.ann(|db, a| timeline(db, a, &file.id, None, 9, false)).unwrap();
-        assert!(page.complete_since.is_some_and(|since| since >= before));
-        assert_eq!(page.lines[0].versions.iter().map(|v| v.size).collect::<Vec<_>>(), [13, 12, 11]);
-        assert_eq!(told(&w, &w.ann, &gone), ["Ann made", "? renamed s", "? moved from p to Team", &format!("{left} trashed")]);
-        // From here on all is known.
-        change(&w, &w.ann, &file, named("c"));
-        assert_eq!(told(&w, &w.ann, &file).last().unwrap(), "Ann renamed b");
-        let new = w.file(&w.own, "new");
-        assert_eq!(w.ann(|db, a| timeline(db, a, &new.id, None, 9, false)).unwrap().complete_since, None);
-        // Opening it again adds nothing.
-        db::Db::open(&w.dir.path().join("db"), None).unwrap();
-        assert_eq!(told(&w, &w.ann, &file).len(), 6);
     }
 }

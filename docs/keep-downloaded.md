@@ -216,7 +216,7 @@ Downloading is different. *Download Now* means "I need this now", and mostly isn
 
 ### On the server
 
-A new table, database version 5:
+A new table:
 
 ```sql
 CREATE TABLE keeps (
@@ -274,7 +274,7 @@ It says "my Macs", as the browser's own computer may not be one.
 |---|---|
 | Older app, new server | It ignores the new field. Everything works as today, and nothing is kept |
 | New app, older server | The server sends no choices, and the commands say that it needs an update. Finder's *Remove Download* is hidden all the same, so Filgruvan's own must work without the new call |
-| Going back to an older server | Not possible without a backup, as with each new database version |
+| Going back to an older server | Not possible without a backup: it can't open the newer database |
 
 ### Limits
 

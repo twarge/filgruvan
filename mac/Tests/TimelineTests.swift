@@ -43,7 +43,7 @@ import Testing
         _ = try await anns.modify(tagged, from: saved, .tagData)
 
         let hers = await open(saved, ann)
-        #expect(hers.problem == nil && hers.file?.name == "plan.txt" && hers.next == nil && hers.completeSince == nil)
+        #expect(hers.problem == nil && hers.file?.name == "plan.txt" && hers.next == nil)
         #expect(hers.deeds.map(\.words) == [
             "Changed by \(two)", "Moved from “\(secret.name)” to “\(folder.name)” by \(one)",
             "Renamed from “draft.txt” to “plan.txt” by \(one)", "Added by \(one)",

@@ -250,8 +250,7 @@ minutes between them share a line, for up to an hour.
 
 You can open or restore any version that Filgruvan still keeps. The list itself
 stays complete for as long as the file exists, also after old versions are
-gone. For files older than this feature, it shows what the server still knew
-when it was updated, and says since when it is complete.
+gone.
 
 In a shared file's timeline, people don't see renames, moves and trips to the
 Trash that happened where they can't see, as before it was shared. Set

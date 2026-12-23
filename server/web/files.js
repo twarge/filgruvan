@@ -333,7 +333,7 @@ function timeline(item, page, restore) {
     return l.versions.length < 2 ? row : [row, h("details", {}, h("summary", {}, "Each save"), l.versions.map(save),
       lost > 0 && h("p", { className: "soft" }, `${count(lost, "earlier save")} no longer kept`))];
   };
-  const add = ({ lines, next, complete_since }) => {
+  const add = ({ lines, next }) => {
     list.append(...lines.flatMap(line));
     if (next) {
       const older = button("Show earlier", () => attempt(async () => {
@@ -342,8 +342,6 @@ function timeline(item, page, restore) {
         add(page);
       }));
       list.append(older);
-    } else if (complete_since) {
-      list.append(h("p", { className: "soft" }, `This is complete since ${both.format(complete_since)}. Of the time before that, only some is known.`));
     }
   };
   add(page);

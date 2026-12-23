@@ -525,48 +525,4 @@ mod tests {
         assert!(matches!(w.back(&w.team, then, &[&big]), Err(Error::OverQuota)));
         assert_eq!(w.names(&w.team), ["d"]);
     }
-
-    #[test]
-    fn a_database_from_before_keeps_what_it_knows() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("db");
-        db::make_old(
-            &path,
-            "INSERT INTO users VALUES ('ann', 'ann', 'Ann', '', '[]', 0, 0, 0);
-             INSERT INTO spaces VALUES ('s', 'ann', NULL, 100), ('o', NULL, NULL, 100);
-             INSERT INTO members VALUES ('o', 'user', 'ann', 'editor');
-             INSERT INTO objects VALUES ('o1', 1, 0, NULL), ('o2', 2, 0, NULL);
-             INSERT INTO nodes (id, space, parent, name, name_key, is_folder, version, seq, created_at, modified_at, trashed_at)
-             VALUES ('s', 's', NULL, 'Ann', 'ann', 1, NULL, 1, 5, 5, NULL), ('d', 's', 's', 'd', 'd', 1, NULL, 2, 5, 5, NULL),
-                    ('f', 's', 'd', 'f', 'f', 0, 'v2', 3, 5, 5, NULL), ('t', 's', 's', 't', 't', 1, NULL, 4, 5, 5, 400),
-                    ('o', 'o', NULL, 'Other', 'other', 1, NULL, 5, 500, 500, NULL),
-                    ('y', 'o', 'o', 'Straße.txt', 'straße.txt', 0, NULL, 6, 500, 500, NULL),
-                    ('z', 'o', 'o', 'STRASSE.txt', 'strasse.txt', 0, NULL, 7, 500, 500, NULL);
-             UPDATE meta SET value = 7 WHERE key = 'seq';
-             INSERT INTO views VALUES ('old', '{\"s\": [\"editor\", false], \"o\": [\"editor\", true]}');
-             INSERT INTO versions VALUES ('v1', 'f', 'o1', 200, 'ann'), ('v2', 'f', 'o2', 300, 'ann');",
-        );
-        let db = db::Db::open(&path, None).unwrap();
-        drop(db);
-        let db = db::Db::open(&path, None).unwrap();
-        let ann = User { id: "ann".into(), name: "Ann".into(), email: String::new(), groups: vec![], is_admin: false };
-        let see = |folder: &str, at: i64| -> Vec<(String, u64)> {
-            let work = |tx: &rusqlite::Transaction| moment(tx, &Access::of(tx, &ann)?, folder, at);
-            db.run_blocking(work).unwrap().items.into_iter().map(|p| (p.name, p.size)).collect()
-        };
-        assert_eq!(see("s", 150), [("d".to_owned(), 0), ("t".to_owned(), 0)]);
-        assert_eq!(see("s", 450), [("d".to_owned(), 0)]);
-        assert!(see("d", 150).is_empty());
-        // A Mac goes on from where it was, and only hears of the new name below.
-        let page = db.run_blocking(|tx| changes(tx, &Access::of(tx, &ann)?, "old-7", 9)).unwrap();
-        assert_eq!((page.changed.len(), page.deleted.len(), page.more), (0, 0, true));
-        let page = db.run_blocking(|tx| changes(tx, &Access::of(tx, &ann)?, &page.cursor, 9)).unwrap();
-        assert_eq!((page.changed.len(), page.deleted.len(), page.more), (1, 0, false));
-        // Two names that only version 3 knows to be the same.
-        let names = db.run_blocking(|tx| Ok(children(tx, &Access::of(tx, &ann)?, "o", None, 9)?.items)).unwrap();
-        let mut names: Vec<_> = names.into_iter().map(|i| (i.name, i.kind)).collect();
-        names.sort_by(|a, b| a.0.cmp(&b.0));
-        assert_eq!(names, [("STRASSE 2.txt".to_owned(), Kind::File), ("Straße.txt".to_owned(), Kind::File)]);
-        assert_eq!((see("d", 250), see("d", 350)), (vec![("f".to_owned(), 1)], vec![("f".to_owned(), 2)]));
-    }
 }

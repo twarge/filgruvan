@@ -72,8 +72,6 @@ final class FileTimeline {
     private(set) var deeds: [Deed] = []
     /// From where to ask for earlier ones, if there are any.
     private(set) var next: Int64?
-    /// Since when everything is known, if the file is older than that.
-    private(set) var completeSince: Int64?
     private(set) var isBusy = false
     private(set) var note: String?
     private(set) var problem: String?
@@ -81,7 +79,7 @@ final class FileTimeline {
 
     init(server: Server) { (self.server, previews) = (server, Previews(server, for: "Timeline")) }
 
-    private struct Page: Decodable { let lines: [Deed], next: Int64?, completeSince: Int64? }
+    private struct Page: Decodable { let lines: [Deed], next: Int64? }
 
     private func page(_ id: String, before: Int64? = nil) async throws -> Page {
         do {
@@ -97,7 +95,7 @@ final class FileTimeline {
         await work {
             file = try await server.call("GET", "/api/items/\(id)", as: Item.self)
             let page = try await page(id)
-            (deeds, next, completeSince) = (page.lines, page.next, page.completeSince)
+            (deeds, next) = (page.lines, page.next)
         }
     }
 
