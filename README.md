@@ -6,7 +6,8 @@ files on a UniFi NAS.
 
 - **Finder** uses the same File Provider framework as iCloud Drive. Files
   download when you open them. Finder shows upload progress and syncs tags
-  and the Trash. If two people save conflicting edits, Filgruvan keeps both
+  and the Trash, and shows small pictures of files that aren't downloaded.
+  If two people save conflicting edits, Filgruvan keeps both
   versions. When macOS presents a document package such as an `.rtfd` as
   one item, Filgruvan syncs the whole package in one operation.
 - **History** lets you browse a folder as it looked before a change and
@@ -207,7 +208,7 @@ deeper, and end the share in the same place.
   that hadn't been sent yet go to *Recovered* in their *My Files*.
 - **Storage** counts towards the folder's owner.
 - **In Finder**, a shared folder has two people on its icon, and beside its name
-  whose it is.
+  whose it is. Finder asks first when a move changes who can see something.
 
 People and Pocket ID groups can be chosen once someone has signed in.
 Administrators can make more groups under *Groups*, and see or end every share
@@ -280,6 +281,11 @@ Filgruvan has no iPhone app or
 full-text search. It runs one server at a time without failover.
 The activity list records whole downloads and omits individual byte ranges
 requested when a media player seeks through a file.
+
+The Mac that uploads a file makes the small picture of it. Images and PDFs of
+up to 10 MB that came without one, such as from a browser, get theirs when Finder on
+an editor's Mac first shows them. That Mac downloads the file for it, which the
+activity list records.
 
 ## Development
 

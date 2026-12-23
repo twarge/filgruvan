@@ -31,6 +31,7 @@ pub fn routes() -> Router<App> {
     let parts = put(put_part).layer(DefaultBodyLimit::max(CHUNK as usize));
     let small = post(upload_small).layer(DefaultBodyLimit::max(CHUNK as usize));
     let known = post(known_contents).layer(DefaultBodyLimit::max(32 << 20));
+    let pictures = get(picture).put(put_picture).layer(DefaultBodyLimit::max(model::LARGEST_PICTURE as usize));
     let packages = post(commit_package).layer(DefaultBodyLimit::max(256 << 20));
     Router::new()
         .route("/api/spaces", get(spaces))
@@ -38,6 +39,7 @@ pub fn routes() -> Router<App> {
         .route("/api/items/{id}/children", get(children))
         .route("/api/items/{id}/content", get(content))
         .route("/api/items/{id}/fork", get(fork))
+        .route("/api/items/{id}/picture", pictures)
         .route("/api/items/{id}/manifest", get(manifest))
         .route("/api/items/{id}/parts/{object}", get(part))
         .route("/api/items/{id}/versions", get(versions))
@@ -397,17 +399,22 @@ async fn finish_upload(State(app): State<App>, session: Session, Path(id): Path<
 
 /// All of a small file in one request. A package can have thousands.
 async fn upload_small(State(app): State<App>, session: Session, body: Bytes) -> Result<Json<Value>> {
+    let done = store_small(&app, &session, body).await?;
+    Ok(Json(json!({ "id": done.id, "hash": done.hash })))
+}
+
+async fn store_small(app: &App, session: &Session, body: Bytes) -> Result<NewObject> {
     let (id, size) = (new_id(), body.len() as u64);
     let hash = model::content_hash((size > 0).then(|| sha256(&body)).as_ref().map(|h| &h[..]));
     // Known to the database first, so that nothing stays behind unnoticed.
-    let row = (id.clone(), session.user.id, size, now(), hash.clone());
+    let row = (id.clone(), session.user.id.clone(), size, now(), hash.clone());
     let sql = "INSERT INTO uploads (id, user, size, created_at, hash) VALUES (?1, ?2, ?3, ?4, ?5)";
     app.db.run(move |tx| Ok(tx.execute(sql, row)?)).await?;
     let object = id.clone();
     app.io(move |store| write_whole(store, &object, &body)).await?;
     let done = id.clone();
     app.db.run(move |tx| Ok(tx.execute("UPDATE uploads SET state = 1 WHERE id = ?1", [done])?)).await?;
-    Ok(Json(json!({ "id": id, "hash": hash })))
+    Ok(NewObject { id, size, hash: Some(hash) })
 }
 
 fn write_whole(store: &crate::store::Store, id: &str, data: &[u8]) -> std::result::Result<(), crate::store::StoreError> {
@@ -637,6 +644,65 @@ fn as_data(mut response: Response) -> Response {
     headers.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("attachment"));
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox; default-src 'none'"));
     response
+}
+
+// MARK: - Small pictures
+//
+// A Mac makes them, as it can show far more kinds of files than this server
+// should ever try to read.
+
+#[derive(Deserialize)]
+struct PictureQuery {
+    version: Option<String>,
+}
+
+/// Has no body if there is none.
+async fn picture(
+    State(app): State<App>, session: Session, Path(id): Path<String>, Query(q): Query<PictureQuery>, headers: HeaderMap,
+) -> Result<Response> {
+    let found = with_access(&app, &session, move |db, a| model::picture(db, a, &id, q.version.as_deref())).await?;
+    let Some((object, _)) = found else { return Ok(StatusCode::NO_CONTENT.into_response()) };
+    let tag = format!("\"{object}\"");
+    let known = headers.get(header::IF_NONE_MATCH).is_some_and(|v| v == tag.as_str());
+    let caching = [(header::ETAG, tag), (header::CACHE_CONTROL, "private, no-cache".to_owned())];
+    if known {
+        return Ok((StatusCode::NOT_MODIFIED, caching).into_response());
+    }
+    let data = app.io(move |store| store.open(&object)?.read_chunk(0)).await?;
+    let kind = picture_type(&data).ok_or_else(|| Error::Internal("a picture is of no known kind".into()))?;
+    let policy = "sandbox; default-src 'none'";
+    let kind = [(header::CONTENT_TYPE, kind), (header::CONTENT_SECURITY_POLICY, policy), (header::CONTENT_DISPOSITION, "inline")];
+    Ok((caching, kind, data).into_response())
+}
+
+/// The kinds that every browser and Mac can show.
+fn picture_type(data: &[u8]) -> Option<&'static str> {
+    match data {
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        _ => None,
+    }
+}
+
+#[derive(Deserialize)]
+struct NewPicture {
+    /// The contents that it shows.
+    revision: i64,
+}
+
+/// Adds the picture of a file that came without one, as from a browser.
+async fn put_picture(
+    State(app): State<App>, session: Session, Path(id): Path<String>, Query(q): Query<NewPicture>, body: Bytes,
+) -> Result<Json<Value>> {
+    if picture_type(&body).is_none() {
+        return Err(Error::Invalid("A picture has to be a JPEG or a PNG.".into()));
+    }
+    let item = id.clone();
+    if with_access(&app, &session, move |db, a| model::wants_picture(db, a, &item, q.revision)).await? {
+        let new = store_small(&app, &session, body).await?;
+        with_access(&app, &session, move |db, a| model::add_picture(db, a, &id, q.revision, &new)).await?;
+    }
+    Ok(Json(json!({})))
 }
 
 /// The resource fork of a file.

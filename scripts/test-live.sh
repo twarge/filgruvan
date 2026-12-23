@@ -25,7 +25,7 @@ TEST_RUNNER_FILGRUVAN_ACCOUNT=$(scripts/sign-in.py "ann berg" "http://localhost:
 TEST_RUNNER_FILGRUVAN_SECOND=$(scripts/sign-in.py "ann berg" "http://localhost:$second")
 TEST_RUNNER_FILGRUVAN_AGAIN=$(scripts/sign-in.py "ann berg" "http://localhost:$second")
 TEST_RUNNER_FILGRUVAN_OTHER=$(scripts/sign-in.py "bob lind" "http://localhost:$second")
-suites=(LiveTests HistoryTests TwoServersTests SharingTests)
+suites=(LiveTests LiveThumbnailsTests HistoryTests TwoServersTests SharingTests)
 result=$(xcodebuild ${XCODEBUILD_FLAGS:--project mac/Filgruvan.xcodeproj} -scheme Filgruvan test "${suites[@]/#/-only-testing:Tests/}" 2>&1) || failed=1
 grep -E "error:|✘|Test run|^\*\*" <<<"$result" || true
 # Skipped tests would also count as a success to xcodebuild.

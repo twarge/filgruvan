@@ -616,6 +616,76 @@ async fn an_administrator_manages_without_reading() {
 }
 
 /// The paths of all routes in these files.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nnot really";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_stays_with_its_contents() {
+    let w = World::new().await;
+    let ann = w.mac("ann").await;
+    let own = ann.space("My Files").await;
+    let small = async |data: &'static [u8]| ann.raw("POST", "/api/uploads/small", &[], data).await.ok()["id"].as_str().unwrap().to_owned();
+    let objects = async || w.app.db.run(|tx| Ok(tx.query_row("SELECT count(*) FROM objects", (), |r| r.get::<_, i64>(0))?)).await.unwrap();
+    let id_of = |answer: &Value| answer["item"]["id"].as_str().unwrap().to_owned();
+    let jpeg: &[u8] = b"\xff\xd8\xff\xe0 one";
+
+    // With the save.
+    let made = ann.upload(b"one", json!({ "parent": own, "name": "a.bin", "picture": small(jpeg).await })).await.ok();
+    let file = id_of(&made);
+    assert_eq!(made["item"]["picture"], true);
+    let path = format!("/api/items/{file}/picture");
+    let answer = ann.get(&path).await;
+    assert_eq!((answer.status, &answer.body[..]), (200, jpeg));
+    assert_eq!(answer.headers["content-type"], "image/jpeg");
+    let tag = answer.headers["etag"].to_str().unwrap().to_owned();
+    assert_eq!(ann.raw("GET", &path, &[("if-none-match", &tag)], "").await.status, 304);
+    // The first one stays.
+    let revision = made["item"]["content_rev"].as_i64().unwrap();
+    ann.raw("PUT", &format!("{path}?revision={revision}"), &[], PNG).await.ok();
+    assert_eq!(&ann.get(&path).await.body[..], jpeg);
+
+    // New contents have none, until someone sends one for just those.
+    let saved = ann.upload(b"two", json!({ "item": file, "base": revision })).await.ok();
+    assert!(saved["item"].get("picture").is_none());
+    assert_eq!(ann.get(&path).await.status, 204);
+    ann.raw("PUT", &format!("{path}?revision={revision}"), &[], PNG).await.ok();
+    assert_eq!(ann.get(&path).await.status, 204, "it was of the old contents");
+    let revision = saved["item"]["content_rev"].as_i64().unwrap();
+    ann.raw("PUT", &format!("{path}?revision={revision}"), &[], PNG).await.ok();
+    assert_eq!(&ann.get(&path).await.body[..], PNG);
+    // The old version still has its own, also when it comes back.
+    let versions = ann.get(&format!("/api/items/{file}/versions")).await.ok();
+    let old = versions[1]["id"].as_str().unwrap().to_owned();
+    assert_eq!(&ann.get(&format!("{path}?version={old}")).await.body[..], jpeg);
+    ann.call("POST", &format!("/api/items/{file}/versions/{old}/restore"), json!({})).await.ok();
+    assert_eq!(&ann.get(&path).await.body[..], jpeg);
+
+    // A picture that can't be used is no reason not to save.
+    for picture in ["0".repeat(32), small(b"").await] {
+        let made = ann.upload(b"x", json!({ "parent": own, "name": "b", "on_conflict": "rename", "picture": picture })).await.ok();
+        assert_eq!(ann.get(&format!("/api/items/{}/picture", id_of(&made))).await.status, 204);
+    }
+    for bad in [&b"<svg/>"[..], b""] {
+        assert_eq!(ann.raw("PUT", &format!("{path}?revision=1"), &[], bad).await.status, 400);
+    }
+    // A package has one too.
+    let entries = json!([{ "path": "a", "kind": "file", "object": small(b"a").await }]);
+    let save = json!({ "key": "k".repeat(32), "parent": own, "name": "c.rtfd", "entries": entries, "picture": small(PNG).await });
+    let package = id_of(&ann.call("POST", "/api/packages", save).await.ok());
+    assert_eq!(&ann.get(&format!("/api/items/{package}/picture")).await.body[..], PNG);
+
+    // They go when the contents do, and only then.
+    w.app.tidy().await.unwrap();
+    assert_eq!(&ann.get(&format!("{path}?version={old}")).await.body[..], jpeg);
+    for item in ann.get(&format!("/api/items/{own}/children")).await.ok()["items"].as_array().unwrap() {
+        ann.call("DELETE", &format!("/api/items/{}?for_good=true", item["id"].as_str().unwrap()), json!({})).await.ok();
+    }
+    w.app.db.run(|tx| Ok(tx.execute("UPDATE objects SET dropped_at = 1 WHERE dropped_at IS NOT NULL", ())?)).await.unwrap();
+    for _ in 0..2 {
+        w.app.tidy().await.unwrap();
+    }
+    assert_eq!(objects().await, 0, "something was left behind");
+}
+
 fn routes(files: &[&str]) -> std::collections::BTreeSet<String> {
     let paths = files.iter().flat_map(|text| text.split("route(\"").skip(1));
     paths.map(|rest| rest.split('"').next().unwrap().to_owned()).collect()
@@ -670,6 +740,8 @@ async fn each_route_asks_who_may() {
         ("GET", "/api/items/{id}/content", format!("{file}/content?version={old}"), none(), VIEW),
         ("GET", "/api/items/{id}/content", package.clone(), none(), VIEW),
         ("GET", "/api/items/{id}/fork", file.clone(), none(), VIEW),
+        ("GET", "/api/items/{id}/picture", file.clone(), none(), [404, 404, 204, 204]),
+        ("GET", "/api/items/{id}/picture", format!("{file}/picture?version={old}"), none(), [404, 404, 204, 204]),
         ("GET", "/api/items/{id}/manifest", package.clone(), none(), VIEW),
         ("GET", "/api/items/{id}/parts/{object}", format!("{package}/parts/{object}"), none(), VIEW),
         ("GET", "/api/items/{id}/versions", file.clone(), none(), VIEW),
@@ -727,6 +799,12 @@ async fn each_route_asks_who_may() {
         }
     }
     covered.extend(["/api/packages", "/api/uploads/{id}/commit"].map(str::to_owned));
+
+    // The body of this one isn't JSON.
+    for (who, status) in [(&admin, 404), (&outsider, 404), (&viewer, 403), (&editor, 200)] {
+        let answer = who.raw("PUT", &format!("/api/items/{into}/picture?revision=1"), &[], PNG).await;
+        assert_eq!(answer.status, status);
+    }
 
     // Moving, in and out.
     for (who, status) in [(&admin, 404), (&outsider, 404), (&viewer, 403), (&editor, 200)] {

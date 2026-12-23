@@ -262,6 +262,21 @@ CREATE TABLE team_members (
 CREATE INDEX team_members_by_user ON team_members(user);
 ";
 
+/// Small pictures of what is in files, made by the Macs that send them. This
+/// only adds to version 4 and later ones, and a server that doesn't know of it
+/// keeps it right all the same. So it needs no version of its own.
+const PICTURES: &str = "
+CREATE TABLE IF NOT EXISTS pictures (
+    contents TEXT PRIMARY KEY REFERENCES objects(id) ON DELETE CASCADE,  -- a version's object
+    object TEXT NOT NULL REFERENCES objects(id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS pictures_by_object ON pictures(object);
+-- Its contents are gone from the store by then, so nothing is left to wait for.
+CREATE TRIGGER IF NOT EXISTS picture_dropped AFTER DELETE ON pictures BEGIN
+    UPDATE objects SET dropped_at = 0 WHERE id = old.object;
+END;
+";
+
 const VERSION: i64 = 4;
 
 /// Names are compared as a Mac's file system does since version 3. Two that
@@ -351,6 +366,9 @@ impl Db {
                 version = 4;
             }
             let seq = if version == VERSION { seq(&connection)? } else { -1 };
+            if seq >= 0 {
+                connection.execute_batch(PICTURES)?;
+            }
             Ok::<_, rusqlite::Error>((connection, seq))
         };
         let (connection, seq) = open().map_err(|e| format!("the database {}: {e}", path.display()))?;

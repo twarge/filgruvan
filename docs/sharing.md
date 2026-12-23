@@ -53,6 +53,17 @@ The folder has one name, for everyone. **[choice]** Whoever may change what is i
 | The new name is taken where they can see it | Refused, as with any folder |
 | The new name is taken at the top, for someone it is shared with | They see *Budget (Ann Berg)* |
 
+## Finder asks before a move changes who can see something
+
+| What someone does in Finder | Finder says |
+|---|---|
+| Moves something to where other people see it | Who can see the place will see it too |
+| Moves something from there to where only they see it | The others will no longer have it |
+| Moves something out of Filgruvan | The same, for everyone |
+| Puts a shared folder in the Trash | It goes away for everyone |
+
+Each has a box to stop asking, and the account window can bring them back. Copies don't ask. Finder compares zones, which the server now sends with each item. A Mac learns the zone of what it already knew when that next changes, and doesn't ask before.
+
 ## Moving and deleting
 
 | What | Who may | What happens |
