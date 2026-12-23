@@ -8,6 +8,7 @@ A study from 22 December 2026, at commit `d34f1ab`, and what was built since.
 | Web | Built: menu, marks, and a list under *Your devices* |
 | Finder | Built: [the two commands](../mac/Sources/Files/Keeping.swift), the policy and a pin beside the name |
 | Mac app | Built: [size check](../mac/Sources/App/KeptFolders.swift) and [list](../mac/Sources/App/KeptSection.swift) in the account window, shown while there is something to choose |
+| iPhone and iPad | Left out: the choice is for Macs, and iOS has no such policy |
 
 Links to code in the study point at lines that have moved since. [What is different from the plan](#built-differently) and [what was tried in Finder](#tried-in-finder) come first.
 

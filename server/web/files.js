@@ -21,7 +21,9 @@ export const isFolder = (item) => item.kind === "folder" || item.kind === "space
 /** Whether it has contents, and versions of them. A package has: it is a folder to a browser, but one document to a Mac. */
 export const isFile = (item) => item.kind === "file" || item.kind === "package";
 const GLYPHS = { folder: "folder", space: "folder", package: "package", link: "alias" };
-export const glyph = (item) => icon(GLYPHS[item.kind] ?? (shownAs(item) === "image" ? "image" : "file"), isFolder(item) ? "folder" : "");
+/** A small picture of what is in it, if a Mac has sent one. */
+const picture = (item) => h("img", { className: "small", src: `/api/items/${item.id}/picture`, alt: "", loading: "lazy", draggable: false });
+export const glyph = (item) => item.picture ? picture(item) : icon(GLYPHS[item.kind] ?? (shownAs(item) === "image" ? "image" : "file"), isFolder(item) ? "folder" : "");
 /** An item's name, for a list. */
 const named = (item, editor, folders = "/files") => isFolder(item) ? h("a", { href: `${folders}/${item.id}` }, item.name)
   : isFile(item) ? h("button", { type: "button", onclick: () => details(item, editor) }, item.name)
@@ -268,12 +270,13 @@ async function move(items) {
 
 /** A file's contents, if a browser can show them. */
 function view(item, query = "") {
-  if (item.kind === "package") return h("p", { className: "soft" }, "A Mac opens this as one document. It downloads as a .zip file.");
+  const small = !query && item.picture && h("div", { className: "preview" }, picture(item));
+  if (item.kind === "package") return [small, h("p", { className: "soft" }, "A Mac opens this as one document. It downloads as a .zip file.")].filter(Boolean);
   const kind = shownAs(item), address = content(item, `?inline=1${query && `&${query}`}`);
   const node = { image: () => h("img", { src: address, alt: item.name }), video: () => h("video", { src: address, controls: true }),
     audio: () => h("audio", { src: address, controls: true }), pdf: () => h("iframe", { src: address, title: item.name }),
     text: () => item.size < 1_000_000 && textOf(address) }[kind]?.();
-  return node && h("div", { className: "preview" }, node);
+  return node ? h("div", { className: "preview" }, node) : small;
 }
 
 /** Shows an old version of a file and nothing else about it. */

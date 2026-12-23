@@ -1,8 +1,9 @@
-import AppKit
 import FileProvider
 import Observation
 import OSLog
+#if os(macOS)
 import ServiceManagement
+#endif
 
 /// One account and the connection to its server. `Servers` has them all; what
 /// happens to one is no matter to the others.
@@ -23,7 +24,7 @@ final class Sync: Identifiable {
             case .signedOut: "Not signed in"
             case .ended: "Signed out by the server"
             case .connecting: "Connecting…"
-            case .disabled: "Turned off in Finder"
+            case .disabled: "Turned off in \(Here.files)"
             case .connected: "Up to date"
             case .offline(let why): why
             }
@@ -56,20 +57,34 @@ final class Sync: Identifiable {
     private(set) var pendingProblem: String?
     /// Whether nothing of the account is left on this Mac.
     private(set) var isGone = false
+    #if os(macOS)
     let keeping: KeptFolders
+    #endif
+    /// Whether the server takes this Mac's Desktop and Documents, and has them.
+    private(set) var folders: DesktopAndDocuments?
+    private(set) var holdsFolders = false
+    @ObservationIgnored private var hasAskedForFolders = false
     private var place: any Place
     private let finder: any Finder
     private let store: any AccountStore
     private var listening: Task<Void, Never>?
     private let deletions = Deletions()
+    @ObservationIgnored private var news: News!
     private static let log = Logger(subsystem: "com.twarge.filgruvan", category: "sync")
 
     nonisolated let id: String
 
-    init(_ account: Account, finder: any Finder, store: any AccountStore) {
+    init(
+        _ account: Account, finder: any Finder, store: any AccountStore, notifier: (any Notifier)? = nil, settings: UserDefaults = .standard,
+        conflicts: Conflicts = Conflicts()
+    ) {
         (self.account, self.finder, self.store) = (account, finder, store)
         let place = finder.place(for: account)
-        (id, self.place, keeping) = (account.id, place, KeptFolders(account.id, place.copies))
+        (id, self.place) = (account.id, place)
+        #if os(macOS)
+        keeping = KeptFolders(account.id, place.copies)
+        #endif
+        news = News(notifier, settings: settings, conflicts: conflicts) { [weak self] in self?.account ?? account }
     }
 
     // MARK: Signing in and out
@@ -82,7 +97,9 @@ final class Sync: Identifiable {
     /// Returns once nothing more happens by itself.
     func stop() async {
         deletions.stop()
+        #if os(macOS)
         keeping.stop()
+        #endif
         listening?.cancel()
         await listening?.value
         listening = nil
@@ -126,6 +143,8 @@ final class Sync: Identifiable {
     /// may have the new name then, but not the place. Asking again puts that right.
     func rename(_ name: String) async throws {
         guard state != .ended else { return }
+        // Their paths would change with the name, and macOS may crash over it.
+        if holdsFolders { throw Account.BadName(errorDescription: "This drive holds your Desktop and Documents. Turn that off to rename it.") }
         let renamed = finder.place(for: account.at(account.place, named: name))
         do {
             do {
@@ -149,18 +168,23 @@ final class Sync: Identifiable {
         (account, place) = (new, renamed)
     }
 
-    func signOut() async throws {
+    func signOut(mayLose: Bool = false) async throws {
         guard !isGone else { return }
         await stop()
         do {
+            #if os(macOS)
+            // Desktop and Documents have to have somewhere else to be.
+            if try await finder.places().contains(where: { $0.id == id && $0.holdsFolders }) { try await place.giveFoldersBack() }
+            #endif
             // First the files: once signed out, nothing more could be sent.
-            try await removeFiles()
+            try await removeFiles(mayLose: mayLose)
             try store.forget(account)
         } catch {
             // Still signed in, then, and the place comes back if it is gone.
             if state != .ended { start() }
             throw error
         }
+        news.forget()
         clear()
         // Without a connection, the session ends when it expires, or when
         // someone ends it on the web.
@@ -170,8 +194,11 @@ final class Sync: Identifiable {
 
     /// Takes the account's files off this Mac. Changes that never reached the
     /// server are kept, in a folder that is then shown.
-    private func removeFiles() async throws {
-        if let kept = try await place.remove() { NSWorkspace.shared.activateFileViewerSelecting([kept]) }
+    @discardableResult
+    private func removeFiles(mayLose: Bool) async throws -> Bool {
+        guard let kept = try await place.remove(mayLose: mayLose) else { return false }
+        Here.reveal(kept)
+        return true
     }
 
     // MARK: Following the server
@@ -187,6 +214,10 @@ final class Sync: Identifiable {
         downloads = place.progress(.downloading).map(Transfer.init)
         var wait = 1
         state = .connecting
+        hasAskedForFolders = false
+        #if os(macOS)
+        await lookForFolders()
+        #endif
         while !Task.isCancelled {
             let started = Date.now
             do {
@@ -219,10 +250,75 @@ final class Sync: Identifiable {
         } catch {
             Self.log.error("The system wasn't told of a change: \(error)")
         }
-        deletions.look(account.server, named: account.fullName)
+        deletions.look(account.server, named: account.fullName) { [news, id] in
+            await news!.tell(.deletions($0, since: $1, until: $2, on: id))
+        }
+        #if os(macOS)
         keeping.lookSoon(account.server)
+        #endif
         await lookAtPending()
+        await news.lookForShares()
+        #if os(macOS)
+        await lookAtFolders()
+        #endif
     }
+
+    #if os(macOS)
+    // MARK: Desktop and Documents
+
+    /// Asks once per start whether the server takes them, and always whether
+    /// it has them, as that can change in macOS too.
+    private func lookAtFolders() async {
+        if !hasAskedForFolders, let found = try? await DesktopAndDocuments.ask(account.server) {
+            (folders, hasAskedForFolders) = (found, true)
+        }
+        await lookForFolders()
+        guard state == .connected, let folders else { return }
+        // If it has them, macOS has to go on thinking that it may.
+        let takes = folders.offer != .off || holdsFolders
+        if takes != account.takesFolders {
+            do { try await letFolders(takes) } catch { Self.log.error("macOS wasn't told of Desktop and Documents: \(error)") }
+        }
+        // Only one place can have them.
+        let isTaken = (try? await finder.places())?.contains(where: \.holdsFolders) ?? true
+        if folders.offer == .suggest, !isTaken { await news.suggestFolders() }
+    }
+
+    private func lookForFolders() async {
+        guard let places = try? await finder.places() else { return }
+        holdsFolders = places.first { $0.id == id }?.holdsFolders ?? false
+    }
+
+    private func letFolders(_ takes: Bool) async throws {
+        var new = account
+        new.takesFolders = takes
+        let place = finder.place(for: new)
+        try await place.add()
+        guard state != .ended else { return }
+        // It may have another name by now.
+        account.takesFolders = takes
+        self.place = finder.place(for: account)
+    }
+
+    /// Only ever after someone asked for it. macOS then asks them as well.
+    func keepFolders(_ isOn: Bool) async throws {
+        do {
+            if isOn {
+                guard let folders, folders.offer != .off else { return }
+                if account.takesFolders != true { try await letFolders(true) }
+                try await place.takeFolders(into: folders.folder)
+            } else {
+                try await place.giveFoldersBack()
+            }
+        } catch CocoaError.userCancelled {
+            // They thought better of it.
+        } catch {
+            await lookForFolders()
+            throw error
+        }
+        await lookForFolders()
+    }
+    #endif
 
     /// Whether the user lets the system show these files.
     private func isEnabled() async -> Bool {
@@ -240,32 +336,54 @@ final class Sync: Identifiable {
     private func end() async {
         state = .ended
         deletions.stop()
+        #if os(macOS)
         keeping.stop()
+        #endif
+        news.forget()
+        var isKept = false
         do {
-            try await removeFiles()
+            #if os(macOS)
+            if holdsFolders { try? await place.giveFoldersBack() }
+            #endif
+            // The files have to go, even if some of them can't be kept.
+            isKept = try await removeFiles(mayLose: true)
             try store.forget(account)
             clear()
         } catch {
             // The account stays, so that this is tried again next time.
             Self.log.error("The files couldn't be removed: \(error)")
         }
+        await news.tell(.ended(id, isKept: isKept))
     }
 
     private func clear() {
         (state, isGone) = (.ended, true)
         (uploads, downloads, pending, pendingProblem) = (nil, nil, [], nil)
+        #if os(macOS)
         keeping.forget()
+        #endif
+        (folders, holdsFolders) = (nil, false)
     }
 
     // MARK: What is still to be synced
 
+    /// Whether someone has to choose which folders stay here.
+    private var isAsking: Bool {
+        #if os(macOS)
+        keeping.isAsking
+        #else
+        // They are for Macs only.
+        false
+        #endif
+    }
+
     var words: String {
         let words = state.words(with: pending)
-        return words == State.connected.words && keeping.isAsking ? "Choose what to keep on this Mac" : words
+        return words == State.connected.words && isAsking ? "Choose what to keep on this Mac" : words
     }
 
     var symbol: String {
-        state == .connected && (keeping.isAsking || pending.contains(where: \.isStuck)) ? State.disabled.symbol : state.symbol
+        state == .connected && (isAsking || pending.contains(where: \.isStuck)) ? State.disabled.symbol : state.symbol
     }
 
     /// Whether it takes someone to look at it.
@@ -279,6 +397,8 @@ final class Sync: Identifiable {
             guard state != .ended else { return }
             if found != pending { pending = found }
             pendingProblem = nil
+            news.look(at: pending.count(where: \.isStuck)) { [weak self] in self?.pending.count(where: \.isStuck) ?? 0 }
+            await news.lookForConflicts()
         } catch {
             guard state != .ended else { return }
             pendingProblem = error.localizedDescription
@@ -293,17 +413,39 @@ final class Sync: Identifiable {
 
     // MARK: Showing
 
-    func showInFinder(_ id: String) async {
-        guard let url = await place.url(of: .init(id)) else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([url])
+    /// False if the system doesn't know it, at least not yet.
+    @discardableResult
+    func showInFinder(_ id: String) async -> Bool {
+        guard let url = await place.url(of: .init(id)) else { return false }
+        Here.reveal(url)
+        return true
+    }
+
+    // MARK: Many deleted files
+
+    /// Puts back what was deleted in that time. If it can't be now, that is
+    /// said, with another chance.
+    func putBack(_ notice: Notice) async {
+        guard let since = notice.since, let until = notice.until else { return }
+        do {
+            try await account.server.undoDeletions(since: since, until: until)
+        } catch {
+            Self.log.error("The files couldn't be put back: \(error)")
+            await news.tell(.stillDeleted(notice))
+        }
     }
 
     func openInFinder() async {
+        #if os(iOS)
+        // Inside a place that is turned off, there is only an error to see.
+        if state == .disabled { return Here.openFiles() }
+        #endif
         guard let url = await place.url(of: .rootContainer) else { return }
-        NSWorkspace.shared.open(url)
+        Here.open(url)
     }
 }
 
+#if os(macOS)
 /// Without the app running, nobody tells the system about changes made
 /// elsewhere, so it is best opened at login.
 @MainActor @Observable
@@ -323,3 +465,4 @@ final class LoginItem {
         if on, status == .requiresApproval { problem = "Allow Filgruvan in System Settings › General › Login Items." }
     }
 }
+#endif

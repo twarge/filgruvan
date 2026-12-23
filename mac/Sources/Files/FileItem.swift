@@ -12,7 +12,12 @@ final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
         self.item = item
         attributes = Attributes(item.attributes)
         // What this Mac leaves out isn't kept, whatever its folder is.
+        #if os(macOS)
         isKept = item.trashed == nil ? item.keep.map { $0 && here.contains(item.id) } : nil
+        #else
+        // The choice is for Macs.
+        isKept = nil
+        #endif
     }
 
     convenience init(_ item: Item) { self.init(item, .shared) }
@@ -62,7 +67,7 @@ final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
     var itemVersion: NSFileProviderItemVersion {
         NSFileProviderItemVersion(
             contentVersion: Data("\(item.contentRev)".utf8),
-            metadataVersion: Data("\(item.metaRev).\(item.contentRev).\(item.role).\(item.shared)\(item.canShare == true ? ".share" : "")\(item.fixed == true ? ".fixed" : "")\(isSharedFolder ? ".badge" : "")\(item.owner ?? "")\(isKept.map { $0 ? ".kept" : ".notkept" } ?? "")".utf8))
+            metadataVersion: Data("\(item.metaRev).\(item.contentRev).\(item.role).\(item.shared)\(item.canShare == true ? ".share" : "")\(item.fixed == true ? ".fixed" : "")\(isSharedFolder ? ".badge" : "")\(item.owner ?? "")\(isKept.map { $0 ? ".kept" : ".notkept" } ?? "")\(item.zone.map { ".in.\($0)" } ?? "")".utf8))
     }
 
     static func revision(of version: NSFileProviderItemVersion) -> Int64? {
@@ -85,11 +90,15 @@ final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
     /// Without a word on this, the system takes it that a downloaded file must
     /// stay, and “Remove Download” fails.
     var contentPolicy: NSFileProviderContentPolicy {
+        #if os(macOS)
         switch isKept {
         case true?: .downloadEagerlyAndKeepDownloaded
         case false?: .downloadLazily
         case nil: .inherited
         }
+        #else
+        .inherited
+        #endif
     }
     /// Finder writes this beside the name, and with whom. As it takes what has
     /// no owner for this person's, it isn't told of a space of several people.
@@ -105,19 +114,23 @@ final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
         let names = (isSharedFolder ? ["shared"] : []) + (isKept == true ? ["kept"] : [])
         return names.isEmpty ? nil : names.map { .init("\(Bundle.main.bundleIdentifier ?? "").\($0)") }
     }
-    /// For the rules in Info.plist that decide what Finder's menu offers. The
-    /// system passes on what is called “inherited” to all that is in a folder.
+    /// For the rules in Info.plist: what Finder's menu offers, and when Finder
+    /// warns that a move changes who can see something. The system passes on
+    /// what is called “inherited” to all that is in a folder.
     var userInfo: [AnyHashable: Any]? {
-        var info: [AnyHashable: Any] = [:]
-        if let canShare = item.canShare { info["share"] = canShare ? "yes" : "no" }
-        if let isKept { info["kept.inherited"] = isKept ? "yes" : "no" }
-        return info.isEmpty ? nil : info
+        var info = ["others": item.shared ? "yes" : "no"]
+        info["share"] = item.canShare.map { $0 ? "yes" : "no" }
+        info["zone"] = item.zone
+        info["kept.inherited"] = isKept.map { $0 ? "yes" : "no" }
+        return info
     }
     var isUploaded: Bool { true }
 }
 
+#if os(macOS)
 @available(macOS 26, *)
 extension FileItem: NSFileProviderSearchResult {}
+#endif
 
 /// The two places that exist only on the Mac: the top, which lists the
 /// spaces, and the trash.
@@ -133,10 +146,17 @@ final class Container: NSObject, NSFileProviderItem, Sendable {
         itemIdentifier == .rootContainer ? .allowsReading : [.allowsReading, .allowsWriting]
     }
     /// Files come when they are opened, and may go when space runs low.
-    var contentPolicy: NSFileProviderContentPolicy { .downloadLazily }
-    var userInfo: [AnyHashable: Any]? { ["share": "no", "keep": "no"] }
+    var contentPolicy: NSFileProviderContentPolicy {
+        #if os(macOS)
+        .downloadLazily
+        #else
+        // The only one of these that iOS has.
+        .downloadLazilyAndEvictOnRemoteUpdate
+        #endif
+    }
+    var userInfo: [AnyHashable: Any]? { ["share": "no", "keep": "no", "others": "no"] }
     var itemVersion: NSFileProviderItemVersion {
-        NSFileProviderItemVersion(contentVersion: Data("1".utf8), metadataVersion: Data("4".utf8))
+        NSFileProviderItemVersion(contentVersion: Data("1".utf8), metadataVersion: Data("5".utf8))
     }
 }
 

@@ -18,12 +18,22 @@ final class Servers {
     private(set) var toShare: (server: String?, item: String, turn: Int)?
     /// The file that the timeline window is about.
     private(set) var toFollow: (server: String?, item: String, turn: Int)?
+    /// A window that a notification asked for.
+    private(set) var toOpen: (window: String, turn: Int)?
     private let finder: any Finder
     private let store: any AccountStore
+    private let notifier: (any Notifier)?
+    private let settings: UserDefaults
+    private let conflicts: Conflicts
     private static let log = Logger(subsystem: "com.twarge.filgruvan", category: "servers")
 
-    init(finder: any Finder = SystemFinder(), store: any AccountStore = Keychain()) {
+    /// Without a `notifier`, nothing is told.
+    init(
+        finder: any Finder = SystemFinder(), store: any AccountStore = Keychain(), notifier: (any Notifier)? = nil,
+        settings: UserDefaults = .standard, conflicts: Conflicts = Conflicts()
+    ) {
         (self.finder, self.store) = (finder, store)
+        (self.notifier, self.settings, self.conflicts) = (notifier, settings, conflicts)
         load()
         Task { [weak self] in
             for await _ in NotificationCenter.default.notifications(named: .fileProviderDomainDidChange).map({ _ in () }) {
@@ -58,7 +68,7 @@ final class Servers {
     private func load() {
         do {
             let known = Set(all.map(\.id))
-            let new = try store.all().filter { !known.contains($0.id) }.map { Sync($0, finder: finder, store: store) }
+            let new = try store.all().filter { !known.contains($0.id) }.map(sync)
             problem = nil
             insert(new)
             new.forEach { $0.start() }
@@ -70,6 +80,17 @@ final class Servers {
                 if let self, self.problem != nil { self.load() }
             }
         }
+    }
+
+    private func sync(_ account: Account) -> Sync {
+        Sync(account, finder: finder, store: store, notifier: notifier, settings: settings, conflicts: conflicts)
+    }
+
+    /// While the app is out of sight on an iPhone. It isn't signed out.
+    func pause() { each { await $0.stop() } }
+
+    func resume() {
+        for sync in active { sync.start() }
     }
 
     private func insert(_ new: [Sync]) {
@@ -102,7 +123,7 @@ final class Servers {
             // same person, who would look like someone else beside it.
             let old = all.filter { $0.isGone && $0.account.seemsSame(as: new) }.map(\.id)
             let account = new.settled(among: all.filter { !old.contains($0.id) }.map(\.account), places)
-            let sync = Sync(account, finder: finder, store: store)
+            let sync = sync(account)
             try await sync.begin()
             all.removeAll { old.contains($0.id) }
             insert([sync])
@@ -114,8 +135,8 @@ final class Servers {
         }
     }
 
-    func signOut(_ sync: Sync) async throws {
-        try await sync.signOut()
+    func signOut(_ sync: Sync, mayLose: Bool = false) async throws {
+        try await sync.signOut(mayLose: mayLose)
         all.removeAll { $0 === sync }
     }
 
@@ -159,6 +180,28 @@ final class Servers {
     }
 
     func showHistory(of item: String?, on server: String?) { past = (server, item, (past?.turn ?? 0) + 1) }
+
+    /// Someone clicked on it, maybe long after.
+    func answer(_ notice: Notice, putBack: Bool = false) async {
+        guard let sync = all.first(where: { $0.id == notice.server }) else { return open("account") }
+        switch notice.kind {
+        case .shared, .conflict:
+            if let item = notice.item, await !sync.showInFinder(item) { await sync.openInFinder() }
+        case .stuck: open("status")
+        case .ended, .folders: open("account")
+        case .deletions:
+            if !putBack {
+                #if os(macOS)
+                guard await DeletionQuestion(files: notice.files ?? 0, server: sync.account.fullName).answer() else { return }
+                #else
+                return open("account")
+                #endif
+            }
+            await sync.putBack(notice)
+        }
+    }
+
+    private func open(_ window: String) { toOpen = (window, (toOpen?.turn ?? 0) + 1) }
 
     /// Where that folder is. None if this Mac isn't signed in there.
     var sharingOn: Sync? { active.first { $0.id == toShare?.server } }
@@ -206,8 +249,13 @@ final class Servers {
 }
 
 extension Account {
+    /// The address as someone would type it.
+    var typed: String { address.scheme == "https" ? address.absoluteString.replacing("https://", with: "") : address.absoluteString }
+
     func at(_ place: String?, named title: String?) -> Account {
-        Account(address: address, token: token, user: user, place: place, title: title)
+        var new = self
+        (new.place, new.title) = (place, title)
+        return new
     }
 
     /// The same, with a place that is no one else's.

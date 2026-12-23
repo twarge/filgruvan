@@ -112,6 +112,9 @@ pub struct Item {
     /// The hash of a file's resource fork, if it has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fork: Option<String>,
+    /// Whether there is a small picture of what is in it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub picture: bool,
     /// Where a link points.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
@@ -127,7 +130,8 @@ pub struct Item {
     /// The folder it is in, even if this person can't see that.
     #[serde(skip)]
     within: Option<String>,
-    #[serde(skip)]
+    /// The nearest shared folder at or above it, else its space. Two items with
+    /// the same one are seen by the same people.
     zone: String,
     /// The space it lives in, and counts for.
     #[serde(skip)]
@@ -365,6 +369,7 @@ impl Access {
             attributes: row.get("attributes")?,
             hash: row.get("hash")?,
             fork: row.get("fork_hash")?,
+            picture: row.get("picture")?,
             target: row.get("target")?,
             keep: self.keeps.get(&id).copied().filter(|_| trashed.is_none()),
             within,
@@ -379,7 +384,8 @@ impl Access {
     }
 }
 
-const ITEM: &str = "SELECT n.*, coalesce(v.size, 0) AS size, o.hash AS hash, f.hash AS fork_hash FROM nodes n
+const ITEM: &str = "SELECT n.*, coalesce(v.size, 0) AS size, o.hash AS hash, f.hash AS fork_hash,
+                    EXISTS (SELECT 1 FROM pictures p WHERE p.contents = v.object) AS picture FROM nodes n
                     LEFT JOIN versions v ON v.id = n.version LEFT JOIN objects o ON o.id = v.object
                     LEFT JOIN objects f ON f.id = v.fork ";
 
@@ -521,9 +527,10 @@ pub fn deletions(db: &Connection, access: &Access, since: i64) -> Result<Deletio
     Ok(Deletions { files, now: now() })
 }
 
-/// Takes it all back. Where to, `update` decides.
-pub fn undo_deletions(db: &Connection, access: &Access, since: i64) -> Result<usize> {
-    let gone = deleted_since(db, access, since)?;
+/// Takes it all back, but for what went after `until`. Where to, `update` decides.
+pub fn undo_deletions(db: &Connection, access: &Access, since: i64, until: Option<i64>) -> Result<usize> {
+    let mut gone = deleted_since(db, access, since)?;
+    gone.retain(|item| until.is_none_or(|until| item.trashed.is_none_or(|at| at <= until)));
     let back = Patch { trashed: Some(false), ..Patch::default() };
     let mut done = 0;
     for item in gone {
@@ -1297,7 +1304,8 @@ fn delete_tree(db: &Connection, id: &str) -> Result<()> {
 fn release<'a>(db: &Connection, objects: impl IntoIterator<Item = &'a String>) -> Result<()> {
     let mut query = db.prepare_cached(
         "UPDATE objects SET dropped_at = ?2 WHERE id = ?1 AND dropped_at IS NULL
-         AND NOT EXISTS (SELECT 1 FROM versions WHERE object = ?1) AND NOT EXISTS (SELECT 1 FROM uses WHERE object = ?1)",
+         AND NOT EXISTS (SELECT 1 FROM versions WHERE object = ?1) AND NOT EXISTS (SELECT 1 FROM uses WHERE object = ?1)
+         AND NOT EXISTS (SELECT 1 FROM pictures WHERE object = ?1)",
     )?;
     let now = now();
     for id in objects {
@@ -1347,6 +1355,8 @@ pub struct Commit {
     pub executable: Option<bool>,
     /// A finished upload with the file's resource fork.
     pub fork: Option<String>,
+    /// A finished upload with a small picture of what is in it.
+    pub picture: Option<String>,
     #[serde(flatten)]
     pub details: Details,
 }
@@ -1465,21 +1475,14 @@ pub fn commit(
     db: &Connection, access: &Access, user: &User, key: &str, contents: &Contents, commit: &Commit, keep: usize,
 ) -> Result<Committed> {
     check_commit(db, access, commit, contents.kind(), contents.arriving())?;
-    for new in &contents.new {
-        let row = (&new.id, new.size, &new.hash, now());
-        db.execute("INSERT INTO objects (id, size, hash, created_at) VALUES (?1, ?2, ?3, ?4)", row)?;
-        // Not one that is being removed: its file may be gone already.
-        if db.execute("DELETE FROM uploads WHERE id = ?1 AND state < 2", [&new.id])? == 0 {
-            return Err(Error::Unavailable(format!("upload {} is gone", new.id)));
-        }
-    }
+    contents.new.iter().try_for_each(|new| take(db, new))?;
     let existing = match (&commit.item, &commit.parent, &commit.name) {
         (Some(id), ..) => Some(editable(db, access, id)?),
         (_, Some(parent), Some(name)) if commit.on_conflict == OnConflict::Replace => sibling(db, access, parent, name)?,
         _ => None,
     };
     let work = Saving { db, access, user, contents, commit };
-    let done = match existing {
+    let mut done = match existing {
         None => {
             let parent = destination(db, access, commit.parent.as_deref().unwrap())?;
             let name = clean_name(commit.name.as_deref().unwrap())?;
@@ -1505,9 +1508,59 @@ pub fn commit(
         }
     };
     release(db, contents.new.iter().map(|new| &new.id))?;
+    if let Some(picture) = &commit.picture {
+        let saved = done.conflict_copy.as_mut().unwrap_or(&mut done.item);
+        // Without it the file is saved just as well.
+        if let Ok(picture) = finished_upload(db, access, picture) {
+            add_picture(db, access, &saved.id, saved.content_rev, &picture)?;
+            saved.picture = item(db, access, &saved.id)?.picture;
+        }
+    }
     let copy = done.conflict_copy.as_ref().map(|copy| &copy.id);
     db.execute("INSERT INTO answers VALUES (?1, ?2, ?3, ?4, ?5)", (key, &access.user.id, &done.item.id, copy, now()))?;
     Ok(done)
+}
+
+/// Makes an upload one of the objects that the database knows.
+fn take(db: &Connection, new: &NewObject) -> Result<()> {
+    let row = (&new.id, new.size, &new.hash, now());
+    db.execute("INSERT INTO objects (id, size, hash, created_at) VALUES (?1, ?2, ?3, ?4)", row)?;
+    // Not one that is being removed: its file may be gone already.
+    if db.execute("DELETE FROM uploads WHERE id = ?1 AND state < 2", [&new.id])? == 0 {
+        return Err(Error::Unavailable(format!("upload {} is gone", new.id)));
+    }
+    Ok(())
+}
+
+/// Larger than any small picture has to be.
+pub const LARGEST_PICTURE: u64 = 1 << 20;
+
+/// Whether someone may add a picture to a file as it is now. The first one
+/// stays, so that nobody can put another in its place.
+pub fn wants_picture(db: &Connection, access: &Access, id: &str, revision: i64) -> Result<bool> {
+    let item = editable(db, access, id)?;
+    Ok(matches!(item.kind, Kind::File | Kind::Package) && item.content_rev == revision && !item.picture)
+}
+
+/// Keeps a picture with the contents that it shows. It stays with them through
+/// every version that has them, goes when they do, and counts for no one's quota.
+pub fn add_picture(db: &Connection, access: &Access, id: &str, revision: i64, picture: &NewObject) -> Result<()> {
+    if picture.size == 0 || picture.size > LARGEST_PICTURE || !wants_picture(db, access, id, revision)? {
+        // The upload is cleaned up like any other that nothing took.
+        return Ok(());
+    }
+    take(db, picture)?;
+    let query = "INSERT INTO pictures SELECT v.object, ?2 FROM nodes n JOIN versions v ON v.id = n.version WHERE n.id = ?1";
+    db.execute(query, (id, &picture.id))?;
+    Ok(())
+}
+
+/// The picture of a file's current version or an old one, and its size. None
+/// if nobody has sent one.
+pub fn picture(db: &Connection, access: &Access, id: &str, version: Option<&str>) -> Result<Option<(String, u64)>> {
+    let (_, object, _) = contents(db, access, id, version)?;
+    let query = "SELECT o.id, o.size FROM pictures p JOIN objects o ON o.id = p.object WHERE p.contents = ?1";
+    Ok(db.prepare_cached(query)?.query_row([object], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
 }
 
 struct Saving<'a> {
@@ -2154,7 +2207,8 @@ mod tests {
         w.ann(|db, a| delete(db, a, &folder.id, None, None, false)).unwrap();
         assert_eq!(w.ann(|db, a| deletions(db, a, since)).unwrap().files, 4);
         assert_eq!(w.ann(|db, a| deletions(db, a, now())).unwrap().files, 0);
-        assert_eq!(w.ann(|db, a| undo_deletions(db, a, since)).unwrap(), 2);
+        assert_eq!(w.ann(|db, a| undo_deletions(db, a, since, Some(since))).unwrap(), 0, "all went later");
+        assert_eq!(w.ann(|db, a| undo_deletions(db, a, since, None)).unwrap(), 2);
         assert_eq!((w.names(&w.own), w.names(&inner.id).len()), (vec!["alone".to_owned(), "d".to_owned()], 3));
         assert!(w.names(&w.team).is_empty());
     }

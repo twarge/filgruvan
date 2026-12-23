@@ -5,6 +5,8 @@ options:
   deploymentTarget:
     # Old enough for the macOS whose corecrypto has a FIPS 140-3 certificate.
     macOS: "15.0"
+    # The first whose Files app has a Recently Deleted for others' files.
+    iOS: "18.0"
   createIntermediateGroups: true
 settings:
   base:
@@ -92,6 +94,84 @@ targets:
               BadgeImageType: com.apple.icon-decoration.badge.pinned
               Category: Badge
               Label: Kept on your Macs
+          # Asked before something happens that changes who can see it. Items that
+          # this Mac knew before there was a zone don't match until they change.
+          NSFileProviderUserInteractions:
+            - ActivationRule: action == "Move" AND destinationItem.userInfo.others == "yes" AND sourceItem.userInfo.zone != nil AND sourceItem.userInfo.zone != destinationItem.userInfo.zone
+              SubInteractions:
+                - ActivationRule: sourceItemsCount == 1
+                  # Apple's header spells it both ways.
+                  SuppressionIdentifier: shown
+                  SupressionIdentifier: shown
+                  Alert:
+                    LocalizedTitle: { NSStringFormat: "Move “%@” to “%@”?", NSStringFormatValues: [firstMatchingItem.filename, destinationItem.filename] }
+                    LocalizedSubTitle: { NSStringFormat: "Everyone who can open “%@” will be able to see it.", NSStringFormatValues: [destinationItem.filename] }
+                    LocalizedRecoveryOptions: { Continue: Move }
+                - ActivationRule: sourceItemsCount > 1
+                  # Apple's header spells it both ways.
+                  SuppressionIdentifier: shown
+                  SupressionIdentifier: shown
+                  Alert:
+                    LocalizedTitle: { NSStringFormat: "Move %@ items to “%@”?", NSStringFormatValues: [matchingItemsCount, destinationItem.filename] }
+                    LocalizedSubTitle: { NSStringFormat: "Everyone who can open “%@” will be able to see them.", NSStringFormatValues: [destinationItem.filename] }
+                    LocalizedRecoveryOptions: { Continue: Move }
+            # A shared folder takes its share along.
+            - ActivationRule: action == "Move" AND sourceItem.userInfo.others == "yes" AND sourceItem.isShared == NO AND destinationItem.userInfo.others == "no"
+              SubInteractions:
+                - ActivationRule: sourceItemsCount == 1
+                  # Apple's header spells it both ways.
+                  SuppressionIdentifier: hidden
+                  SupressionIdentifier: hidden
+                  Alert:
+                    LocalizedTitle: { NSStringFormat: "Move “%@” to “%@”?", NSStringFormatValues: [firstMatchingItem.filename, destinationItem.filename] }
+                    LocalizedSubTitle: { NSStringFormat: "Others can see it where it is now. In “%@”, only you can.", NSStringFormatValues: [destinationItem.filename] }
+                    LocalizedRecoveryOptions: { Continue: Move }
+                - ActivationRule: sourceItemsCount > 1
+                  # Apple's header spells it both ways.
+                  SuppressionIdentifier: hidden
+                  SupressionIdentifier: hidden
+                  Alert:
+                    LocalizedTitle: { NSStringFormat: "Move %@ items to “%@”?", NSStringFormatValues: [matchingItemsCount, destinationItem.filename] }
+                    LocalizedSubTitle: { NSStringFormat: "Others can see them where they are now. In “%@”, only you can.", NSStringFormatValues: [destinationItem.filename] }
+                    LocalizedRecoveryOptions: { Continue: Move }
+            - ActivationRule: action == "MoveOut" AND sourceItem.userInfo.others == "yes"
+              SubInteractions:
+                - ActivationRule: sourceItemsCount == 1
+                  # Apple's header spells it both ways.
+                  SuppressionIdentifier: out
+                  SupressionIdentifier: out
+                  Alert:
+                    LocalizedTitle: { NSStringFormat: "Move “%@” out of Filgruvan?", NSStringFormatValues: [firstMatchingItem.filename] }
+                    LocalizedSubTitle: { NSStringFormat: "It goes away for everyone who can see it there. To leave it for them, hold down Option while you drag. That makes a copy.", NSStringFormatValues: [] }
+                    LocalizedRecoveryOptions: { Continue: Move }
+                - ActivationRule: sourceItemsCount > 1
+                  # Apple's header spells it both ways.
+                  SuppressionIdentifier: out
+                  SupressionIdentifier: out
+                  Alert:
+                    LocalizedTitle: { NSStringFormat: "Move %@ items out of Filgruvan?", NSStringFormatValues: [matchingItemsCount] }
+                    LocalizedSubTitle: { NSStringFormat: "They go away for everyone who can see them there. To leave them for the others, hold down Option while you drag. That makes copies.", NSStringFormatValues: [] }
+                    LocalizedRecoveryOptions: { Continue: Move }
+            - ActivationRule: action == "Trash" AND sourceItem.isShared == YES
+              SubInteractions:
+                - ActivationRule: sourceItemsCount == 1
+                  # Apple's header spells it both ways.
+                  SuppressionIdentifier: trash
+                  SupressionIdentifier: trash
+                  Alert:
+                    LocalizedTitle: { NSStringFormat: "Move the shared folder “%@” to the Trash?", NSStringFormatValues: [firstMatchingItem.filename] }
+                    LocalizedSubTitle: { NSStringFormat: "It goes away for the people it is shared with. If you put it back, they get it back too.", NSStringFormatValues: [] }
+                    LocalizedRecoveryOptions: { Continue: Move to Trash }
+                    RecoveryOptions: { Continue: true, Destructive: true }
+                - ActivationRule: sourceItemsCount > 1
+                  # Apple's header spells it both ways.
+                  SuppressionIdentifier: trash
+                  SupressionIdentifier: trash
+                  Alert:
+                    LocalizedTitle: { NSStringFormat: "Move %@ shared folders to the Trash?", NSStringFormatValues: [matchingItemsCount] }
+                    LocalizedSubTitle: { NSStringFormat: "They go away for the people they are shared with. If you put them back, those people get them back too.", NSStringFormatValues: [] }
+                    LocalizedRecoveryOptions: { Continue: Move to Trash }
+                    RecoveryOptions: { Continue: true, Destructive: true }
           NSExtensionFileProviderActions:
             - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.history
               NSExtensionFileProviderActionName: Browse History…
@@ -119,6 +199,79 @@ targets:
     entitlements:
       path: Support/Files.entitlements
       properties: *entitlements
+  # The same app for iPhone and iPad. It has the same identifiers, so that the
+  # App Store takes the two for one app.
+  Phone:
+    type: application
+    platform: iOS
+    sources:
+      - Sources/Phone
+      - Sources/Shared
+      - path: Sources/App
+        includes: [Here.swift, SignIn.swift, NoticesRow.swift, Servers.swift, Sync.swift, Place.swift, Pending.swift, Unsent.swift, Notices.swift, Deletions.swift]
+      - Support/Assets.xcassets
+      - Support/AppIcon.icon
+    dependencies:
+      - target: PhoneFiles
+    settings:
+      base:
+        PRODUCT_NAME: Filgruvan
+        PRODUCT_BUNDLE_IDENTIFIER: com.twarge.filgruvan
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1,2"
+    info:
+      path: Support/Phone-Info.plist
+      properties:
+        CFBundleDisplayName: Filgruvan
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        KeychainGroup: $(AppIdentifierPrefix)com.twarge.filgruvan
+        AppGroup: group.com.twarge.filgruvan
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        # What wasn't sent before signing out goes to its folder in the Files app.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSAppTransportSecurity: *ats
+    entitlements:
+      path: Support/Phone.entitlements
+      properties: &phone
+        com.apple.security.application-groups: [group.com.twarge.filgruvan]
+        keychain-access-groups: [$(AppIdentifierPrefix)com.twarge.filgruvan]
+  PhoneFiles:
+    type: app-extension
+    platform: iOS
+    sources: [Sources/Files, Sources/Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.twarge.filgruvan.files
+        TARGETED_DEVICE_FAMILY: "1,2"
+    info:
+      path: Support/PhoneFiles-Info.plist
+      properties:
+        CFBundleDisplayName: Filgruvan
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        KeychainGroup: $(AppIdentifierPrefix)com.twarge.filgruvan
+        AppGroup: group.com.twarge.filgruvan
+        NSAppTransportSecurity: *ats
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.fileprovider-nonui
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).FilesExtension
+          NSExtensionFileProviderDocumentGroup: group.com.twarge.filgruvan
+          NSExtensionFileProviderSupportsEnumeration: true
+          # Less than on a Mac, as iOS gives an extension little memory.
+          NSExtensionFileProviderDownloadPipelineDepth: 2
+          NSExtensionFileProviderUploadPipelineDepth: 2
+          NSExtensionFileProviderActions:
+            - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.link
+              NSExtensionFileProviderActionName: Copy Link
+              NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO).@count == 1
+    entitlements:
+      path: Support/PhoneFiles.entitlements
+      properties: *phone
   Tests:
     type: bundle.unit-test
     platform: macOS
@@ -138,3 +291,6 @@ schemes:
       targets: { Filgruvan: all, Tests: [test] }
     test:
       targets: [Tests]
+  Phone:
+    build:
+      targets: { Phone: all }

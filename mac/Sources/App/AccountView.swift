@@ -11,11 +11,11 @@ struct AccountView: View {
     var body: some View {
         Group {
             if let adding {
-                SignInView(text: adding, isMore: true) { note = $0; self.adding = nil }
+                SignInView(adding, isMore: true) { note = $0; self.adding = nil }
             } else if servers.all.isEmpty {
-                SignInView(text: UserDefaults.standard.string(forKey: "address") ?? "") { _ in }
+                SignInView(SignIn.last) { _ in }
             } else if let sync = servers.all.first, servers.all.count == 1, sync.state == .ended {
-                SignInView(text: sync.account.typed, isOver: true) { _ in }
+                SignInView(sync.account.typed, isOver: true) { _ in }
             } else {
                 AccountsView(note: note) { adding = $0; note = nil }
             }
@@ -25,23 +25,21 @@ struct AccountView: View {
     }
 }
 
-private extension Account {
-    /// The address as someone would type it.
-    var typed: String { address.scheme == "https" ? address.absoluteString.replacing("https://", with: "") : address.absoluteString }
-}
-
 private struct SignInView: View {
-    @State var text: String
+    @State private var signIn: SignIn
     /// Whether there are other accounts to go back to.
-    var isMore = false
+    private let isMore: Bool
     /// Whether the server ended the session.
-    var isOver = false
+    private let isOver: Bool
     /// Hears that it is done, and what there is to say about it.
-    let done: (String?) -> Void
+    private let done: (String?) -> Void
     @Environment(Servers.self) private var servers
     @Environment(\.webAuthenticationSession) private var browser
-    @State private var problem: String?
-    @State private var isBusy = false
+
+    init(_ text: String, isMore: Bool = false, isOver: Bool = false, done: @escaping (String?) -> Void) {
+        _signIn = State(initialValue: SignIn(text))
+        (self.isMore, self.isOver, self.done) = (isMore, isOver, done)
+    }
 
     var body: some View {
         VStack(spacing: 14) {
@@ -49,22 +47,22 @@ private struct SignInView: View {
             Text(isMore ? "Sign In to Another Server" : "Sign In to Filgruvan").font(.title2.bold())
             Text(words)
                 .foregroundStyle(.secondary)
-            TextField("Server", text: $text, prompt: Text(verbatim: "files.example.com"))
+            TextField("Server", text: $signIn.text, prompt: Text(verbatim: "files.example.com"))
                 .textFieldStyle(.roundedBorder)
                 .labelsHidden()
                 .accessibilityLabel("Server address")
-                .onSubmit(signIn)
-            if let problem {
+                .onSubmit(start)
+            if let problem = signIn.problem {
                 Label(problem, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Button(action: signIn) {
+            Button(action: start) {
                 Text("Continue in Browser").frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(isBusy || text.isEmpty)
+            .disabled(signIn.isBusy || signIn.text.isEmpty)
             if isMore { Button("Cancel", role: .cancel) { done(nil) }.keyboardShortcut(.cancelAction) }
         }
         .multilineTextAlignment(.center)
@@ -76,35 +74,7 @@ private struct SignInView: View {
         return isMore ? "Its files get a place of their own in Finder." : "Your files will appear in Finder."
     }
 
-    private func signIn() {
-        guard !isBusy else { return }
-        guard let address = Server.address(from: text) else {
-            problem = "That isn’t a server address. It should look like files.example.com."
-            return
-        }
-        (problem, isBusy) = (nil, true)
-        Task {
-            defer { isBusy = false }
-            do {
-                let server = Server(address: address)
-                // Better to hear about a typo here than on a browser's error page.
-                guard try await server.isThere() else {
-                    problem = "There is no Filgruvan server at that address."
-                    return
-                }
-                let asked = Server.SignIn(server, name: Host.current().localizedName ?? "Mac")
-                let callback = try await browser.authenticate(using: asked.url, callback: .customScheme("filgruvan"), additionalHeaderFields: [:])
-                let account = try await asked.finish(server, callback)
-                let isNew = try await servers.use(account)
-                UserDefaults.standard.set(text, forKey: "address")
-                done(isNew ? nil : "This Mac was already signed in there as \(account.user.name). To add someone else, sign out in the browser first.")
-            } catch ASWebAuthenticationSessionError.canceledLogin {
-                // Their own choice needs no comment.
-            } catch {
-                problem = error.localizedDescription
-            }
-        }
-    }
+    private func start() { signIn.start(servers, browser, done: done) }
 }
 
 private struct AccountsView: View {
@@ -113,6 +83,7 @@ private struct AccountsView: View {
     let signIn: (String) -> Void
     @Environment(Servers.self) private var servers
     @State private var login = LoginItem()
+    @State private var hasSilentWarnings = !Warnings().silent.isEmpty
     @State private var leaving: Sync?
     @State private var renaming: Sync?
     @State private var problem: String?
@@ -130,6 +101,7 @@ private struct AccountsView: View {
                     }
                     LabeledContent("Status", value: sync.words)
                     if sync.state == .disabled { EnableHint().environment(sync) }
+                    FoldersRow(sync: sync)
                 }
                 if sync.keeping.needsChoice { KeptSection(sync: sync, title: "Kept Downloaded") }
             } else {
@@ -137,6 +109,7 @@ private struct AccountsView: View {
                     Section {
                         AccountRow(sync: sync, signIn: signIn) { renaming = sync } leave: { leave(sync) }
                         if sync.state == .disabled { EnableHint().environment(sync) }
+                        FoldersRow(sync: sync)
                     }
                     if sync.keeping.needsChoice { KeptSection(sync: sync, title: "Kept Downloaded from \(sync.account.name)") }
                 }
@@ -146,6 +119,20 @@ private struct AccountsView: View {
                 Text(login.problem ?? "Changes made elsewhere reach this Mac while Filgruvan is open.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+            }
+            Section { NoticesRow() }
+            if hasSilentWarnings {
+                Section {
+                    LabeledContent("Finder’s warnings") {
+                        Button("Show Again") {
+                            Warnings().showAll()
+                            hasSilentWarnings = false
+                        }
+                    }
+                    Text("Some that say when a move changes who can see your files are turned off.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
             }
             Section {
                 if let problem { Text(problem).foregroundStyle(.orange) } else if let note { Text(note).foregroundStyle(.secondary) }
@@ -163,8 +150,8 @@ private struct AccountsView: View {
             isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), presenting: leaving
         ) { sync in
             Button("Sign Out") { signOut(sync) }
-        } message: { _ in
-            Text("Your files stay on the server and leave this Mac. Changes that haven’t been uploaded are kept in a folder here.")
+        } message: { sync in
+            Text("Your files stay on the server and leave this Mac\(sync.holdsFolders ? ", also those in Desktop and Documents" : ""). Changes that haven’t been uploaded are kept in a folder here.")
         }
     }
 
@@ -212,6 +199,31 @@ private struct AccountRow: View {
                     Button("Sign Out…", action: leave)
                 }
             }
+        }
+    }
+}
+
+/// Whether this Mac's Desktop and Documents are on that server. Not there at
+/// all if the server doesn't take them.
+private struct FoldersRow: View {
+    let sync: Sync
+    @State private var isBusy = false
+    @State private var problem: String?
+
+    var body: some View {
+        if sync.holdsFolders || sync.state == .connected && ![nil, .off].contains(sync.folders?.offer) {
+            Toggle("Keep Desktop and Documents here", isOn: Binding(get: { sync.holdsFolders }, set: change)).disabled(isBusy)
+            Text(problem ?? "They go to My Files, and all your Macs that do this share the same two folders. First move Git repositories and databases elsewhere, as syncing can damage them.")
+                .font(.callout)
+                .foregroundStyle(problem == nil ? Color.secondary : .orange)
+        }
+    }
+
+    private func change(_ isOn: Bool) {
+        (isBusy, problem) = (true, nil)
+        Task {
+            defer { isBusy = false }
+            do { try await sync.keepFolders(isOn) } catch { problem = error.localizedDescription }
         }
     }
 }

@@ -31,6 +31,8 @@ struct Item: Codable, Sendable, Equatable {
     var hash: String?
     /// The hash of the resource fork, if there is one.
     var fork: String?
+    /// Whether the server has a small picture of what is in it.
+    var picture: Bool?
     /// Where a link points.
     var target: String?
     /// In the trash, but not in this person's Trash in Finder.
@@ -50,6 +52,9 @@ struct Item: Codable, Sendable, Equatable {
     /// Whether this person wants it downloaded on all their Macs, or not
     /// though it is in a folder that is. None without a choice of its own.
     var keep: Bool?
+    /// What decides who sees it: the nearest shared folder, or the space. None
+    /// from an older server.
+    var zone: String?
 }
 
 /// What a Mac knows about a file that other systems have no word for.
@@ -123,6 +128,8 @@ struct Commit: Encodable, Sendable {
     var attributes: String?
     /// The upload with the resource fork.
     var fork: String?
+    /// The upload with a small picture of the contents.
+    var picture: String?
     /// What to do if a new item's name is taken: "rename", or fail.
     var onConflict: String?
 }

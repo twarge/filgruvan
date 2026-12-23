@@ -114,6 +114,7 @@ final class ChangeEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
     }
 }
 
+#if os(macOS)
 /// Finds files by name that were never on this Mac, for Finder's search.
 @available(macOS 26, *)
 final class SearchEnumerator: NSObject, NSFileProviderSearchEnumerator {
@@ -139,3 +140,4 @@ final class SearchEnumerator: NSObject, NSFileProviderSearchEnumerator {
         }
     }
 }
+#endif

@@ -29,6 +29,12 @@ require_fips = true
 # folders they can't see. Changes of the contents always show.
 full_timelines = false
 
+# Let people keep their Mac's Desktop and Documents folders in My Files:
+# "off", "allow" or "suggest". They choose it on each Mac, and macOS asks them
+# too. With "suggest", the app also tells them once that they can. Changing
+# this back to "off" stops nobody who has turned it on already.
+desktop_and_documents = "off"
+
 # Use a certificate trusted by your Macs (P-256, P-384 or RSA).
 # Omit this section only if a local reverse proxy terminates HTTPS and
 # forwards requests to 127.0.0.1. The proxy then controls TLS settings.

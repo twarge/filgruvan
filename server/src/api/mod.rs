@@ -51,7 +51,15 @@ async fn with_access<T: Send + 'static>(
 }
 
 async fn me(State(app): State<App>, session: Session) -> Result<Json<Value>> {
-    let logo = app.db.run(|tx| logo::tags(tx)).await?;
+    let user = session.user.id.clone();
+    let (own, logo): (String, _) = app
+        .db
+        .run(move |tx| {
+            // Everyone has one, for as long as they can sign in.
+            let own = tx.query_row("SELECT id FROM spaces WHERE owner = ?1", [user], |r| r.get(0))?;
+            Ok((own, logo::tags(tx)?))
+        })
+        .await?;
     Ok(Json(json!({
         "user": session.user,
         "session": session.id,
@@ -59,6 +67,7 @@ async fn me(State(app): State<App>, session: Session) -> Result<Json<Value>> {
         "part_size": crate::store::CHUNK,
         "trash_days": app.config.retention.trash_days,
         "logo": logo,
+        "desktop_and_documents": { "offer": app.config.desktop_and_documents, "folder": own },
     })))
 }
 

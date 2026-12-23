@@ -21,6 +21,11 @@ struct Account: Codable, Sendable, Equatable {
     /// The place's name in Finder. It stays, whatever is added later, until
     /// someone changes it.
     var title: String?
+    /// Whether macOS may offer the place for Desktop and Documents. None until
+    /// the server said so. macOS remembers it, so it isn't kept here.
+    var takesFolders: Bool?
+
+    private enum CodingKeys: String, CodingKey { case address, token, user, place, title }
 
     var id: String { place ?? user.id }
     var name: String { title ?? address.host() ?? "Filgruvan" }
@@ -32,8 +37,10 @@ struct Account: Codable, Sendable, Equatable {
     var domain: NSFileProviderDomain {
         let domain = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier(id), displayName: name)
         domain.supportsSyncingTrash = true
+        #if os(macOS)
         domain.userInfo = [Self.owner: ownPlace]
         if #available(macOS 26, *) { domain.supportsStringSearchRequest = true }
+        #endif
         return domain
     }
 

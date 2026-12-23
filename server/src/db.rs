@@ -253,7 +253,23 @@ CREATE TABLE keeps (
 CREATE INDEX keeps_by_node ON keeps(node);
 ";
 
-/// Goes up with each change of the tables. The server only opens its own.
+/// Small pictures of what is in files, made by the Macs that send them. This
+/// only adds to a database, and a server that doesn't know of it keeps it
+/// right all the same. So it needs no version of its own.
+const PICTURES: &str = "
+CREATE TABLE IF NOT EXISTS pictures (
+    contents TEXT PRIMARY KEY REFERENCES objects(id) ON DELETE CASCADE,  -- a version's object
+    object TEXT NOT NULL REFERENCES objects(id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS pictures_by_object ON pictures(object);
+-- Its contents are gone from the store by then, so nothing is left to wait for.
+CREATE TRIGGER IF NOT EXISTS picture_dropped AFTER DELETE ON pictures BEGIN
+    UPDATE objects SET dropped_at = 0 WHERE id = old.object;
+END;
+";
+
+/// Goes up with each change of the tables that needs one. The server only
+/// opens its own.
 const VERSION: i64 = 1;
 
 #[derive(Clone)]
@@ -291,6 +307,9 @@ impl Db {
             }
             let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
             let seq = if version == VERSION { seq(&connection)? } else { -1 };
+            if seq >= 0 {
+                connection.execute_batch(PICTURES)?;
+            }
             Ok::<_, rusqlite::Error>((connection, seq))
         };
         let (connection, seq) = open().map_err(|e| format!("the database {}: {e}", path.display()))?;
@@ -391,4 +410,29 @@ pub fn audit(db: &Connection, user: Option<&str>, action: &str, detail: &str, ad
 /// Whether text is an identifier this server could have made.
 pub fn is_id(text: &str) -> bool {
     unhex::<16>(text).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_from_before_there_were_pictures_gets_a_place_for_them() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("filgruvan.db");
+        let count = |db: &Db| db.run_blocking(|tx| Ok(tx.query_row("SELECT count(*) FROM pictures", (), |r| r.get::<_, i64>(0))?));
+        let db = Db::open(&path, Some("store")).unwrap();
+        db.run_blocking(|tx| {
+            set_meta(tx, "kept", "as it was")?;
+            Ok(tx.execute_batch("DROP TABLE pictures")?)
+        })
+        .unwrap();
+        assert!(count(&db).is_err());
+        drop(db);
+        for _ in 0..2 {
+            let db = Db::open(&path, None).unwrap();
+            assert_eq!(count(&db).unwrap(), 0);
+            assert_eq!(db.run_blocking(|tx| Ok(meta(tx, "kept")?)).unwrap().as_deref(), Some("as it was"));
+        }
+    }
 }

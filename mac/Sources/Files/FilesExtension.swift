@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import FileProvider
 import OSLog
 import UniformTypeIdentifiers
@@ -10,6 +14,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
     private let temporaryFolder: @Sendable () throws -> URL
     private let startOver: @Sendable () async -> Void
     private let copies: any Copies
+    private let conflicts: Conflicts
 
     required convenience init(domain: NSFileProviderDomain) {
         let (place, manager) = (domain.identifier.rawValue, Handed(NSFileProviderManager(for: domain)))
@@ -32,16 +37,17 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
 
     init(
         account: @escaping @Sendable () -> Account?, temporaryFolder: @escaping @Sendable () throws -> URL,
-        startOver: @escaping @Sendable () async -> Void = {}, copies: () -> any Copies = { SystemCopies(nil) }
+        startOver: @escaping @Sendable () async -> Void = {}, conflicts: Conflicts = Conflicts(), copies: () -> any Copies = { SystemCopies(nil) }
     ) {
-        (self.account, self.temporaryFolder, self.startOver, self.copies) = (account, temporaryFolder, startOver, copies())
+        (self.account, self.temporaryFolder, self.startOver) = (account, temporaryFolder, startOver)
+        (self.conflicts, self.copies) = (conflicts, copies())
         super.init()
         removeLeftovers()
     }
 
     func invalidate() {}
 
-    private func server() throws -> Server {
+    func server() throws -> Server {
         guard let account = account() else { throw NSFileProviderError(.notAuthenticated) }
         return account.server
     }
@@ -57,7 +63,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         }
     }
 
-    private func temporaryFile() throws -> URL {
+    func temporaryFile() throws -> URL {
         try temporaryFolder().appending(path: "\(UUID().uuidString).filgruvan")
     }
 
@@ -109,7 +115,9 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         progress.totalUnitCount = max(item.size, 1)
         let file = try temporaryFile()
         if item.kind == .package {
-            return (file, try await server.download(package: id, to: file, reusing: old, progress: progress))
+            item = try await server.download(package: id, to: file, reusing: old, progress: progress)
+            add(pictureTo: item, from: file, server)
+            return (file, item)
         }
         var revision = try await server.download(id, to: file, progress: progress)
         // Saved by someone in between: say which revision this really is.
@@ -121,6 +129,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             try? FileManager.default.removeItem(at: file)
             throw error
         }
+        add(pictureTo: item, from: file, server)
         return (file, item)
     }
 
@@ -229,7 +238,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             parent: parent, name: template.filename, executable: executable, created: created, modified: modified,
             attributes: details, onConflict: onConflict)
         do {
-            return Outcome(item: FileItem(try await send(server, kind, contents, commit, progress).item))
+            return Outcome(item: FileItem(try await send(server, kind, type, contents, commit, progress).item))
         } catch let problem as Problem where problem.code == "name_taken" {
             // It may be this very file, if the answer to an earlier try got lost.
             guard let same = problem.item, let contents, try await server.holds(same, contents) else { throw problem }
@@ -249,14 +258,21 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
     }
 
     /// Sends contents, with all that comes with them, to be saved as one.
-    private func send(_ server: Server, _ kind: Item.Kind, _ contents: URL?, _ commit: Commit, _ progress: Progress) async throws -> Committed {
+    private func send(
+        _ server: Server, _ kind: Item.Kind, _ type: UTType, _ contents: URL?, _ commit: Commit, _ progress: Progress
+    ) async throws -> Committed {
+        // The system asks for a picture once for all, so it has to be there
+        // when the file is.
+        async let picture = upload(pictureOf: contents, type, server)
+        var commit = commit
         if kind == .package {
             guard let contents else { throw NSFileProviderError(.cannotSynchronize) }
+            commit.picture = await picture
             return try await server.commit(package: contents, commit, progress: progress)
         }
-        var commit = commit
         if let contents, let fork = Disk.fork(of: contents) { commit.fork = try await server.uploadWhole(fork.url, fork.size).id }
         let upload = try await server.upload(contents, progress: progress)
+        commit.picture = await picture
         return try await server.commit(upload, commit)
     }
 
@@ -316,7 +332,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             created: item.creationDate??.milliseconds, modified: item.contentModificationDate??.milliseconds,
             attributes: Attributes().updated(from: item, all).text, onConflict: "rename")
         do {
-            return Outcome(item: FileItem(try await send(server, kind, contents, commit, progress).item))
+            return Outcome(item: FileItem(try await send(server, kind, item.contentType ?? .data, contents, commit, progress).item))
         } catch let problem as Problem where problem.code == "not_found" {
             throw NSFileProviderError(.cannotSynchronize)
         }
@@ -374,9 +390,11 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         }
 
         let base = FileItem.revision(of: version) ?? -1
+        #if os(macOS)
         if #available(macOS 26, *), options.contains(.failOnConflict), base != current.contentRev {
             throw NSFileProviderError(.localVersionConflictingWithServer)
         }
+        #endif
         // The new name and all else belong with the new contents, so the server
         // decides on them together. If someone else saved meanwhile, theirs
         // stays as it is, and this becomes a copy beside it, which arrives as
@@ -387,11 +405,12 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             attributes: patch.attributes)
         let done: Committed
         do {
-            done = try await send(server, current.kind, contents, commit, progress)
+            done = try await send(server, current.kind, item.contentType ?? .data, contents, commit, progress)
         } catch let problem as Problem where problem.code == "not_found" {
             // If it's the item that has gone meanwhile, the next try saves it anew.
             throw try await missing(id, patch.parent, server, URLError(.badServerResponse))
         }
+        if let copy = done.conflictCopy, let account = account() { conflicts.add(.init(server: account.id, item: copy.id)) }
         return Outcome(item: FileItem(done.item), pending: pending, fetch: done.conflictCopy != nil)
     }
 
@@ -497,6 +516,7 @@ extension FilesExtension: NSFileProviderIncrementalContentFetching {
 
 // MARK: - Fetching parts
 
+#if os(macOS)
 extension FilesExtension: NSFileProviderPartialContentFetching {
     /// Lets a player skip into a film without all of it coming first.
     func fetchPartialContents(
@@ -571,6 +591,7 @@ extension FilesExtension: NSFileProviderPartialContentFetching {
         }
     }
 }
+#endif
 
 // MARK: - Finder's menu and search
 
@@ -591,17 +612,30 @@ extension FilesExtension: NSFileProviderCustomAction {
                 url = AppLink(page, item: item == .rootContainer ? nil : item.rawValue, server: self.account()?.id).url
             }
             await MainActor.run {
+                #if os(macOS)
                 if identifier.rawValue == "com.twarge.filgruvan.link" {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(url.absoluteString, forType: .string)
                 } else {
                     NSWorkspace.shared.open(url)
                 }
+                #else
+                // An extension can't open anything there, so this is the only one.
+                UIPasteboard.general.url = url
+                #endif
             }
         } then: { result in
             if case .failure(let error) = result { completionHandler(error) } else { completionHandler(nil) }
         }
     }
+}
+
+#if os(macOS)
+/// “Don't ask again” in the warnings that Info.plist describes. It counts for
+/// all servers.
+extension FilesExtension: NSFileProviderUserInteractionSuppressing {
+    func setInteractionSuppressed(_ isSuppressed: Bool, forIdentifier identifier: String) { Warnings().set(identifier, silent: isSuppressed) }
+    func isInteractionSuppressed(forIdentifier identifier: String) -> Bool { Warnings().silent.contains(identifier) }
 }
 
 @available(macOS 26, *)
@@ -612,6 +646,7 @@ extension FilesExtension: NSFileProviderSearching {
         return SearchEnumerator(server, request.query)
     }
 }
+#endif
 
 // MARK: - Helpers
 

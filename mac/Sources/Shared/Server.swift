@@ -206,13 +206,29 @@ struct Server: Sendable {
             let done = try await Self.patiently { try await call("POST", "/api/uploads/\(id)/finish", as: Answer.self) }
             return (done.id, done.hash)
         }
-        let data = try Data(contentsOf: file)
-        return try await Self.patiently {
-            let (answer, response) = try await Self.session.upload(for: request("POST", url("/api/uploads/small")), from: data)
-            try Self.check(response, answer)
-            let done = try Self.decoder.decode(Answer.self, from: answer)
-            return (done.id, done.hash)
-        }
+        return try await uploadWhole(Data(contentsOf: file))
+    }
+
+    /// The same for what is small and in memory.
+    func uploadWhole(_ data: Data) async throws -> (id: String, hash: String?) {
+        struct Answer: Decodable, Sendable { let id: String, hash: String? }
+        let answer = try await Self.patiently { try await send(data, "POST", "/api/uploads/small") }
+        let done = try Self.decoder.decode(Answer.self, from: answer)
+        return (done.id, done.hash)
+    }
+
+    @discardableResult
+    func send(_ data: Data, _ method: String, _ path: String, _ query: [String: String] = [:]) async throws -> Data {
+        let (answer, response) = try await Self.session.upload(for: request(method, url(path, query)), from: data)
+        try Self.check(response, answer)
+        return answer
+    }
+
+    /// Something small that isn't JSON.
+    func data(_ path: String) async throws -> Data {
+        let (data, response) = try await Self.session.data(for: request("GET", url(path)))
+        try Self.check(response, data)
+        return data
     }
 
     /// Downloads what isn't an item of its own: a part of a package, or a

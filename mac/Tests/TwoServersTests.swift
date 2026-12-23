@@ -183,6 +183,48 @@ final class Wire: Sendable {
         await end(servers)
     }
 
+    /// The development server suggests it.
+    @Test func desktopAndDocumentsGoToOneServer() async throws {
+        let (servers, a, b) = try await both()
+        try await until("both servers offer it") { a.folders?.offer == .suggest && b.folders?.offer == .suggest }
+        try await until("macOS may too") { a.account.takesFolders == true && b.account.takesFolders == true }
+        #expect(finder.count("give", a.id) == 0 && !a.holdsFolders, "nothing happens unasked")
+
+        let folder = try #require(a.folders?.folder)
+        #expect(try await a.account.server.call("GET", "/api/spaces", as: Page.self).items.first { $0.name == "My Files" }?.id == folder)
+        try await a.keepFolders(true)
+        #expect(a.holdsFolders && !b.holdsFolders && finder.count("take \(folder)", a.id) == 1)
+        // Its folders' paths would change.
+        await #expect(throws: Account.BadName.self) { try await servers.rename(a, to: "Other") }
+
+        try await a.keepFolders(false)
+        #expect(!a.holdsFolders && finder.count("give", a.id) == 1)
+
+        // Signing out gives them back before the files go, or doesn't happen.
+        // Without a connection, the session stays for the other tests.
+        try await a.keepFolders(true)
+        one.cut()
+        finder.failing = ["give"]
+        await #expect(throws: (any Error).self) { try await servers.signOut(a) }
+        #expect(finder.known.contains { $0.id == a.id } && store.contents.withLock { $0.entries[Keychain.old] } != nil)
+        finder.failing = []
+        try await servers.signOut(a)
+        #expect(finder.asked[a.id]?.suffix(2) == ["give", "remove"])
+        await end(servers)
+    }
+
+    @Test func macOSLearnsWhereTheyGo() async throws {
+        let account = first
+        let driver = FilesExtension(account: { account }, temporaryFolder: { .temporaryDirectory })
+        let folder = try #require(try await DesktopAndDocuments.ask(first.server)?.folder)
+        let answer: (Bool, Bool) = try await withCheckedThrowingContinuation { done in
+            driver.getKnownFolderLocations(DesktopAndDocuments.both) { places, error in
+                if let error { done.resume(throwing: error) } else { done.resume(returning: (places?.desktopLocation != nil, places?.documentsLocation != nil)) }
+            }
+        }
+        #expect(answer == (true, true) && !folder.isEmpty)
+    }
+
     @Test func linksFindTheRightServer() async throws {
         let (servers, a, b) = try await both()
         for (sync, text) in [(a, "one"), (b, "two")] {

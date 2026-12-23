@@ -74,7 +74,7 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         #expect(kept.userInfo?["kept.inherited"] as? String == "yes")
         let without = FileItem(item("f1", false), here), plain = FileItem(item(), here)
         #expect(without.contentPolicy == .downloadLazily && without.userInfo?["kept.inherited"] as? String == "no")
-        #expect(plain.contentPolicy == .inherited && plain.userInfo == nil && plain.decorations == nil)
+        #expect(plain.contentPolicy == .inherited && plain.userInfo?["kept.inherited"] == nil && plain.decorations == nil)
         #expect(Set([before, kept, plain].map(\.itemVersion.metadataVersion)).count == 3)
         #expect(!String(decoding: plain.itemVersion.metadataVersion, as: UTF8.self).contains("kept"), "nothing else looks changed")
         let thrown = FileItem(item("f1", true, trashed: 1), here)
