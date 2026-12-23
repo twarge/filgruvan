@@ -285,7 +285,7 @@ by itself when you sign in to the computer.
 
 | Command | What it does |
 | --- | --- |
-| `filer sign-in <address>` | Adds a server. A second one gets a folder of its own, such as `~/Filer - Twinleaf` |
+| `filer sign-in <address>` | Adds a server. A second one gets a folder of its own, such as `~/Filer - Example` |
 | `filer status` | Shows what is going on and which files need a look |
 | `filer delete`, `filer put-back` | Answers when 500 or more files were deleted at once. Until then, the server keeps them |
 | `filer sign-out` | Sends what is new, then takes the files off the computer |

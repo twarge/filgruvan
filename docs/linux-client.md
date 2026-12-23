@@ -120,7 +120,7 @@ filer sign-out                      takes the files off this computer
 ```
 
 - `~/Filer` holds *My Files*, the shared spaces and the shared folders, side by side as in Finder. They are ordinary files, so every program, `grep` and backup sees them.
-- Two servers get two folders: `~/Filer` and `~/Filer - Twinleaf`. They have nothing to do with each other.
+- Two servers get two folders: `~/Filer` and `~/Filer - Example`. They have nothing to do with each other.
 - It runs as a systemd user service. Without systemd, `filer run` does the same in the foreground.
 
 ### Three records, compared
@@ -222,14 +222,14 @@ It also builds on a Mac, without inotify and leases, to work on. Only Linux is s
 
 ## What was built, and tested
 
-The first step is done, in about 5,800 lines, and 1,700 more for tests: more than estimated, mostly for the order in which moves and names have to happen. All of this was **tested** on 23 December 2026 on Ubuntu 24.04 (ARM, kernel 6.8, ext4, OpenSSL 3.0.13), in a virtual machine, against a development server.
+The first step is done, in about 5,900 lines, and 1,900 more for tests: more than estimated, mostly for the order in which moves and names have to happen. All of this was **tested** on 23 December 2026 on Ubuntu 24.04 (ARM, kernel 6.8, ext4, OpenSSL 3.0.13), in a virtual machine, against a development server.
 
 ### Differences from the plan
 
 | Planned | Built |
 |---|---|
 | Quiet for 2 seconds before a file is sent | The same, and signing out waits for it too |
-| Many deletions: 500 files | The same. While they wait, everything else goes on |
+| Many deletions: 500 files | The same. While they wait, everything else goes on. A yes is for as many as were shown |
 | Two items that take each other's names, or a new one that needs a name which is about to be free | One gets another name for a moment. Without that, both sides waited for each other |
 | Files with several names (hard links) | Each name is a file of its own on the server and on other computers |
 | When the server ends the session, files go one by one | The same, but without a flush for each. 4,700 files took over two minutes otherwise, and now 4 seconds |
@@ -247,6 +247,8 @@ The first step is done, in about 5,800 lines, and 1,700 more for tests: more tha
 | A queue for only 16 messages, and 1,000 new files | All there after 19 seconds |
 | Only 20 folders may be watched | `filer status` says so. A change took 64 seconds |
 | 1,001 deletions | Held. `filer put-back` brought all of them back |
+| 600 deletions, and `filer delete` | Held, and then in the server's trash |
+| A client from before the server's new rules for deleting | `filer status` shows that it has to be updated. Nothing was deleted |
 | No server for a while, with changes on both sides | One conflicted copy, nothing lost |
 | The server ends the session | After 4 seconds, only what was never sent was still there, in `~/Filer - Not Sent 2026-12-23` |
 | Nothing to do for 10 seconds | No measurable work, 68 MB of memory |
@@ -258,7 +260,21 @@ The first step is done, in about 5,800 lines, and 1,700 more for tests: more tha
 - **Encrypted:** the same server with TLS. A certificate that nobody vouches for is refused, and so is one for another name.
 - **Cut lines:** 30 MB through a connection that breaks every 7 or 14 MB. It goes on where it was.
 - **Anything at any time:** two computers on which files, folders and packages are written, moved and deleted at random, while syncs are stopped and cut off. Each text is written only once, so at the end each can be accounted for. SEEDS
+- **Deleted and here again:** files that were moved over another, or away and back, just as the client was stopped.
 - **The program itself:** signing in with a code and with a browser, `kill -9`, a folder that is missing, a session that the server ends, signing out.
+
+### What the random test found
+
+Almost all of these were found by no other test, and each has a test of its own now, except where noted.
+
+| Found | What happened | Now |
+|---|---|---|
+| A file is moved over another one, the client is stopped just after it told the server of the deletion, and the file is moved on | **The file was removed here.** It was still in the server's trash | What is deleted is let go of before the server hears of it |
+| The answer to a save gets lost, and someone else saves | The client held the older state for the present one, and never got the newer contents | It asks again |
+| Two folders are moved into each other, one on each side | Both sides waited | The server's order counts |
+| A file goes into a new folder that has the name which the file has on the other side | Both sides waited, without a word | The file lets go of its name for a moment |
+| A file is deleted here while another one takes its place there | The deletion was never sent | It is sent |
+| Two items have the same place for a moment | One could be taken for the other | The one whose file it is counts |
 
 ### Not tested
 
