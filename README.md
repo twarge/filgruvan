@@ -14,6 +14,7 @@ files on a UniFi NAS.
   restore individual files or the whole folder, much like Time Machine.
 - **Share** any folder with people or groups, to view or to edit. It appears
   beside *My Files* in their Finder and stays shared when someone renames it.
+- **Siri and Shortcuts** find a file by name, open it and copy its link.
 - **On the web**, browse, upload, preview, share and restore files. Admins
   can manage users, groups, shared folders and spaces, quotas and devices,
   review activity and check storage, encryption and backups.
@@ -169,26 +170,27 @@ Keep an offline copy of `master.key` somewhere safe, separate from the NAS.
 
 ## Set up a Mac
 
-1. Run `make app`, move Filgruvan.app to Applications and open it.
+1. Run `make app`, move Filgruvan.app to Applications and open it. On the Mac
+   it is shown as *Filer*, also in Finder. The file keeps its name.
 2. Enter the server address, sign in and click *Enable* when Finder prompts you.
 3. Leave *Open at login* enabled so the app receives changes from other devices.
 
 ### Set up an iPhone or iPad
 
 Build the *Phone* scheme in Xcode for iOS 18 or later. Sign in, then open the
-Files app, tap *Browse* and *Filgruvan*, and choose *Turn On*. iOS asks this
+Files app, tap *Browse* and *Filer*, and choose *Turn On*. iOS asks this
 once. When you sign out, files that never reached the server are copied to
-*On My iPhone › Filgruvan*.
+*On My iPhone › Filer*.
 
 ### Use Siri and Shortcuts
 
 On a Mac, iPhone or iPad, say these to Siri, or find them in the Shortcuts app
 and in Spotlight:
 
-- "Find a file in Filgruvan" searches by name, also for files that aren't on the device.
-- "Open a file in Filgruvan" asks for its name, downloads it and opens it.
-- "Copy a link in Filgruvan" copies its web address, for people who can already open it.
-- "Is everything synced in Filgruvan?"
+- "Find a file in Filer" searches by name, also for files that aren't on the device.
+- "Open a file in Filer" asks for its name, downloads it and opens it.
+- "Copy a link in Filer" copies its web address, for people who can already open it.
+- "Is everything synced in Filer?"
 
 In your own shortcuts, these actions pass files, links and answers on to others.
 The names are looked up on the server each time, so Siri keeps no list of them.
@@ -199,7 +201,7 @@ On a Mac, programs and files of unknown kinds are only shown in Finder, never st
 From the menu bar, choose *Account…*, then *Add Server…*. Click *Enable* in
 Finder. Each server appears under a name taken from its address and syncs
 independently: `files.twinleaf.com` is *Twinleaf*, which Finder shows as
-*Filgruvan - Twinleaf*. With only one server, Finder just says *Filgruvan*. If
+*Filer - Twinleaf*. With only one server, Finder just says *Filer*. If
 one goes offline or signs you out, the others keep syncing. The menu bar icon
 flags problems and the menu identifies the affected server. *Sign Out…*
 removes only that server's files from this Mac.

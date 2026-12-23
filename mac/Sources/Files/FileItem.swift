@@ -114,7 +114,7 @@ final class Container: NSObject, NSFileProviderItem, Sendable {
     init(_ identifier: NSFileProviderItemIdentifier) { itemIdentifier = identifier }
 
     var parentItemIdentifier: NSFileProviderItemIdentifier { .rootContainer }
-    var filename: String { itemIdentifier == .rootContainer ? "Filgruvan" : "Trash" }
+    var filename: String { itemIdentifier == .rootContainer ? "Filer" : "Trash" }
     var contentType: UTType { .folder }
     /// Spaces are made on the web, by an administrator.
     var capabilities: NSFileProviderItemCapabilities {

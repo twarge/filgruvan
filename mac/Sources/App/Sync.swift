@@ -457,7 +457,7 @@ final class LoginItem {
         }
         let status = SMAppService.mainApp.status
         isOn = status == .enabled
-        if on, status == .requiresApproval { problem = "Allow Filgruvan in System Settings › General › Login Items." }
+        if on, status == .requiresApproval { problem = "Allow Filer in System Settings › General › Login Items." }
     }
 }
 #endif

@@ -22,7 +22,7 @@ targets:
   Filgruvan:
     type: application
     platform: macOS
-    sources: [Sources/App, Sources/Shared, Support/Assets.xcassets, Support/AppIcon.icon]
+    sources: [Sources/App, Sources/Shared, Support/Names, Support/Assets.xcassets, Support/AppIcon.icon]
     dependencies:
       - target: Files
     settings:
@@ -34,6 +34,10 @@ targets:
       path: Support/App-Info.plist
       properties:
         LSUIElement: true
+        # People see “Filer”, from Support/Names. macOS only looks there if this is
+        # the name of the app's file.
+        CFBundleDisplayName: Filgruvan
+        LSHasLocalizedDisplayName: true
         LSApplicationCategoryType: public.app-category.productivity
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -61,14 +65,15 @@ targets:
   Files:
     type: app-extension
     platform: macOS
-    sources: [Sources/Files, Sources/Shared]
+    sources: [Sources/Files, Sources/Shared, Support/Names]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.twarge.filgruvan.files
     info:
       path: Support/Files-Info.plist
       properties:
-        CFBundleDisplayName: Filgruvan
+        CFBundleDisplayName: Filer
+        CFBundleName: Filer
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         KeychainGroup: $(AppIdentifierPrefix)com.twarge.filgruvan
@@ -134,7 +139,7 @@ targets:
                   SuppressionIdentifier: out
                   SupressionIdentifier: out
                   Alert:
-                    LocalizedTitle: { NSStringFormat: "Move “%@” out of Filgruvan?", NSStringFormatValues: [firstMatchingItem.filename] }
+                    LocalizedTitle: { NSStringFormat: "Move “%@” out of Filer?", NSStringFormatValues: [firstMatchingItem.filename] }
                     LocalizedSubTitle: { NSStringFormat: "It goes away for everyone who can see it there. To leave it for them, hold down Option while you drag. That makes a copy.", NSStringFormatValues: [] }
                     LocalizedRecoveryOptions: { Continue: Move }
                 - ActivationRule: sourceItemsCount > 1
@@ -142,7 +147,7 @@ targets:
                   SuppressionIdentifier: out
                   SupressionIdentifier: out
                   Alert:
-                    LocalizedTitle: { NSStringFormat: "Move %@ items out of Filgruvan?", NSStringFormatValues: [matchingItemsCount] }
+                    LocalizedTitle: { NSStringFormat: "Move %@ items out of Filer?", NSStringFormatValues: [matchingItemsCount] }
                     LocalizedSubTitle: { NSStringFormat: "They go away for everyone who can see them there. To leave them for the others, hold down Option while you drag. That makes copies.", NSStringFormatValues: [] }
                     LocalizedRecoveryOptions: { Continue: Move }
             - ActivationRule: action == "Trash" AND sourceItem.isShared == YES
@@ -206,7 +211,8 @@ targets:
     info:
       path: Support/Phone-Info.plist
       properties:
-        CFBundleDisplayName: Filgruvan
+        CFBundleDisplayName: Filer
+        CFBundleName: Filer
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         KeychainGroup: $(AppIdentifierPrefix)com.twarge.filgruvan
@@ -234,7 +240,8 @@ targets:
     info:
       path: Support/PhoneFiles-Info.plist
       properties:
-        CFBundleDisplayName: Filgruvan
+        CFBundleDisplayName: Filer
+        CFBundleName: Filer
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         KeychainGroup: $(AppIdentifierPrefix)com.twarge.filgruvan

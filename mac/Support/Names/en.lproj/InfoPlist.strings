@@ -1,0 +1,3 @@
+/* Finder takes the name of a drive from here, whatever the app's file is called. */
+CFBundleDisplayName = "Filer";
+CFBundleName = "Filer";

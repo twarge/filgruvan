@@ -53,7 +53,7 @@ struct Notice: Equatable, Sendable {
 
     static func folders(_ server: String) -> Notice {
         Notice(
-            kind: .folders, server: server, title: "Keep your Desktop and Documents in Filgruvan?",
+            kind: .folders, server: server, title: "Keep your Desktop and Documents in Filer?",
             body: "Then you also have them on your other devices and on the web. Click to turn it on.")
     }
 

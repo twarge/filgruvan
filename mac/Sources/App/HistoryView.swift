@@ -18,7 +18,7 @@ struct HistoryView: View {
             } else if servers.shown == nil, !servers.active.isEmpty {
                 ContentUnavailableView("Not Signed In There", systemImage: "clock.arrow.circlepath", description: Text("This Mac isn’t signed in to the server that this link is for."))
             } else if servers.shown == nil {
-                ContentUnavailableView("Not Signed In", systemImage: "clock.arrow.circlepath", description: Text("Sign in to Filgruvan to see earlier versions of your files."))
+                ContentUnavailableView("Not Signed In", systemImage: "clock.arrow.circlepath", description: Text("Sign in to Filer to see earlier versions of your files."))
             }
         }
         .overlay(alignment: .top) {

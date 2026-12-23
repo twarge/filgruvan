@@ -12,7 +12,7 @@ A study from 22 December 2026, of `main` at commit `b8d1821`. Since then the own
 | 4 | [**Thumbnails for files that aren't downloaded**](#4-thumbnails) | Pictures and first pages in Finder, in place of blank icons, and on the web | Built. Seen on iPad, not in Finder yet |
 | 5 | [**An iPhone and iPad app**](#5-an-iphone-and-ipad-app), for the Files app | Their files on the phone | Built. Tried in the simulator, not on a device |
 | 6 | [**Desktop & Documents**](#6-desktop--documents) | Both folders are in Filgruvan and on every Mac | Built, off by default. **Not tried with real folders** |
-| 7 | [**Siri, Shortcuts and search**](#7-siri-shortcuts-and-search) | Find and open any file from Spotlight or by voice, on the iPhone too | Recommended next |
+| 7 | [**Siri, Shortcuts and search**](#7-siri-shortcuts-and-search) | Find and open any file from Spotlight or by voice, on the iPhone too | Actions built, tried in Shortcuts on a simulated iPhone, not by voice or on a Mac yet. An index of names once search is slow |
 
 **On the Mac, push notifications from Apple aren't worth it.** The standing connection does the job. On an iPhone there is no such connection, so there the question [comes back](#push-who-holds-the-key).
 
@@ -39,7 +39,7 @@ The store does away with the rest of what the first version of this study asked 
 - Membership in the Apple Developer Program, $99 a year.
 - An *Apple Distribution* certificate, and store profiles for the app and its extension. Xcode can make both.
 - A record in App Store Connect. One record can hold the Mac, iPhone and iPad app, as they share a bundle ID.
-- A name for the store, of [at most 30 characters](https://developer.apple.com/app-store/review/guidelines/#2.3.7). "Filer" alone is taken.
+- A name for the store, of [at most 30 characters](https://developer.apple.com/app-store/review/guidelines/#2.3.7). It stays *Filgruvan*, while people see *Filer* on their devices. The guidelines ask that an app's name and icons [be similar](https://developer.apple.com/app-store/review/guidelines/#2.3.8), and developers [report](https://developer.apple.com/forums/thread/762189) that apps were sent back because the two names differed too much. A name with both in it, such as "Filgruvan Filer", would answer that. "Filer" alone is taken.
 - Screenshots, a description, and the public address of a privacy policy.
 - A server that Apple's reviewers can reach, with [an account for them](https://developer.apple.com/app-store/review/guidelines/#2.1). Sign-in is by passkey only, so they need a way to get one, such as a Pocket ID sign-up link or one-time code. **This is the likeliest thing to hold up the review.** Use a server of its own with made-up files.
 
@@ -191,11 +191,18 @@ macOS takes both folders or neither. They go into *My Files*, which only their o
 | Files the device knows | macOS indexes them itself | iOS should as well. Not tried |
 | Files it has never seen | From macOS 26, Spotlight asks the server, by name | Not in Spotlight: Apple has [no such search](https://developer.apple.com/documentation/fileprovider/nsfileprovidersearching) for iOS (read, SDK 27.3) |
 | Words inside files | Only of downloaded files | Not tried |
-| Siri, Shortcuts | Nothing | Nothing |
+| Siri, Shortcuts | Find, open, copy a link, sync status | The same |
+
+**Built** (in [Actions.swift](../mac/Sources/App/Actions.swift) and [Finding.swift](../mac/Sources/App/Finding.swift), about 350 lines without tests), and what came of it:
+
+- Tried in the Shortcuts app of a simulated iPhone: all four work. A file in a folder that the phone had never opened was found, downloaded and opened. Not tried: by voice, from Spotlight, on a Mac, on a device.
+- The system lets people choose only from what an app suggests, not by name, except in the editor of the Shortcuts app. So two actions ask for a name themselves, and ask which file only if several match.
+- Opening shows a program in Finder and never starts it, as anyone who shares a folder could have put it there. An app is a plain folder to the server, so folders are checked too.
+- They need the device unlocked.
 
 **Recommended, in this order:**
 
-1. **A few actions with App Intents, and files as an entity.** Find a file, open it, copy its link, and "Is everything synced?". The entity looks files up on the server when someone asks, so no list of names has to sit on the device. This gives most on the iPhone, where the server can't be searched otherwise except on the web. One set of code for both. 250–400 lines. Shortcuts can pass results on to Apple's or other models, but only if the user builds that.
+1. *Built.* **A few actions with App Intents, and files as an entity.** Find a file, open it, copy its link, and "Is everything synced?". The entity looks files up on the server when someone asks, so no list of names has to sit on the device. This gives most on the iPhone, where the server can't be searched otherwise except on the web. One set of code for both. 250–400 lines. Shortcuts can pass results on to Apple's or other models, but only if the user builds that.
 2. **An index of names on the server**, once it is slow. A search now [reads every name](../server/src/model.rs) that the person may see. SQLite's FTS5 with its *trigram* tokenizer finds parts of words as well, but nothing shorter than three letters, so the present search has to stay for those. It is in the SQLite that the server is built with. Measure first, with as many files as are expected. 100–200 lines.
 3. **Words inside files, only if people ask for it.** Also with FTS5. The Mac that uploads a file would take out its text, as it makes the thumbnail, so that the server never opens files from users. Results follow the same rules of access. **The catch:** files are encrypted on the server's storage. The index would hold their words readable in the database, unless that is encrypted too. 500–800 lines.
 
@@ -270,7 +277,7 @@ The task named some of these as open. They are in the app:
 
 | Limit | Finding |
 |---|---|
-| **"Filgruvan - Twinleaf" in Finder** | No setting for it was found in the headers or documentation. An app with a single drive shows only its own name (tested in an earlier study). The part in front is the app's *localized* display name (tested, by the name of the folder that macOS makes in `~/Library/CloudStorage`), so it can differ from the name in the store and by language. One small app per server would give exact names, but fixes them when it is built, and people must sign in and click *Enable* again. Not worth it |
+| **"Filgruvan - Twinleaf" in Finder** | No setting for it was found in the headers or documentation. An app with a single drive shows only its own name (tested in an earlier study). The part in front is the app's *localized* display name (tested, by the name of the folder that macOS makes in `~/Library/CloudStorage`), so it can differ from the name in the store and by language. It is now *Filer*. macOS uses it only if the app's plain display name is the name of its file (tested), so that stays *Filgruvan*. Whether macOS renames the folders of drives that are already there after such an update wasn't tried, as renaming has crashed its file service. One small app per server would give exact names, but fixes them when it is built, and people must sign in and click *Enable* again. Not worth it |
 | **Renaming a drive can crash macOS's file service** | Apple's fault, for Apple to mend. Report it with the crash logs through Feedback Assistant. An app can also [ask macOS to collect details](https://developer.apple.com/documentation/fileprovider/nsfileprovidermanager/requestdiagnosticcollection(for:errorreason:completionhandler:)) for Apple, but only on beta versions of macOS (read) |
 | **macOS doesn't say who removed a download** | Nothing public says so, up to the 27.3 SDK. A command of Filgruvan's own, as on `claude/keep-downloaded`, stays the answer |
 
@@ -287,7 +294,7 @@ The task named some of these as open. They are in the app:
 | Thumbnails | 11 | yes | extension | – | – | **4**, built |
 | iPhone and iPad app | iOS 18 | little | new app | App IDs, review | The app | **5**, built |
 | Managed settings | any; 26.4 for *Enable* | – | app | – | – | Later, small |
-| App Intents, Shortcuts | 13 | – | app | – | If the user passes it on | **7**, next |
+| App Intents, Shortcuts | 13 | – | app | – | If the user passes it on | **7**, built |
 | Test mode | 11.3 | – | tests | App ID, profile | – | Later, small |
 | Desktop & Documents | 15 | a setting | app, extension | – | – | **6**, built, to be tried |
 | Full-text index of names | – | yes | – | – | – | **7**, when slow |
@@ -342,9 +349,11 @@ Versions read: nextcloud/desktop `d7c9d7e`, nextcloud/ios `77810c0`, ProtonDrive
 
 **Read in the macOS 27.3 SDK:** `NSFileProviderItem.h` (alerts), `NSFileProviderReplicatedExtension.h` (thumbnails), `NSFileProviderDomain.h` (test modes), and the availability of each interface in the tables.
 
-**Not tried:** alerts, notifications and thumbnails in a real place in Finder, which needs a click on *Enable*. Desktop & Documents with real folders. The iPhone app on a device.
+**Not tried:** alerts, notifications and thumbnails in a real place in Finder, which needs a click on *Enable*. Desktop & Documents with real folders. The iPhone app on a device. Siri by voice. An update from *Filgruvan* to *Filer* with drives in Finder.
 
 ## Still open
+
+- What macOS does with the drives in Finder when the app's name changes with an update. Try it on a spare Mac first.
 
 - Whether alerts also appear outside Finder, and whether macOS words them well.
 - Which sizes of thumbnail Finder asks for, how many at once, and whether signing out clears them.
@@ -357,16 +366,15 @@ Versions read: nextcloud/desktop `d7c9d7e`, nextcloud/ios `77810c0`, ProtonDrive
 
 ## Decisions for the owner
 
-**Made:** Mac App Store. Apache License 2.0, so anyone may build the app and run a server. Steps 2 to 5. Desktop & Documents, with a switch in the app and a say for the server.
+**Made:** Mac App Store. Apache License 2.0, so anyone may build the app and run a server. Steps 2 to 5. Desktop & Documents, with a switch in the app and a say for the server. Siri and Shortcuts. People see *Filer*. The store, website and repository say *Filgruvan*.
 
 **Open:**
 
-1. **The name**, in the store and in Finder. They may differ.
+1. **The name in the store:** *Filgruvan* alone and risk that the review sends it back, or one with both names?
 2. **The review:** which server and account do Apple's reviewers get, and how do they sign in without a passkey of their own?
 3. **A privacy policy:** who writes it, and where is it?
 4. **iPhone and iPad** in the store at the same time, or the Mac first? The Mac alone is less to get reviewed.
 5. **Thumbnails:** is it fine that pictures of files stay in macOS's cache, also for files never downloaded there?
 6. **Desktop & Documents:** who tries it, on which spare Mac?
-7. **Siri and Shortcuts:** build them next?
-8. **Push** for the iPhone: none, only for one's own servers, or a relay for everyone's? Other people's servers can't use the app's key, and without a relay their own copy of the app would need its own Apple account.
-9. **An App ID for test mode**, so that tests in Finder need no click.
+7. **Push** for the iPhone: none, only for one's own servers, or a relay for everyone's? Other people's servers can't use the app's key, and without a relay their own copy of the app would need its own Apple account.
+8. **An App ID for test mode**, so that tests in Finder need no click.

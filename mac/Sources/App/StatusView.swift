@@ -101,7 +101,7 @@ struct EnableHint: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("macOS asks you to allow Filgruvan once. Open it in Finder and click Enable.")
+            Text("macOS asks you to allow Filer once. Open it in Finder and click Enable.")
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
             Button("Open in Finder") { Task { await sync.openInFinder() } }

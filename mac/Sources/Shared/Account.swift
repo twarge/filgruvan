@@ -28,7 +28,7 @@ struct Account: Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey { case address, token, user, place, title }
 
     var id: String { place ?? user.id }
-    var name: String { title ?? address.host() ?? "Filgruvan" }
+    var name: String { title ?? address.host() ?? "Filer" }
     var server: Server { Server(address: address, token: token) }
     /// The name, and the server's address too if the name doesn't say it.
     var fullName: String { title == nil || name.localizedCaseInsensitiveContains(host) ? name : "\(name) (\(host))" }
@@ -85,7 +85,7 @@ struct Account: Codable, Sendable, Equatable {
         String(text.map { isForbidden($0) ? "-" : $0 }.prefix(longest)).trimmingCharacters(in: .whitespaces)
     }
 
-    private var host: String { Self.clean(address.host() ?? "Filgruvan") + (address.port.map { " port \($0)" } ?? "") }
+    private var host: String { Self.clean(address.host() ?? "Filer") + (address.port.map { " port \($0)" } ?? "") }
 
     /// What people would call the server: "Twinleaf" for files.twinleaf.com.
     /// None if the address has no such word, as with a number or localhost.

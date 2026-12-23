@@ -90,7 +90,7 @@ private struct Editor: View {
                     .accessibilityLabel("Share with \(person.name)")
                 }
                 if found.isEmpty {
-                    Text("Nobody else found. People can be chosen once they have signed in to Filgruvan.")
+                    Text("Nobody else found. People can be chosen once they have signed in.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }

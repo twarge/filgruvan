@@ -33,7 +33,7 @@ struct AppMenu: View {
             Button("Sign In…") { show("account", openWindow) }
         }
         Divider()
-        Button("Quit Filgruvan") { NSApp.terminate(nil) }.keyboardShortcut("q")
+        Button("Quit Filer") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
 }
 

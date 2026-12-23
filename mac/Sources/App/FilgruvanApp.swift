@@ -16,7 +16,7 @@ struct FilgruvanApp: App {
         }
         .menuBarExtraStyle(.menu)
 
-        Window("Filgruvan", id: "account") {
+        Window("Filer", id: "account") {
             AccountView().environment(servers)
         }
         .windowResizability(.contentSize)
@@ -32,7 +32,7 @@ struct FilgruvanApp: App {
         .restorationBehavior(.disabled)
         .handlesExternalEvents(matching: [])
 
-        Window("Filgruvan History", id: "history") {
+        Window("Filer History", id: "history") {
             HistoryView().environment(servers)
         }
         .windowStyle(.hiddenTitleBar)
@@ -73,7 +73,7 @@ private struct MenuBarLabel: View {
 
     var body: some View {
         Image(systemName: servers.symbol)
-            .accessibilityLabel("Filgruvan, \(servers.words)")
+            .accessibilityLabel("Filer, \(servers.words)")
             .task {
                 if servers.all.isEmpty, servers.problem == nil { show("account", openWindow) }
             }

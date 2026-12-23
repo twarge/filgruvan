@@ -6,6 +6,8 @@
 	<string>$(TeamIdentifierPrefix)com.twarge.filgruvan</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleDisplayName</key>
+	<string>Filgruvan</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -35,6 +37,8 @@
 	<string>$(AppIdentifierPrefix)com.twarge.filgruvan</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
+	<key>LSHasLocalizedDisplayName</key>
+	<true/>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAppTransportSecurity</key>

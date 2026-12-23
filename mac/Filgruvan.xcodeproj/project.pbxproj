@@ -40,6 +40,7 @@
 		340CC88DFEAA099E6A0C4D77 /* Warnings.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACA3D9F10B7ECFB35ECC6083 /* Warnings.swift */; };
 		34A868691F0AD9A69801532A /* Unsent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8094345A79EDA6997379D25C /* Unsent.swift */; };
 		378225706AD2E65D33125382 /* Account.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AD07F606C843B4F8C4290FF /* Account.swift */; };
+		38AF87958154D5BDD261D406 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = D085F7C6EFBBB1BCF75DDCD4 /* InfoPlist.strings */; };
 		3C4AC0AEE09F4839445FD7DE /* FilesExtension.swift in Sources */ = {isa = PBXBuildFile; fileRef = C67474AD9A9A98840BFED5D7 /* FilesExtension.swift */; };
 		3EB494A82529BBED21607AD7 /* Finding.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5122515A6F8950993BDF50C /* Finding.swift */; };
 		3EC3EF0E7411C615EC54048B /* SignIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F4C0FBED065A13C26979ACD /* SignIn.swift */; };
@@ -100,6 +101,7 @@
 		A33B75A829C77418BF2AAF0A /* PicturesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4355DAA4CDD72A967D77C10B /* PicturesTests.swift */; };
 		A6CD7615DBA6F36D6BE60B38 /* KnownFolders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19769755A5BF842FAED78B82 /* KnownFolders.swift */; };
 		A885D941C5FB6AC8E69D6B19 /* Warnings.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACA3D9F10B7ECFB35ECC6083 /* Warnings.swift */; };
+		A992306767E332BABEEFB850 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = D085F7C6EFBBB1BCF75DDCD4 /* InfoPlist.strings */; };
 		AB489D943D45543AEF3FBABD /* Item.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4ADACB0C1C18E3F60A9E7FD /* Item.swift */; };
 		ACF1686308CEB239A2D8902F /* ShareView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D89EF38432DF4221DAF79FF6 /* ShareView.swift */; };
 		AEA82FE640784CC641B3E812 /* Package.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EDB67F2C9D8403E4AA3C357 /* Package.swift */; };
@@ -192,6 +194,7 @@
 		0AD07F606C843B4F8C4290FF /* Account.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Account.swift; sourceTree = "<group>"; };
 		0C90560940F19B4AA3C6F158 /* Filgruvan.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Filgruvan.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		0DD358AA9A53E2CE2497AB9B /* AppMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppMenu.swift; sourceTree = "<group>"; };
+		0EEA433128D71B4E9E0837DE /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		165F48E53BD0934C84C83387 /* DeletionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeletionsTests.swift; sourceTree = "<group>"; };
 		19769755A5BF842FAED78B82 /* KnownFolders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KnownFolders.swift; sourceTree = "<group>"; };
 		221F078F7AE94B295B0F3912 /* Server.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Server.swift; sourceTree = "<group>"; };
@@ -357,6 +360,7 @@
 			children = (
 				352992D2AB1FE62D1F5948C1 /* AppIcon.icon */,
 				B66611DA0650EA117FED3707 /* Assets.xcassets */,
+				F3694373AD987340A4805093 /* Names */,
 			);
 			path = Support;
 			sourceTree = "<group>";
@@ -372,6 +376,14 @@
 				018B3C76EF9079F13D2D0E19 /* Pictures.swift */,
 			);
 			path = Files;
+			sourceTree = "<group>";
+		};
+		F3694373AD987340A4805093 /* Names */ = {
+			isa = PBXGroup;
+			children = (
+				D085F7C6EFBBB1BCF75DDCD4 /* InfoPlist.strings */,
+			);
+			path = Names;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -419,6 +431,7 @@
 			buildConfigurationList = 7ACABCC81FEEB8AA9B7364E3 /* Build configuration list for PBXNativeTarget "Files" */;
 			buildPhases = (
 				43F9FD432E0A47BD723ADABC /* Sources */,
+				1452A5480F1BAD5255C79A39 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -523,12 +536,21 @@
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		1452A5480F1BAD5255C79A39 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				38AF87958154D5BDD261D406 /* InfoPlist.strings in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		C195C6B02AC619485576E7B0 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				7D7CAABD3E2AD7A6E7F8F0B6 /* AppIcon.icon in Resources */,
 				0586785A3E87180255F02782 /* Assets.xcassets in Resources */,
+				A992306767E332BABEEFB850 /* InfoPlist.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -722,6 +744,17 @@
 			targetProxy = 27DD9EFC91ADF9BDCDCBF06F /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
+
+/* Begin PBXVariantGroup section */
+		D085F7C6EFBBB1BCF75DDCD4 /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				0EEA433128D71B4E9E0837DE /* en */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
 
 /* Begin XCBuildConfiguration section */
 		056DD4DC9F4AD12392B658E7 /* Debug */ = {

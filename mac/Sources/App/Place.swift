@@ -88,12 +88,12 @@ private struct SystemPlace: Place {
         guard let manager else { throw NSFileProviderError(.providerNotFound) }
         try await manager.claimKnownFolders(
             DesktopAndDocuments.locations(in: folder),
-            localizedReason: "Keep your Desktop and Documents in sync with Filgruvan and reach them from your other devices and on the web.")
+            localizedReason: "Keep your Desktop and Documents in sync with Filer and reach them from your other devices and on the web.")
     }
 
     func giveFoldersBack() async throws {
         guard let manager else { throw NSFileProviderError(.providerNotFound) }
-        try await manager.releaseKnownFolders(DesktopAndDocuments.both, localizedReason: "Filgruvan no longer syncs your Desktop and Documents.")
+        try await manager.releaseKnownFolders(DesktopAndDocuments.both, localizedReason: "Filer no longer syncs your Desktop and Documents.")
     }
     #else
     func remove(mayLose: Bool) async throws -> URL? {

@@ -17,7 +17,7 @@ struct NoticesRow: View {
             .onChange(of: isOn) { SystemNotifier.isOn = isOn }
             .task { if Bundle.main.bundleURL.pathExtension == "app" { isRefused = await SystemNotifier.isRefused() } }
         if isOn, isRefused {
-            LabeledContent("Filgruvan isn’t allowed to show any.") {
+            LabeledContent("Filer isn’t allowed to show any.") {
                 Button("Open Settings…") { openURL(Self.settings) }
             }
         } else {

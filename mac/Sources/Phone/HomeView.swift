@@ -19,7 +19,7 @@ struct HomeView: View {
                     list
                 }
             }
-            .navigationTitle(servers.all.isEmpty ? "" : "Filgruvan")
+            .navigationTitle(servers.all.isEmpty ? "" : "Filer")
             .navigationDestination(for: String.self) { id in
                 if let sync = servers.all.first(where: { $0.id == id }) { AccountPage().environment(sync) }
             }
@@ -49,7 +49,7 @@ struct HomeView: View {
                         Button("Open in Files", systemImage: "folder") { Task { await sync.openInFinder() } }
                     }
                 } footer: {
-                    if sync.state == .disabled { Text("In the Files app, tap Browse, then Filgruvan, and turn it on. iOS asks this once.") }
+                    if sync.state == .disabled { Text("In the Files app, tap Browse, then Filer, and turn it on. iOS asks this once.") }
                 }
             }
             Section {
@@ -111,7 +111,7 @@ private struct AccountPage: View {
                         Button("Sign Out", role: .destructive) { leave() }
                     } message: {
                         // The list of what is pending may leave some out.
-                        Text("Your files stay on the server and leave this device. What hasn’t reached the server yet is copied to On My \(UIDevice.current.model) › Filgruvan.")
+                        Text("Your files stay on the server and leave this device. What hasn’t reached the server yet is copied to On My \(UIDevice.current.model) › Filer.")
                     }
                     .alert(isPresented: Binding { unsent != nil } set: { if !$0 { unsent = nil } }, error: unsent) { _ in
                         Button("Sign Out Anyway", role: .destructive) { leave(mayLose: true) }
@@ -181,7 +181,7 @@ private struct SignInView: View {
     var body: some View {
         VStack(spacing: 18) {
             Image(systemName: "externaldrive.fill.badge.person.crop").font(.system(size: 56)).foregroundStyle(.tint).padding(.top, 48)
-            Text(isMore ? "Sign In to Another Server" : "Sign In to Filgruvan").font(.title2.bold())
+            Text(isMore ? "Sign In to Another Server" : "Sign In to Filer").font(.title2.bold())
             Text(isMore ? "Its files get a place of their own in the Files app." : "Your files will appear in the Files app.").foregroundStyle(.secondary)
             TextField("Server", text: $signIn.text, prompt: Text(verbatim: "files.example.com"))
                 .textFieldStyle(.roundedBorder)

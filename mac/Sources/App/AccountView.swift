@@ -44,7 +44,7 @@ private struct SignInView: View {
     var body: some View {
         VStack(spacing: 14) {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 80, height: 80)
-            Text(isMore ? "Sign In to Another Server" : "Sign In to Filgruvan").font(.title2.bold())
+            Text(isMore ? "Sign In to Another Server" : "Sign In to Filer").font(.title2.bold())
             Text(words)
                 .foregroundStyle(.secondary)
             TextField("Server", text: $signIn.text, prompt: Text(verbatim: "files.example.com"))
@@ -114,7 +114,7 @@ private struct AccountsView: View {
             }
             Section {
                 Toggle("Open at login", isOn: Binding(get: { login.isOn }, set: login.set))
-                Text(login.problem ?? "Changes made elsewhere reach this Mac while Filgruvan is open.")
+                Text(login.problem ?? "Changes made elsewhere reach this Mac while Filer is open.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -144,7 +144,7 @@ private struct AccountsView: View {
         .formStyle(.grouped)
         .sheet(item: $renaming) { RenameView(sync: $0, text: $0.account.name) }
         .confirmationDialog(
-            servers.all.count == 1 ? "Sign out of Filgruvan?" : "Sign out of \(leaving?.account.fullName ?? "")?",
+            servers.all.count == 1 ? "Sign out of Filer?" : "Sign out of \(leaving?.account.fullName ?? "")?",
             isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), presenting: leaving
         ) { sync in
             Button("Sign Out") { signOut(sync) }
@@ -239,7 +239,7 @@ struct RenameView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Name in Finder").font(.headline)
             TextField("Name", text: $text).textFieldStyle(.roundedBorder).labelsHidden().onSubmit(rename)
-            Text("Finder puts “Filgruvan” in front of it, and shows only that while there is one server. The drive’s folder on this Mac is renamed too. Apps and scripts that remember its path may have to be shown the new one.")
+            Text("Finder puts “Filer” in front of it, and shows only that while there is one server. The drive’s folder on this Mac is renamed too. Apps and scripts that remember its path may have to be shown the new one.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
