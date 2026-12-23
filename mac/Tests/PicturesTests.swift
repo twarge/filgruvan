@@ -99,6 +99,19 @@ import Testing
         try await draw(ShareView().environment(servers), "share", .init(width: 440, height: 340))
         model.text = "ann"
         try await draw(SharedFolder(sharing: model).padding(20).frame(width: 440), "share-choosing", .init(width: 440, height: 380))
+
+        var file = try await driver.create(Live.item("Draft.txt", in: folder.id), Data("one".utf8)).item
+        for text in ["second", "the third"] { file = try await driver.modify(file, from: file, .contents, Data(text.utf8)).item }
+        var renamed = file
+        renamed.name = "Plan for a rather long year of work.txt"
+        _ = try await driver.modify(renamed, from: file, .filename)
+        let deeds = FileTimeline(server: server)
+        await deeds.open(file.id)
+        if let old = deeds.deeds.last?.versions.first { await deeds.restore(old) }
+        servers.open(AppLink(.timeline, item: file.id, server: servers.all[0].id).url)
+        for dark in [false, true] {
+            try await draw(FileTimelineView().environment(servers), "timeline\(dark ? "-dark" : "")", .init(width: 520, height: 420), dark: dark)
+        }
     }
 
     private func windows(_ servers: Servers, _ name: String) async throws {

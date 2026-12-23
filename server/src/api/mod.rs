@@ -3,6 +3,8 @@
 
 mod admin;
 mod files;
+mod keeping;
+mod logo;
 mod sharing;
 
 use crate::{
@@ -34,7 +36,9 @@ pub fn routes() -> Router<App> {
         .route("/api/events", get(events))
         .merge(files::routes())
         .merge(sharing::routes())
+        .merge(keeping::routes())
         .merge(admin::routes())
+        .merge(logo::routes())
         .route("/api/{*unknown}", any(async || Error::NotFound))
 }
 
@@ -48,10 +52,13 @@ async fn with_access<T: Send + 'static>(
 
 async fn me(State(app): State<App>, session: Session) -> Result<Json<Value>> {
     let user = session.user.id.clone();
-    // Everyone has one, for as long as they can sign in.
-    let own: String = app
+    let (own, logo): (String, _) = app
         .db
-        .run(move |tx| Ok(tx.query_row("SELECT id FROM spaces WHERE owner = ?1", [user], |r| r.get(0))?))
+        .run(move |tx| {
+            // Everyone has one, for as long as they can sign in.
+            let own = tx.query_row("SELECT id FROM spaces WHERE owner = ?1", [user], |r| r.get(0))?;
+            Ok((own, logo::tags(tx)?))
+        })
         .await?;
     Ok(Json(json!({
         "user": session.user,
@@ -59,6 +66,7 @@ async fn me(State(app): State<App>, session: Session) -> Result<Json<Value>> {
         "server": env!("CARGO_PKG_VERSION"),
         "part_size": crate::store::CHUNK,
         "trash_days": app.config.retention.trash_days,
+        "logo": logo,
         "desktop_and_documents": { "offer": app.config.desktop_and_documents, "folder": own },
     })))
 }

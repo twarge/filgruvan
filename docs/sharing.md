@@ -129,6 +129,7 @@ SCIM is the better one to add later. An API key isn't worth its risk.
 |---|---|
 | Storage limit | Counts for the space the folder lives in, whoever adds to it |
 | History and versions | Whoever sees something sees its past too, also from before it was shared. What isn't in the share now is left out |
+| Timeline of a file | All changes of its contents, and who made them, also from before it was shared. Renames, moves and trips to the Trash only if they happened in a place that this person can see now, and folders only by names they can see. Nothing says that something was left out. With `full_timelines = true` in `filgruvan.toml`, all of these show, with the file's old names, but still no names of folders they can't see |
 | Search | Finds what is in shared folders, and the shared folders themselves |
 | Conflict copies | Beside the original, with the name of who saved, as in shared spaces |
 | Packages | One item, as everywhere |

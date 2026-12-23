@@ -103,6 +103,7 @@ private struct AccountsView: View {
                     if sync.state == .disabled { EnableHint().environment(sync) }
                     FoldersRow(sync: sync)
                 }
+                if sync.keeping.needsChoice { KeptSection(sync: sync, title: "Kept Downloaded") }
             } else {
                 ForEach(servers.all) { sync in
                     Section {
@@ -110,6 +111,7 @@ private struct AccountsView: View {
                         if sync.state == .disabled { EnableHint().environment(sync) }
                         FoldersRow(sync: sync)
                     }
+                    if sync.keeping.needsChoice { KeptSection(sync: sync, title: "Kept Downloaded from \(sync.account.name)") }
                 }
             }
             Section {

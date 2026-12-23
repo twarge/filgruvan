@@ -36,21 +36,12 @@ CREATE TABLE spaces (
 );
 CREATE UNIQUE INDEX one_personal_space ON spaces(owner) WHERE owner IS NOT NULL;
 
-CREATE TABLE members (
-    space TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL CHECK (kind IN ('user', 'group')),
-    principal TEXT NOT NULL,           -- a user's id or a group's name
-    role TEXT NOT NULL CHECK (role IN ('viewer', 'editor')),
-    PRIMARY KEY (space, kind, principal)
-) WITHOUT ROWID;
-
 CREATE TABLE nodes (
     id TEXT PRIMARY KEY,
     space TEXT NOT NULL REFERENCES spaces(id),
     parent TEXT REFERENCES nodes(id),  -- null for a space's root
     name TEXT NOT NULL,
     name_key TEXT NOT NULL,            -- what makes two names the same
-    is_folder INTEGER NOT NULL,
     executable INTEGER NOT NULL DEFAULT 0,
     version TEXT,                      -- the current one, of a file
     content_rev INTEGER NOT NULL DEFAULT 1,  -- the seq at which its contents last changed
@@ -60,19 +51,35 @@ CREATE TABLE nodes (
     modified_at INTEGER NOT NULL,
     trashed_at INTEGER,
     trashed_by TEXT,
-    attributes TEXT                    -- Finder tags and the like; only Macs read it
+    attributes TEXT,                   -- Finder tags and the like; only Macs read it
+    kind TEXT NOT NULL DEFAULT 'file', -- folder, file, link or package
+    target TEXT,                       -- where a link points
+    -- Deleted without a stop in the trash: only the web's trash still shows it.
+    trashed_quietly INTEGER NOT NULL DEFAULT 0,
+    -- The nearest shared folder at or above it, else its space. It decides who
+    -- sees the node; the space is where it lives, and whose quota it counts for.
+    zone TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX one_name_per_folder ON nodes(parent, name_key) WHERE trashed_at IS NULL;
 CREATE INDEX nodes_by_parent ON nodes(parent);
-CREATE INDEX nodes_by_change ON nodes(space, seq);
+CREATE INDEX nodes_by_zone ON nodes(zone, seq);
+CREATE INDEX nodes_by_space ON nodes(space);
 CREATE INDEX nodes_in_trash ON nodes(trashed_at) WHERE trashed_at IS NOT NULL;
 
 CREATE TABLE versions (
     id TEXT PRIMARY KEY,
     node TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-    object TEXT NOT NULL REFERENCES objects(id),
+    object TEXT NOT NULL REFERENCES objects(id),  -- a file's contents, or a package's manifest
     created_at INTEGER NOT NULL,
-    created_by TEXT NOT NULL
+    created_by TEXT NOT NULL,
+    replaced_at INTEGER,               -- null for the current one
+    rev INTEGER NOT NULL DEFAULT 0,    -- its node's content_rev
+    size INTEGER NOT NULL DEFAULT 0,   -- of all that is in it
+    fork TEXT REFERENCES objects(id),  -- a file's resource fork
+    -- What the node was like when it last had this version.
+    executable INTEGER,
+    attributes TEXT,
+    line INTEGER                       -- of the timeline
 );
 CREATE INDEX versions_by_node ON versions(node);
 CREATE INDEX versions_by_object ON versions(object);
@@ -81,32 +88,57 @@ CREATE TABLE objects (
     id TEXT PRIMARY KEY,               -- its file's name on the NAS
     size INTEGER NOT NULL,
     created_at INTEGER NOT NULL,
-    dropped_at INTEGER                 -- since when nothing refers to it
+    dropped_at INTEGER,                -- since when nothing refers to it
+    hash TEXT                          -- null until it has been worked out
 );
+
+-- Objects a node needs besides its versions' own: the files in a package and
+-- resource forks. Each is in the versions from `since` up to, but not with, `until`.
+CREATE TABLE uses (
+    node TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    object TEXT NOT NULL REFERENCES objects(id),
+    since INTEGER NOT NULL,
+    until INTEGER,
+    PRIMARY KEY (node, object, since)
+) WITHOUT ROWID;
+CREATE INDEX uses_by_object ON uses(object);
 
 CREATE TABLE tombstones (
     seq INTEGER NOT NULL,
-    space TEXT NOT NULL,
+    zone TEXT NOT NULL,
     node TEXT NOT NULL
 );
-CREATE INDEX tombstones_by_change ON tombstones(space, seq);
+CREATE INDEX tombstones_by_change ON tombstones(zone, seq);
 
 -- What a cursor's holder could see, by the cursor's stamp.
 CREATE TABLE views (
     stamp TEXT PRIMARY KEY,
-    spaces TEXT NOT NULL               -- JSON: id -> [role, shared]
+    zones TEXT NOT NULL                -- JSON: id -> what may be done in it
 ) WITHOUT ROWID;
 
 CREATE TABLE uploads (
     id TEXT PRIMARY KEY,               -- also the object's
     user TEXT NOT NULL REFERENCES users(id),
     size INTEGER NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    hash TEXT,
+    -- 1: complete and in its place on the NAS. 2: about to be removed.
+    state INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE upload_parts (
     upload TEXT NOT NULL REFERENCES uploads(id) ON DELETE CASCADE,
     part INTEGER NOT NULL,
+    hash BLOB,
     PRIMARY KEY (upload, part)
+) WITHOUT ROWID;
+
+-- What was answered to a commit, for a client that didn't hear it.
+CREATE TABLE answers (
+    key TEXT PRIMARY KEY,
+    user TEXT NOT NULL,
+    item TEXT NOT NULL,
+    copy TEXT,
+    at INTEGER NOT NULL
 ) WITHOUT ROWID;
 
 CREATE TABLE sessions (
@@ -132,107 +164,8 @@ CREATE TABLE audit (
     address TEXT NOT NULL
 );
 CREATE INDEX audit_by_time ON audit(at);
-";
 
-/// What version 2 added: the past of each folder. Kept by triggers, so that
-/// nothing that moves, renames or deletes can forget to.
-const HISTORY: &str = "
-CREATE TABLE places (
-    node TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-    parent TEXT NOT NULL,              -- perhaps deleted since
-    name TEXT NOT NULL,
-    since INTEGER NOT NULL,
-    until INTEGER                      -- null while it still is there
-);
-CREATE INDEX places_by_parent ON places(parent);
-CREATE INDEX places_by_node ON places(node);
-ALTER TABLE versions ADD COLUMN replaced_at INTEGER;  -- null for the current one
-
--- What an older database still knows. When a folder was made on the server it
--- doesn't: nodes.created_at is what the Mac said.
-INSERT INTO places SELECT n.id, n.parent, n.name,
-    coalesce((SELECT min(v.created_at) FROM versions v WHERE v.node = n.id), s.created_at), n.trashed_at
-    FROM nodes n JOIN spaces s ON s.id = n.space WHERE n.parent IS NOT NULL;
-UPDATE versions SET replaced_at =
-    (SELECT min(v.created_at) FROM versions v WHERE v.node = versions.node AND v.rowid > versions.rowid);
-
-CREATE TRIGGER placed AFTER INSERT ON nodes WHEN new.parent IS NOT NULL AND new.trashed_at IS NULL BEGIN
-    INSERT INTO places VALUES (new.id, new.parent, new.name, round(unixepoch('subsec') * 1000), NULL);
-END;
-CREATE TRIGGER placed_elsewhere AFTER UPDATE OF parent, name, trashed_at ON nodes
-WHEN new.parent IS NOT NULL AND (new.parent != old.parent OR new.name != old.name
-    OR (new.trashed_at IS NULL) != (old.trashed_at IS NULL))
-BEGIN
-    UPDATE places SET until = round(unixepoch('subsec') * 1000) WHERE node = new.id AND until IS NULL;
-    INSERT INTO places SELECT new.id, new.parent, new.name, round(unixepoch('subsec') * 1000), NULL
-        WHERE new.trashed_at IS NULL;
-END;
-CREATE TRIGGER replaced AFTER UPDATE OF version ON nodes WHEN new.version IS NOT old.version BEGIN
-    UPDATE versions SET replaced_at = (SELECT created_at FROM versions WHERE id = new.version) WHERE id = old.version;
-END;
-";
-
-/// What version 3 added: links and packages, what a file was like besides its
-/// contents at each version, and hashes to tell contents apart by.
-const WHOLE: &str = "
-ALTER TABLE nodes ADD COLUMN kind TEXT NOT NULL DEFAULT 'file';  -- folder, file, link or package
-UPDATE nodes SET kind = 'folder' WHERE is_folder;
-ALTER TABLE nodes DROP COLUMN is_folder;
-ALTER TABLE nodes ADD COLUMN target TEXT;            -- where a link points
--- Deleted without a stop in the trash: only the web's trash still shows it.
-ALTER TABLE nodes ADD COLUMN trashed_quietly INTEGER NOT NULL DEFAULT 0;
-
--- A version's object holds a file's contents, or a package's manifest.
-ALTER TABLE versions ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;  -- its node's content_rev
-ALTER TABLE versions ADD COLUMN size INTEGER NOT NULL DEFAULT 0; -- of all that is in it
-ALTER TABLE versions ADD COLUMN fork TEXT REFERENCES objects(id); -- a file's resource fork
--- What the node was like when it last had this version.
-ALTER TABLE versions ADD COLUMN executable INTEGER;
-ALTER TABLE versions ADD COLUMN attributes TEXT;
-UPDATE versions SET size = (SELECT size FROM objects WHERE id = versions.object);
-UPDATE versions SET (executable, attributes) = (SELECT executable, attributes FROM nodes WHERE id = versions.node)
-    WHERE replaced_at IS NULL;
-
-ALTER TABLE objects ADD COLUMN hash TEXT;            -- null until it has been worked out
-ALTER TABLE upload_parts ADD COLUMN hash BLOB;
-ALTER TABLE uploads ADD COLUMN hash TEXT;
--- 1: complete and in its place on the NAS. 2: about to be removed.
-ALTER TABLE uploads ADD COLUMN state INTEGER NOT NULL DEFAULT 0;
-
--- Objects a node needs besides its versions' own: the files in a package and
--- resource forks. Each is in the versions from `since` up to, but not with, `until`.
-CREATE TABLE uses (
-    node TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-    object TEXT NOT NULL REFERENCES objects(id),
-    since INTEGER NOT NULL,
-    until INTEGER,
-    PRIMARY KEY (node, object, since)
-) WITHOUT ROWID;
-CREATE INDEX uses_by_object ON uses(object);
-
--- What was answered to a commit, for a client that didn't hear it.
-CREATE TABLE answers (
-    key TEXT PRIMARY KEY,
-    user TEXT NOT NULL,
-    item TEXT NOT NULL,
-    copy TEXT,
-    at INTEGER NOT NULL
-) WITHOUT ROWID;
-";
-
-/// What version 4 added: sharing any folder, not only spaces, and groups made
-/// here. See docs/sharing.md.
-const SHARING: &str = "
--- The nearest shared folder at or above a node, else its space. It decides who
--- sees the node; the space is where it lives, and whose quota it counts for.
-ALTER TABLE nodes ADD COLUMN zone TEXT NOT NULL DEFAULT '';
-UPDATE nodes SET zone = space;
-CREATE INDEX nodes_by_zone ON nodes(zone, seq);
-DROP INDEX nodes_by_change;
-CREATE INDEX nodes_by_space ON nodes(space);
-ALTER TABLE tombstones RENAME COLUMN space TO zone;
-ALTER TABLE views RENAME COLUMN spaces TO zones;  -- JSON: id -> what may be done in it
-
+-- Who a folder or space is shared with. See docs/sharing.md.
 CREATE TABLE grants (
     folder TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,  -- or a space
     kind TEXT NOT NULL CHECK (kind IN ('user', 'group', 'local')),
@@ -243,9 +176,6 @@ CREATE TABLE grants (
     PRIMARY KEY (folder, kind, principal)
 ) WITHOUT ROWID;
 CREATE INDEX grants_by_principal ON grants(kind, principal);
-INSERT INTO grants SELECT m.space, m.kind, m.principal, m.role, s.created_at, NULL
-    FROM members m JOIN spaces s ON s.id = m.space;
-DROP TABLE members;
 
 -- Groups that administrators make here, besides those from Pocket ID.
 CREATE TABLE teams (
@@ -260,11 +190,72 @@ CREATE TABLE team_members (
     PRIMARY KEY (team, user)
 ) WITHOUT ROWID;
 CREATE INDEX team_members_by_user ON team_members(user);
+
+-- The past of each folder. Kept by triggers, so that nothing that moves,
+-- renames or deletes can forget to.
+CREATE TABLE places (
+    node TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    parent TEXT NOT NULL,              -- perhaps deleted since
+    name TEXT NOT NULL,
+    since INTEGER NOT NULL,
+    until INTEGER                      -- null while it still is there
+);
+CREATE INDEX places_by_parent ON places(parent);
+CREATE INDEX places_by_node ON places(node);
+CREATE TRIGGER placed AFTER INSERT ON nodes WHEN new.parent IS NOT NULL AND new.trashed_at IS NULL BEGIN
+    INSERT INTO places VALUES (new.id, new.parent, new.name, round(unixepoch('subsec') * 1000), NULL);
+END;
+CREATE TRIGGER placed_elsewhere AFTER UPDATE OF parent, name, trashed_at ON nodes
+WHEN new.parent IS NOT NULL AND (new.parent != old.parent OR new.name != old.name
+    OR (new.trashed_at IS NULL) != (old.trashed_at IS NULL))
+BEGIN
+    UPDATE places SET until = round(unixepoch('subsec') * 1000) WHERE node = new.id AND until IS NULL;
+    INSERT INTO places SELECT new.id, new.parent, new.name, round(unixepoch('subsec') * 1000), NULL
+        WHERE new.trashed_at IS NULL;
+END;
+CREATE TRIGGER replaced AFTER UPDATE OF version ON nodes WHEN new.version IS NOT old.version BEGIN
+    UPDATE versions SET replaced_at = (SELECT created_at FROM versions WHERE id = new.version) WHERE id = old.version;
+END;
+
+-- The timeline of each file, see `model::timeline`.
+CREATE TABLE timeline (
+    id INTEGER PRIMARY KEY,
+    node TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    what TEXT NOT NULL,
+    user TEXT NOT NULL,                -- perhaps removed since
+    since INTEGER NOT NULL,            -- the first of several saves
+    at INTEGER NOT NULL,               -- the last one
+    saves INTEGER NOT NULL DEFAULT 1,
+    size INTEGER,
+    dated INTEGER,                     -- what the file says, or from when it was brought back
+    other TEXT,                        -- the name it had, the folder it was in, or what it is a copy of
+    -- For what isn't about contents: its name after that, and where it was.
+    name TEXT,
+    folder TEXT,
+    zone TEXT
+);
+CREATE INDEX timeline_by_node ON timeline(node, at);
+
+-- The names of people who were removed.
+CREATE TABLE former (id TEXT PRIMARY KEY, name TEXT NOT NULL) WITHOUT ROWID;
+CREATE TRIGGER removed AFTER DELETE ON users BEGIN
+    INSERT OR REPLACE INTO former VALUES (old.id, old.name);
+END;
+
+-- Which folders someone wants downloaded on their Macs. See docs/keep-downloaded.md.
+CREATE TABLE keeps (
+    user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    node TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    keep INTEGER,                      -- null once taken back, until all Macs have heard
+    seq INTEGER NOT NULL,              -- when it last changed
+    PRIMARY KEY (user, node)
+) WITHOUT ROWID;
+CREATE INDEX keeps_by_node ON keeps(node);
 ";
 
 /// Small pictures of what is in files, made by the Macs that send them. This
-/// only adds to version 4 and later ones, and a server that doesn't know of it
-/// keeps it right all the same. So it needs no version of its own.
+/// only adds to a database, and a server that doesn't know of it keeps it
+/// right all the same. So it needs no version of its own.
 const PICTURES: &str = "
 CREATE TABLE IF NOT EXISTS pictures (
     contents TEXT PRIMARY KEY REFERENCES objects(id) ON DELETE CASCADE,  -- a version's object
@@ -277,34 +268,9 @@ CREATE TRIGGER IF NOT EXISTS picture_dropped AFTER DELETE ON pictures BEGIN
 END;
 ";
 
-const VERSION: i64 = 4;
-
-/// Names are compared as a Mac's file system does since version 3. Two that
-/// were different until then may now be the same.
-fn compare_names_anew(db: &Connection) -> rusqlite::Result<()> {
-    let mut all = db.prepare("SELECT id, parent, name, trashed_at IS NOT NULL FROM nodes ORDER BY seq")?;
-    type Row = (String, Option<String>, String, bool);
-    let all: Vec<Row> =
-        all.query_map((), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
-    // Out of each other's way first.
-    db.execute("UPDATE nodes SET name_key = id", ())?;
-    let mut taken = std::collections::HashSet::new();
-    for (id, parent, name, trashed) in all {
-        let mut new = name.clone();
-        for n in 2.. {
-            if trashed || parent.is_none() || taken.insert((parent.clone(), crate::model::name_key(&new))) {
-                break;
-            }
-            new = crate::model::with_suffix(&name, &format!(" {n}"));
-        }
-        db.execute("UPDATE nodes SET name_key = ?2 WHERE id = ?1", (&id, crate::model::name_key(&new)))?;
-        if new != name {
-            let seq = next_seq(db)?;
-            db.execute("UPDATE nodes SET name = ?2, meta_rev = ?3, seq = ?3 WHERE id = ?1", (&id, &new, seq))?;
-        }
-    }
-    Ok(())
-}
+/// Goes up with each change of the tables that needs one. The server only
+/// opens its own.
+const VERSION: i64 = 1;
 
 #[derive(Clone)]
 pub struct Db {
@@ -332,9 +298,6 @@ impl Db {
             if let Some(store) = store {
                 let tx = connection.transaction()?;
                 tx.execute_batch(SCHEMA)?;
-                tx.execute_batch(HISTORY)?;
-                tx.execute_batch(WHOLE)?;
-                tx.execute_batch(SHARING)?;
                 tx.pragma_update(None, "user_version", VERSION)?;
                 for (key, value) in [("store", store), ("epoch", &new_id())] {
                     tx.execute("INSERT INTO meta VALUES (?1, ?2)", (key, value))?;
@@ -342,29 +305,7 @@ impl Db {
                 tx.execute("INSERT INTO meta VALUES ('seq', 0)", ())?;
                 tx.commit()?;
             }
-            let mut version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
-            if version == 1 {
-                let tx = connection.transaction()?;
-                tx.execute_batch(HISTORY)?;
-                tx.pragma_update(None, "user_version", 2)?;
-                tx.commit()?;
-                version = 2;
-            }
-            if version == 2 {
-                let tx = connection.transaction()?;
-                tx.execute_batch(WHOLE)?;
-                compare_names_anew(&tx)?;
-                tx.pragma_update(None, "user_version", 3)?;
-                tx.commit()?;
-                version = 3;
-            }
-            if version == 3 {
-                let tx = connection.transaction()?;
-                tx.execute_batch(SHARING)?;
-                tx.pragma_update(None, "user_version", 4)?;
-                tx.commit()?;
-                version = 4;
-            }
+            let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
             let seq = if version == VERSION { seq(&connection)? } else { -1 };
             if seq >= 0 {
                 connection.execute_batch(PICTURES)?;
@@ -466,16 +407,32 @@ pub fn audit(db: &Connection, user: Option<&str>, action: &str, detail: &str, ad
     Ok(())
 }
 
-#[cfg(test)]
-/// A database as version 1 made it.
-pub fn make_old(path: &Path, rows: &str) {
-    let connection = Connection::open(path).unwrap();
-    connection.execute_batch(SCHEMA).unwrap();
-    connection.execute_batch("INSERT INTO meta VALUES ('seq', 0); PRAGMA user_version = 1;").unwrap();
-    connection.execute_batch(rows).unwrap();
-}
-
 /// Whether text is an identifier this server could have made.
 pub fn is_id(text: &str) -> bool {
     unhex::<16>(text).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_from_before_there_were_pictures_gets_a_place_for_them() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("filgruvan.db");
+        let count = |db: &Db| db.run_blocking(|tx| Ok(tx.query_row("SELECT count(*) FROM pictures", (), |r| r.get::<_, i64>(0))?));
+        let db = Db::open(&path, Some("store")).unwrap();
+        db.run_blocking(|tx| {
+            set_meta(tx, "kept", "as it was")?;
+            Ok(tx.execute_batch("DROP TABLE pictures")?)
+        })
+        .unwrap();
+        assert!(count(&db).is_err());
+        drop(db);
+        for _ in 0..2 {
+            let db = Db::open(&path, None).unwrap();
+            assert_eq!(count(&db).unwrap(), 0);
+            assert_eq!(db.run_blocking(|tx| Ok(meta(tx, "kept")?)).unwrap().as_deref(), Some("as it was"));
+        }
+    }
 }

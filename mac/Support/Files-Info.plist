@@ -43,6 +43,14 @@
 			</dict>
 			<dict>
 				<key>NSExtensionFileProviderActionActivationRule</key>
+				<string>SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.typeIdentifier != "public.folder" AND $item.typeIdentifier != "public.symlink").@count == 1</string>
+				<key>NSExtensionFileProviderActionIdentifier</key>
+				<string>com.twarge.filgruvan.timeline</string>
+				<key>NSExtensionFileProviderActionName</key>
+				<string>Timeline of Changes…</string>
+			</dict>
+			<dict>
+				<key>NSExtensionFileProviderActionActivationRule</key>
 				<string>SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.typeIdentifier == "public.folder" AND $item.userInfo.share != "no").@count == 1</string>
 				<key>NSExtensionFileProviderActionIdentifier</key>
 				<string>com.twarge.filgruvan.share</string>
@@ -65,7 +73,25 @@
 				<key>NSExtensionFileProviderActionName</key>
 				<string>Copy Link</string>
 			</dict>
+			<dict>
+				<key>NSExtensionFileProviderActionActivationRule</key>
+				<string>SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.userInfo.keep != "no" AND $item.typeIdentifier != "public.symlink" AND $item.resolvedUserInfo."kept.inherited" != "yes").@count &gt; 0</string>
+				<key>NSExtensionFileProviderActionIdentifier</key>
+				<string>com.twarge.filgruvan.keep</string>
+				<key>NSExtensionFileProviderActionName</key>
+				<string>Keep Downloaded</string>
+			</dict>
+			<dict>
+				<key>NSExtensionFileProviderActionActivationRule</key>
+				<string>SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.userInfo.keep != "no" AND $item.typeIdentifier != "public.symlink" AND ($item.isDownloaded == YES OR $item.resolvedUserInfo."kept.inherited" == "yes")).@count &gt; 0</string>
+				<key>NSExtensionFileProviderActionIdentifier</key>
+				<string>com.twarge.filgruvan.remove</string>
+				<key>NSExtensionFileProviderActionName</key>
+				<string>Remove Download</string>
+			</dict>
 		</array>
+		<key>NSExtensionFileProviderAllowsUserControlledEviction</key>
+		<false/>
 		<key>NSExtensionFileProviderDocumentGroup</key>
 		<string>$(TeamIdentifierPrefix)com.twarge.filgruvan</string>
 		<key>NSExtensionFileProviderDownloadPipelineDepth</key>
@@ -91,6 +117,16 @@
 				<string>$(PRODUCT_BUNDLE_IDENTIFIER).shared</string>
 				<key>Label</key>
 				<string>Shared</string>
+			</dict>
+			<dict>
+				<key>BadgeImageType</key>
+				<string>com.apple.icon-decoration.badge.pinned</string>
+				<key>Category</key>
+				<string>Badge</string>
+				<key>Identifier</key>
+				<string>$(PRODUCT_BUNDLE_IDENTIFIER).kept</string>
+				<key>Label</key>
+				<string>Kept on your Macs</string>
 			</dict>
 		</array>
 		<key>NSFileProviderUserInteractions</key>

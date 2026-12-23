@@ -1,12 +1,36 @@
 // Managing the server, and one's own devices.
 
 import { api, attempt, button, confirm, count, date, dialog, empty, h, icon, menu, meter, quiet, size, toast } from "./ui.js";
-import { loadSpaces, render, state, toggle } from "./app.js";
+import { glyph, keep } from "./files.js";
+import { loadSpaces, logoAddress, render, state, toggle } from "./app.js";
 import { face, roles, sort } from "./share.js";
 
 const GB = 1e9;
 const page = (title, actions, ...body) => ({ title, keep: true, body: h("div", {}, h("div", { className: "bar" }, toggle(), h("h1", { className: "grow" }, title), actions), body) });
 const status = (kind, text) => h("div", { className: `state ${kind}` }, icon(kind === "good" ? "check" : "alert"), h("span", {}, text));
+
+const LOGO = 1 << 20;
+
+/** The logo for light or dark screens, to look at and change. */
+function logo(theme) {
+  const other = theme === "light" ? "dark" : "light", { logo } = state.me;
+  const change = async (work) => {
+    const now = await attempt(work);
+    if (now) state.me.logo = now, render();
+  };
+  const input = h("input", { type: "file", accept: "image/png,image/svg+xml,image/jpeg,image/webp", onchange: () => {
+    const [file] = input.files;
+    if (file?.size > LOGO) toast("A logo can’t be larger than 1 MB.");
+    else if (file) change(() => api("PUT", `/api/admin/logo/${theme}`, file));
+    input.value = "";
+  } });
+  const title = theme === "light" ? "Light" : "Dark";
+  return h("div", {}, h("div", { className: `shown ${theme}` },
+    logo[theme] ? h("img", { src: logoAddress(theme), alt: `${title} logo` }) : logo[other] ? h("img", { src: logoAddress(other), alt: `The ${other} logo` }) : "Filgruvan’s own"),
+    h("div", { className: "soft" }, title, !logo[theme] && logo[other] && `, same as ${other}`),
+    h("div", { className: "buttons" }, button("Choose…", () => input.click(), { "aria-label": `Choose the ${theme} logo` }),
+      logo[theme] && button("Remove", () => change(() => api("DELETE", `/api/admin/logo/${theme}`)), { "aria-label": `Remove the ${theme} logo` })));
+}
 
 export async function overview() {
   const o = await api("GET", "/api/admin/overview");
@@ -39,6 +63,8 @@ export async function overview() {
       sign_in.problem ? [status("bad", "Pocket ID can’t be reached"), h("p", { className: "soft" }, sign_in.problem)] : status("good", "Pocket ID is answering"),
       h("dl", {}, h("dt", {}, "Address"), h("dd", {}, h("a", { href: sign_in.issuer, target: "_blank", rel: "noreferrer" }, h("u", {}, sign_in.issuer))),
         h("dt", {}, "People"), h("dd", {}, "Group ", h("b", {}, sign_in.user_group)), h("dt", {}, "Administrators"), h("dd", {}, "Group ", h("b", {}, sign_in.admin_group)))),
+    h("section", { className: "card" }, h("h2", {}, "Logo"), h("div", { className: "logos" }, logo("light"), logo("dark")),
+      h("p", { className: "soft" }, "Takes the place of Filgruvan’s icon and name at the top left. PNG, SVG, JPEG or WebP, up to 1 MB. A wide one with a transparent background looks best.")),
     h("section", { className: "card" }, h("h2", {}, "In use"),
       h("dl", {}, h("dt", {}, "People"), h("dd", { className: "num" }, counts.users.toLocaleString()), h("dt", {}, "Macs"), h("dd", { className: "num" }, counts.macs.toLocaleString()),
         h("dt", {}, "Files"), h("dd", { className: "num" }, counts.files.toLocaleString()), h("dt", {}, "Running since"), h("dd", {}, date(o.started)), h("dt", {}, "Version"), h("dd", {}, o.server)),
@@ -197,14 +223,29 @@ function sessionTable(sessions, withPerson) {
 
 export const devices = async () => page("Signed-in devices", null, sessionTable(await api("GET", "/api/admin/sessions"), true));
 
-export const myDevices = async () => page("Your devices", null,
-  h("p", { className: "soft" }, "Every Mac and browser signed in as you. Sign out any you don’t recognize."), h("br"), sessionTable(await api("GET", "/api/sessions"), false));
+export const myDevices = async () => {
+  const [sessions, kept] = await Promise.all([api("GET", "/api/sessions"), api("GET", "/api/keeps")]);
+  return page("Your devices", null,
+    h("p", { className: "soft" }, "Every Mac and browser signed in as you. Sign out any you don’t recognize."), h("br"), sessionTable(sessions, false),
+    h("br"), h("br"), h("h2", {}, "Kept on your Macs"),
+    h("p", { className: "soft" }, kept.length ? "Every Mac signed in as you downloads these before you open them, if they fit." : "Choose “Keep on my Macs” for a folder, and every Mac signed in as you downloads it before you open it."), h("br"),
+    kept.length > 0 && keptTable(kept));
+};
+
+const keptTable = (kept) => h("table", {},
+  h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", { className: "w-mid" }, "Where"), h("th", { className: "w-small hide" }, "Files"), h("th", { className: "w-size end" }, "Size"), h("th", { className: "act" }))),
+  h("tbody", {}, kept.map((item) => {
+    const where = item.path.slice(0, -1).map((step) => step.name).join(" › ");
+    return h("tr", {}, h("td", {}, h("div", { className: "name" }, glyph(item), h("a", { href: `/open/${item.id}` }, item.name))),
+      h("td", { className: "w-mid soft", title: where }, where || "—"), h("td", { className: "w-small soft num hide" }, item.files.toLocaleString()),
+      h("td", { className: "w-size end soft num" }, size(item.bytes)), h("td", { className: "act" }, quiet(`Stop keeping ${item.name}`, "close", () => keep(item, false))));
+  })));
 
 const DONE = {
   share: "Shared", unshare: "Ended a share", create_group: "Made a group", change_group: "Changed a group", delete_group: "Deleted a group",
   sign_in: "Signed in", sign_out: "Signed out", sign_in_refused: "Was refused", session_ended: "Session ended", end_session: "Signed out a device",
   download: "Downloaded", trash: "Moved to trash", restore: "Put back", delete: "Deleted for good", empty_trash: "Emptied the trash", restore_version: "Restored a version", restore_past: "Restored from history",
-  create_space: "Made a space", rename_space: "Renamed a space", share_space: "Changed sharing", set_quota: "Changed a limit", delete_space: "Deleted a space", delete_user: "Removed a person", back_up: "Backed up",
+  create_space: "Made a space", rename_space: "Renamed a space", share_space: "Changed sharing", set_quota: "Changed a limit", delete_space: "Deleted a space", delete_user: "Removed a person", back_up: "Backed up", set_logo: "Changed the logo", remove_logo: "Removed a logo",
 };
 
 export async function activity() {

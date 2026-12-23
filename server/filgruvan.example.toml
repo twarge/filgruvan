@@ -23,6 +23,12 @@ master_key = "master.key"
 # Apple's module. Check Overview for the macOS version's certificate status.
 require_fips = true
 
+# Whether the timeline of a shared file also tells everyone who sees the file
+# of its renames, moves and trips to the Trash from before it was shared, or
+# in places they can't see. That includes its old names, but not the names of
+# folders they can't see. Changes of the contents always show.
+full_timelines = false
+
 # Let people keep their Mac's Desktop and Documents folders in My Files:
 # "off", "allow" or "suggest". They choose it on each Mac, and macOS asks them
 # too. With "suggest", the app also tells them once that they can. Changing

@@ -61,7 +61,7 @@ function show(title, body) {
   const places = spaces.map((s) =>
     h("a", { href: `/files/${s.id}`, "aria-current": inSpace(s) }, icon(s.is_share ? "folder" : s.shared ? "people" : "home"), h("span", {}, s.name)));
   const side = h("nav", { className: "side", "aria-label": "Places" },
-    h("a", { className: "brand", href: "/" }, h("img", { src: "/assets/icon.svg", alt: "" }), "Filgruvan"),
+    h("a", { className: "brand", href: "/" }, logo() ?? [h("img", { src: "/assets/icon.svg", alt: "" }), "Filgruvan"]),
     places[0], spaces.length > 1 && h("div", { className: "label" }, "Shared"), places.slice(1),
     h("div", { className: "label" }, ""), link("/trash", "trash", "Trash"),
     me.user.is_admin && [
@@ -81,6 +81,15 @@ function show(title, body) {
   document.querySelector(".frame, .door")?.remove();
   document.body.prepend(h("div", { className: "frame" }, side, main));
 }
+
+/** The organisation's own logo, if it has one. */
+function logo() {
+  const [light, dark] = ["light", "dark"].map((theme) => state.me.logo[theme] && logoAddress(theme));
+  if (!light && !dark) return null;
+  return h("picture", {}, dark && light && h("source", { srcset: dark, media: "(prefers-color-scheme: dark)" }), h("img", { src: light ?? dark, alt: "Home" }));
+}
+
+export const logoAddress = (theme) => `/api/logo/${theme}?v=${state.me.logo[theme]}`;
 
 const initials = (name) => name.split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
 

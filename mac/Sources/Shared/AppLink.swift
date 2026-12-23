@@ -1,9 +1,10 @@
 import Foundation
 
 /// An address that has the app show something, as Finder's menu does:
-/// `filgruvan://history/<item>?server=<place>`, or `share` for `history`.
+/// `filgruvan://history/<item>?server=<place>`, or `share` or `timeline` for
+/// `history`.
 struct AppLink: Equatable {
-    enum Page: String { case history, share }
+    enum Page: String { case history, share, timeline }
     var page: Page
     /// None for everything.
     var item: String?

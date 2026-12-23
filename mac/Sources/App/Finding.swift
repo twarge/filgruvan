@@ -29,12 +29,6 @@ struct Found: Decodable, Sendable, Equatable {
     }
 }
 
-/// Why something that was asked for can't be done, in words to say aloud.
-struct Refusal: LocalizedError, Equatable {
-    let words: String
-    var errorDescription: String? { words }
-}
-
 extension Servers {
     /// What was found, and the servers that said nothing.
     struct Finds: Sendable {

@@ -41,6 +41,8 @@ struct KnownPlace: Sendable, Equatable {
     /// Whether the server has every change. A long upload counts as unsent.
     func isAllSent(within seconds: Double) async -> Bool
     func url(of item: NSFileProviderItemIdentifier) async -> URL?
+    /// What of it is on this Mac.
+    var copies: any Copies { get }
 }
 
 struct SystemFinder: Finder {
@@ -117,6 +119,8 @@ private struct SystemPlace: Place {
     #endif
 
     func progress(_ kind: Progress.FileOperationKind) -> Progress? { manager?.globalProgress(for: kind) }
+
+    var copies: any Copies { SystemCopies(manager) }
 
     func refresh() async throws { try await manager?.signalEnumerator(for: .workingSet) }
 

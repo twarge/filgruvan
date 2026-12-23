@@ -130,7 +130,7 @@ This was in a small app, not in an extension, which may have less memory.
 **Needed:**
 
 - **Server:** a place for one picture per version, encrypted like the file, under the same access rules, gone when the version goes. One address to send it, one to get it.
-- **Database:** a new version. The branches `claude/file-timeline-fa3a08` and `claude/keep-downloaded` **both** use version 5 already, so this comes after they are merged.
+- **Database:** a table more. It only adds, so it needs no new version.
 - **Extension:** making, sending and fetching them. macOS asks for many at once.
 - **Web:** pictures in folders and in the history, for little more.
 

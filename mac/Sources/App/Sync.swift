@@ -57,6 +57,9 @@ final class Sync: Identifiable {
     private(set) var pendingProblem: String?
     /// Whether nothing of the account is left on this Mac.
     private(set) var isGone = false
+    #if os(macOS)
+    let keeping: KeptFolders
+    #endif
     /// Whether the server takes this Mac's Desktop and Documents, and has them.
     private(set) var folders: DesktopAndDocuments?
     private(set) var holdsFolders = false
@@ -76,7 +79,11 @@ final class Sync: Identifiable {
         conflicts: Conflicts = Conflicts()
     ) {
         (self.account, self.finder, self.store) = (account, finder, store)
-        (id, place) = (account.id, finder.place(for: account))
+        let place = finder.place(for: account)
+        (id, self.place) = (account.id, place)
+        #if os(macOS)
+        keeping = KeptFolders(account.id, place.copies)
+        #endif
         news = News(notifier, settings: settings, conflicts: conflicts) { [weak self] in self?.account ?? account }
     }
 
@@ -90,6 +97,9 @@ final class Sync: Identifiable {
     /// Returns once nothing more happens by itself.
     func stop() async {
         deletions.stop()
+        #if os(macOS)
+        keeping.stop()
+        #endif
         listening?.cancel()
         await listening?.value
         listening = nil
@@ -243,6 +253,9 @@ final class Sync: Identifiable {
         deletions.look(account.server, named: account.fullName) { [news, id] in
             await news!.tell(.deletions($0, since: $1, until: $2, on: id))
         }
+        #if os(macOS)
+        keeping.lookSoon(account.server)
+        #endif
         await lookAtPending()
         await news.lookForShares()
         #if os(macOS)
@@ -282,7 +295,9 @@ final class Sync: Identifiable {
         let place = finder.place(for: new)
         try await place.add()
         guard state != .ended else { return }
-        (account, self.place) = (new, place)
+        // It may have another name by now.
+        account.takesFolders = takes
+        self.place = finder.place(for: account)
     }
 
     /// Only ever after someone asked for it. macOS then asks them as well.
@@ -321,6 +336,9 @@ final class Sync: Identifiable {
     private func end() async {
         state = .ended
         deletions.stop()
+        #if os(macOS)
+        keeping.stop()
+        #endif
         news.forget()
         var isKept = false
         do {
@@ -341,15 +359,31 @@ final class Sync: Identifiable {
     private func clear() {
         (state, isGone) = (.ended, true)
         (uploads, downloads, pending, pendingProblem) = (nil, nil, [], nil)
+        #if os(macOS)
+        keeping.forget()
+        #endif
         (folders, holdsFolders) = (nil, false)
     }
 
     // MARK: What is still to be synced
 
-    var words: String { state.words(with: pending) }
+    /// Whether someone has to choose which folders stay here.
+    private var isAsking: Bool {
+        #if os(macOS)
+        keeping.isAsking
+        #else
+        // They are for Macs only.
+        false
+        #endif
+    }
+
+    var words: String {
+        let words = state.words(with: pending)
+        return words == State.connected.words && isAsking ? "Choose what to keep on this Mac" : words
+    }
 
     var symbol: String {
-        state == .connected && pending.contains(where: \.isStuck) ? State.disabled.symbol : state.symbol
+        state == .connected && (isAsking || pending.contains(where: \.isStuck)) ? State.disabled.symbol : state.symbol
     }
 
     /// Whether it takes someone to look at it.

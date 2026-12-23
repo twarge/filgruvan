@@ -24,8 +24,12 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use unicode_normalization::UnicodeNormalization;
 
 pub mod history;
+pub mod keeping;
 pub mod package;
 pub mod sharing;
+pub mod timeline;
+
+use timeline::{Source, note};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct User {
@@ -119,6 +123,10 @@ pub struct Item {
     /// The web shows it, see `all_trash`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// What this person chose for it, see `keeping`. Unset if it goes with its
+    /// folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep: Option<bool>,
     /// The folder it is in, even if this person can't see that.
     #[serde(skip)]
     within: Option<String>,
@@ -185,6 +193,9 @@ pub struct Access {
     /// Of each zone, the one at the top that it is in.
     tops: BTreeMap<String, String>,
     user: User,
+    /// What they want downloaded on their Macs, and what not. This is no part
+    /// of what they can see, so `stamp` says nothing about it.
+    keeps: BTreeMap<String, bool>,
     /// Stands for `zones` in a cursor.
     stamp: String,
 }
@@ -228,8 +239,13 @@ impl Access {
         if let Some(own) = &own {
             granted.insert(own.clone(), Role::Editor);
         }
-        let mut access =
-            Self { zones: View::new(), tops: BTreeMap::new(), user: user.clone(), stamp: String::new() };
+        let mut access = Self {
+            zones: View::new(),
+            tops: BTreeMap::new(),
+            user: user.clone(),
+            keeps: keeping::choices(db, user)?,
+            stamp: String::new(),
+        };
         let mut done = BTreeSet::new();
         for id in zones.keys() {
             // From the space down, as access to a folder is access to all in it.
@@ -355,6 +371,7 @@ impl Access {
             fork: row.get("fork_hash")?,
             picture: row.get("picture")?,
             target: row.get("target")?,
+            keep: self.keeps.get(&id).copied().filter(|_| trashed.is_none()),
             within,
             home: row.get("space")?,
             zone,
@@ -407,6 +424,9 @@ pub struct Step {
     pub id: String,
     pub name: String,
     pub trashed: bool,
+    /// See `Item::keep`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep: Option<bool>,
     #[serde(skip)]
     zone: String,
 }
@@ -420,17 +440,18 @@ fn line_of(db: &Connection, id: &str) -> Result<Vec<Step>> {
              FROM nodes n JOIN up ON n.id = up.parent)
          SELECT id, name, trashed, zone FROM up ORDER BY depth DESC",
     )?;
-    let steps =
-        query.query_map([id], |r| Ok(Step { id: r.get(0)?, name: r.get(1)?, trashed: r.get(2)?, zone: r.get(3)? }))?;
+    let steps = query.query_map([id], |r| {
+        Ok(Step { id: r.get(0)?, name: r.get(1)?, trashed: r.get(2)?, keep: None, zone: r.get(3)? })
+    })?;
     Ok(steps.collect::<rusqlite::Result<_>>()?)
 }
 
 /// From what this person has at the top down to the item itself.
 pub fn path(db: &Connection, access: &Access, id: &str) -> Result<Vec<Step>> {
     let steps = line_of(db, id)?.into_iter().skip_while(|step| !access.sees(&step.zone));
-    let named = steps.map(|step| match access.zones.get(&step.id).and_then(|seen| seen.root.name.clone()) {
-        Some(name) => Step { name, ..step },
-        None => step,
+    let named = steps.map(|step| {
+        let name = access.zones.get(&step.id).and_then(|seen| seen.root.name.clone());
+        Step { name: name.unwrap_or(step.name), keep: access.keeps.get(&step.id).copied(), ..step }
     });
     Ok(named.collect())
 }
@@ -667,12 +688,20 @@ pub fn changes(db: &Connection, access: &Access, since: &str, limit: usize) -> R
         let (seq, id) = row?;
         events.push((seq, Event::Gone(id)));
     }
+    // Only this person hears of their own choices.
+    for (seq, id) in keeping::changed(db, access, since, limit + 1)? {
+        match item(db, access, &id) {
+            Ok(item) if !item.hidden => events.push((seq, Event::Changed(Box::new(item)))),
+            Ok(_) | Err(Error::NotFound) => {}
+            Err(e) => return Err(e),
+        }
+    }
     events.sort_by_key(|(seq, _)| *seq);
     let more = events.len() > limit;
     events.truncate(limit);
     let last = if more { events.last().unwrap().0 } else { 0 };
     let cursor = if more { access.cursor(last) } else { self::cursor(db, access)? };
-    let (mut changed, mut deleted) = (vec![], vec![]);
+    let (mut changed, mut deleted): (Vec<Item>, _) = (vec![], vec![]);
     for (_, event) in events {
         match event {
             Event::Changed(item) if in_gone_folder(db, access, &item)? => deleted.push(item.id),
@@ -682,6 +711,8 @@ pub fn changes(db: &Connection, access: &Access, since: &str, limit: usize) -> R
         }
     }
     once(&mut deleted);
+    let mut seen = HashSet::new();
+    changed.retain(|item| seen.insert(item.id.clone()));
     Ok(Changes { changed, deleted, cursor, more })
 }
 
@@ -1000,7 +1031,8 @@ pub fn update(db: &Connection, access: &Access, id: &str, patch: &Patch) -> Resu
     if target.is_some() && old.kind != Kind::Link {
         return Err(Error::Invalid("Only a link points somewhere.".into()));
     }
-    let mut name: String = db.query_row("SELECT name FROM nodes WHERE id = ?1", [id], |r| r.get(0))?;
+    let was: String = db.query_row("SELECT name FROM nodes WHERE id = ?1", [id], |r| r.get(0))?;
+    let mut name = was.clone();
     if let Some(new) = patch.name.as_deref().map(clean_name).transpose()?
         && new != old.name
     {
@@ -1038,6 +1070,16 @@ pub fn update(db: &Connection, access: &Access, id: &str, patch: &Patch) -> Resu
         ],
     )?;
     note_details(db, id)?;
+    let user = &access.user.id;
+    if restoring {
+        note(db, id, user, "back", None)?;
+    }
+    if parent.folder != *was_in {
+        note(db, id, user, "moved", Some(was_in))?;
+    }
+    if name != was {
+        note(db, id, user, "renamed", Some(&was))?;
+    }
     if trash {
         return put_in_trash(db, access, id, false);
     }
@@ -1050,6 +1092,7 @@ fn put_in_trash(db: &Connection, access: &Access, id: &str, quietly: bool) -> Re
         "UPDATE nodes SET trashed_at = ?2, trashed_by = ?3, trashed_quietly = ?4, meta_rev = ?5, seq = ?5 WHERE id = ?1",
         (id, now(), &access.user.id, quietly, next_seq(db)?),
     )?;
+    note(db, id, &access.user.id, "trashed", None)?;
     item(db, access, id)
 }
 
@@ -1443,7 +1486,7 @@ pub fn commit(
         None => {
             let parent = destination(db, access, commit.parent.as_deref().unwrap())?;
             let name = clean_name(commit.name.as_deref().unwrap())?;
-            Committed { item: work.make(&parent, &name, &commit.details, commit.executable)?, conflict_copy: None }
+            Committed { item: work.make(&parent, &name, &commit.details, commit.executable, Source::New)?, conflict_copy: None }
         }
         Some(existing) => {
             let stale = commit.base.is_some_and(|base| base != existing.content_rev);
@@ -1456,7 +1499,7 @@ pub fn commit(
                 // In this order the old version keeps its own details, and a
                 // move to another space counts the new contents.
                 if !same {
-                    put_version(db, &existing.id, contents, user, commit.details.modified)?;
+                    put_version(db, &existing.id, contents, user, commit.details.modified, Source::Save)?;
                     prune_versions(db, &existing.id, keep)?;
                 }
                 work.settle(&existing)?;
@@ -1529,7 +1572,9 @@ struct Saving<'a> {
 }
 
 impl Saving<'_> {
-    fn make(&self, parent: &Item, name: &str, details: &Details, executable: Option<bool>) -> Result<Item> {
+    fn make(
+        &self, parent: &Item, name: &str, details: &Details, executable: Option<bool>, source: Source,
+    ) -> Result<Item> {
         let (db, access) = (self.db, self.access);
         // What it shares with another counts for each.
         let mut size = 0;
@@ -1539,7 +1584,7 @@ impl Saving<'_> {
         check_quota(db, &parent.home, size)?;
         let name = free_name(db, &parent.id, name)?;
         let id = insert(db, parent, &name, self.contents.kind(), executable.unwrap_or(false), details)?;
-        put_version(db, &id, self.contents, self.user, details.modified)?;
+        put_version(db, &id, self.contents, self.user, details.modified, source)?;
         item(db, access, &id)
     }
 
@@ -1568,7 +1613,7 @@ impl Saving<'_> {
             modified: commit.details.modified,
             attributes: commit.details.attributes.clone().or(item.attributes.clone()),
         };
-        self.make(&parent, &name, &details, commit.executable.or(Some(item.executable)))
+        self.make(&parent, &name, &details, commit.executable.or(Some(item.executable)), Source::Conflict(&item.id))
     }
 
     /// Everything about the item but its contents.
@@ -1611,8 +1656,11 @@ fn living_folder(db: &Connection, access: &Access, item: &Item) -> Result<String
 }
 
 /// Gives a file or package new contents, which are then its current version.
-fn put_version(db: &Connection, node: &str, contents: &Contents, user: &User, modified: Option<i64>) -> Result<()> {
+fn put_version(
+    db: &Connection, node: &str, contents: &Contents, user: &User, modified: Option<i64>, source: Source,
+) -> Result<()> {
     let (version, now, rev) = (new_id(), now(), next_seq(db)?);
+    let line = timeline::note_contents(db, node, &user.id, now, source, contents.size, modified)?;
     let used: BTreeSet<String> = uses_at(db, node, None)?;
     for gone in used.difference(&contents.parts) {
         db.prepare_cached("UPDATE uses SET until = ?3 WHERE node = ?1 AND object = ?2 AND until IS NULL")?
@@ -1622,9 +1670,9 @@ fn put_version(db: &Connection, node: &str, contents: &Contents, user: &User, mo
         db.prepare_cached("INSERT INTO uses VALUES (?1, ?2, ?3, NULL)")?.execute((node, new, rev))?;
     }
     db.execute(
-        "INSERT INTO versions (id, node, object, created_at, created_by, rev, size, fork)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![version, node, contents.object, now, user.id, rev, contents.size, contents.fork],
+        "INSERT INTO versions (id, node, object, created_at, created_by, rev, size, fork, line)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![version, node, contents.object, now, user.id, rev, contents.size, contents.fork, line],
     )?;
     db.execute(
         "UPDATE nodes SET version = ?2, content_rev = ?3, seq = ?3, modified_at = ?4 WHERE id = ?1",
@@ -1682,24 +1730,27 @@ fn prune_versions(db: &Connection, node: &str, keep: usize) -> Result<()> {
     release(db, &objects)
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct Version {
     pub id: String,
     pub size: u64,
     pub created: i64,
     pub by: Option<String>,
     pub current: bool,
+    /// On which line of the timeline it is.
+    #[serde(skip)]
+    line: Option<i64>,
 }
 
 pub fn versions(db: &Connection, access: &Access, id: &str) -> Result<Vec<Version>> {
     item(db, access, id)?;
     let mut query = db.prepare_cached(
-        "SELECT v.id, v.size, v.created_at, u.name, v.id = n.version FROM versions v
-         JOIN nodes n ON n.id = v.node LEFT JOIN users u ON u.id = v.created_by
+        "SELECT v.id, v.size, v.created_at, coalesce(u.name, f.name), v.id = n.version, v.line FROM versions v
+         JOIN nodes n ON n.id = v.node LEFT JOIN users u ON u.id = v.created_by LEFT JOIN former f ON f.id = v.created_by
          WHERE v.node = ?1 ORDER BY v.created_at DESC, v.rowid DESC",
     )?;
     let rows = query.query_map([id], |r| {
-        Ok(Version { id: r.get(0)?, size: r.get(1)?, created: r.get(2)?, by: r.get(3)?, current: r.get(4)? })
+        Ok(Version { id: r.get(0)?, size: r.get(1)?, created: r.get(2)?, by: r.get(3)?, current: r.get(4)?, line: r.get(5)? })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -1712,13 +1763,14 @@ pub fn restore_version(
     editable(db, access, id)?;
     let contents = contents_of_version(db, id, version)?;
     // Not known of versions from before the server kept it.
-    let old: (Option<bool>, Option<String>) = db
-        .query_row("SELECT executable, attributes FROM versions WHERE id = ?1", [version], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    if let (Some(executable), attributes) = old {
+    let query = "SELECT executable, attributes, created_at FROM versions WHERE id = ?1";
+    let (executable, attributes, then): (Option<bool>, Option<String>, i64) =
+        db.query_row(query, [version], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    if let Some(executable) = executable {
         let query = "UPDATE nodes SET executable = ?2, attributes = ?3, meta_rev = ?4 WHERE id = ?1";
         db.execute(query, (id, executable, attributes, next_seq(db)?))?;
     }
-    put_version(db, id, &contents, user, None)?;
+    put_version(db, id, &contents, user, None, Source::Old(then))?;
     prune_versions(db, id, keep)?;
     item(db, access, id)
 }
@@ -1816,6 +1868,7 @@ pub fn forget_tombstones(db: &Connection, keep: i64) -> Result<()> {
     )?;
     if from > 0 {
         db.execute("DELETE FROM tombstones WHERE seq <= ?1", [from])?;
+        db.execute("DELETE FROM keeps WHERE keep IS NULL AND seq <= ?1", [from])?;
         db::set_meta(db, "tombstones_from", &from.to_string())?;
     }
     Ok(())
@@ -1827,7 +1880,7 @@ mod tests {
     use crate::db::Db;
 
     pub struct World {
-        _dir: tempfile::TempDir,
+        _dir: tempfile::TempDir, // goes with it
         pub db: Db,
         pub ann: User,
         pub bob: User,

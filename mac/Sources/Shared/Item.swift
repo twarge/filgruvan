@@ -49,6 +49,9 @@ struct Item: Codable, Sendable, Equatable {
     /// It can't be moved or deleted by this person, as they can't change the
     /// folder it is in.
     var fixed: Bool?
+    /// Whether this person wants it downloaded on all their Macs, or not
+    /// though it is in a folder that is. None without a choice of its own.
+    var keep: Bool?
     /// What decides who sees it: the nearest shared folder, or the space. None
     /// from an older server.
     var zone: String?
@@ -163,6 +166,13 @@ struct Problem: LocalizedError, Decodable, Sendable {
 
     /// Whether the server itself says that this Mac's session is over.
     static func isSignedOut(_ error: any Error) -> Bool { (error as? Problem)?.code == "signed_out" }
+}
+
+/// Why the Mac or iPhone itself can't do what someone asked for, in words for
+/// people: from a command in Finder's menu, Siri or Shortcuts.
+struct Refusal: LocalizedError, Equatable {
+    let words: String
+    var errorDescription: String? { words }
 }
 
 extension Date {

@@ -87,11 +87,18 @@ targets:
           NSExtensionFileProviderSupportsFailingUploadOnConflict: true
           NSExtensionFileProviderDownloadPipelineDepth: 4
           NSExtensionFileProviderUploadPipelineDepth: 4
+          # Hides Finder's own “Remove Download”, which fails for what is kept
+          # and doesn't say that it was used.
+          NSExtensionFileProviderAllowsUserControlledEviction: false
           NSFileProviderDecorations:
             - Identifier: $(PRODUCT_BUNDLE_IDENTIFIER).shared
               BadgeImageType: com.twarge.filgruvan.badge.shared
               Category: FolderBadge
               Label: Shared
+            - Identifier: $(PRODUCT_BUNDLE_IDENTIFIER).kept
+              BadgeImageType: com.apple.icon-decoration.badge.pinned
+              Category: Badge
+              Label: Kept on your Macs
           # Asked before something happens that changes who can see it. Items that
           # this Mac knew before there was a zone don't match until they change.
           NSFileProviderUserInteractions:
@@ -174,6 +181,10 @@ targets:
             - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.history
               NSExtensionFileProviderActionName: Browse History…
               NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO).@count == 1
+            - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.timeline
+              NSExtensionFileProviderActionName: Timeline of Changes…
+              # One file or package.
+              NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.typeIdentifier != "public.folder" AND $item.typeIdentifier != "public.symlink").@count == 1
             - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.share
               NSExtensionFileProviderActionName: Share with…
               # Also where it isn't known, as of a folder that came before the app or the server could share.
@@ -184,6 +195,12 @@ targets:
             - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.link
               NSExtensionFileProviderActionName: Copy Link
               NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO).@count == 1
+            - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.keep
+              NSExtensionFileProviderActionName: Keep Downloaded
+              NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.userInfo.keep != "no" AND $item.typeIdentifier != "public.symlink" AND $item.resolvedUserInfo."kept.inherited" != "yes").@count > 0
+            - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.remove
+              NSExtensionFileProviderActionName: Remove Download
+              NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.userInfo.keep != "no" AND $item.typeIdentifier != "public.symlink" AND ($item.isDownloaded == YES OR $item.resolvedUserInfo."kept.inherited" == "yes")).@count > 0
     entitlements:
       path: Support/Files.entitlements
       properties: *entitlements
