@@ -11,10 +11,27 @@ final class KeptFolders {
         var isTaken: Bool
         /// How many of its files are here.
         var present: Int
+        /// How large those are together, as far as the system says.
+        var here: Int64 = 0
         var id: String { kept.item.id }
-        /// What is still to come, going by the number of files.
-        var missing: Int64 { kept.files == 0 ? 0 : Int64(Double(kept.bytes) * Double(max(kept.files - present, 0)) / Double(kept.files)) }
+        /// What is still to come. Going by the number of files would say
+        /// little: one that is missing can be larger than all others together.
+        var missing: Int64 { isTaken && present == kept.files ? 0 : max(kept.bytes - here, 0) }
     }
+
+    /// All Finder accounts on this Mac compete for the same space. Each
+    /// decision reserves its pending downloads before yielding the main actor.
+    @MainActor final class Budget {
+        static let shared = Budget()
+        private let accounts = NSHashTable<KeptFolders>.weakObjects()
+        func register(_ folders: KeptFolders) { accounts.add(folders) }
+        func reserved(besides current: KeptFolders) -> Int64 {
+            accounts.allObjects.filter { $0 !== current }.reduce(0) { Self.add($0, $1.pending) }
+        }
+        static func add(_ a: Int64, _ b: Int64) -> Int64 { a > Int64.max - b ? .max : a + b }
+    }
+    private let budget: Budget
+    private var pending: Int64 { folders.filter(\.isTaken).reduce(0) { Budget.add($0, $1.missing) } }
 
     struct Disk: Sendable, Equatable {
         var free: Int64
@@ -57,9 +74,11 @@ final class KeptFolders {
     private var last = ContinuousClock.now - .seconds(3600)
     private static let log = Logger(subsystem: "com.twarge.filgruvan", category: "keeping")
 
-    init(_ place: String, _ copies: any Copies, here: KeptHere = .shared, disk: @escaping @Sendable () -> Disk? = Disk.now) {
+    init(_ place: String, _ copies: any Copies, here: KeptHere = .shared, budget: Budget = Budget(), disk: @escaping @Sendable () -> Disk? = Disk.now) {
         (self.place, self.copies, self.here, measure) = (place, copies, here, disk)
+        self.budget = budget
         wantsApart = here.wantsApart(place)
+        budget.register(self)
     }
 
     // MARK: Looking
@@ -165,16 +184,20 @@ final class KeptFolders {
         let known = Dictionary(copies.map { ($0.id, $0) }) { one, _ in one }
         let taken = here.taken(in: place), others = Set(kept.map(\.item.id))
         let now = kept.map { one in
-            var (count, next) = (0, known[one.item.id].map { [$0] } ?? [])
+            let skip = others.union(one.except)
+            var seen = Set<String>()
+            var (count, bytes, next) = (0, Int64(0), known[one.item.id].map { [$0] } ?? [])
             while let copy = next.popLast() {
+                guard seen.insert(copy.id).inserted else { continue }
                 if copy.isFolder {
                     // Another of these counts for itself.
-                    next += (inside[copy.id] ?? []).filter { !others.contains($0.id) }
+                    next += (inside[copy.id] ?? []).filter { !skip.contains($0.id) }
                 } else {
                     count += 1
+                    bytes = Budget.add(bytes, max(copy.size ?? 0, 0))
                 }
             }
-            return Folder(kept: one, isTaken: taken.contains(one.item.id), present: min(count, one.files))
+            return Folder(kept: one, isTaken: taken.contains(one.item.id), present: min(count, one.files), here: bytes)
         }
         if folders != now { folders = now }
         disk = measure()
@@ -188,7 +211,8 @@ final class KeptFolders {
         let declined = here.declined(in: place)
         let new = folders.filter { !$0.isTaken && !declined.contains($0.id) }
         // What was taken on before comes as well.
-        let wanted = folders.filter(\.isTaken).reduce(0) { $0 + $1.missing } + new.reduce(0) { $0 + $1.missing }
+        let reserved = Budget.add(pending, budget.reserved(besides: self))
+        let wanted = new.reduce(reserved) { Budget.add($0, $1.missing) }
         let fits = wanted == 0 || disk.map { $0.free - wanted >= $0.reserve } ?? false
         isAsking = !new.isEmpty && !fits
         if fits { take(new.map(\.id)) }
@@ -241,7 +265,7 @@ final class KeptFolders {
     /// Whether what is still to come would leave little space.
     var isTight: Bool {
         guard let disk else { return false }
-        let missing = folders.filter(\.isTaken).reduce(0) { $0 + $1.missing }
+        let missing = Budget.add(pending, budget.reserved(besides: self))
         return missing > 0 && disk.free - missing < disk.reserve
     }
 }

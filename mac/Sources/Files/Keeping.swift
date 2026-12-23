@@ -20,7 +20,7 @@ struct Keeping: Sendable {
             guard let item = try await choose(id, true) else { continue }
             if item.keep == true {
                 here.take([id], in: place)
-            } else if let folder = try await nearest(id), !here.contains(folder.id) {
+            } else if let folder = try await nearest(id), !here.contains(folder.id, in: place) {
                 // It needs no choice of its own in a folder that is kept.
                 throw Refusal(words: "“\(item.name)” is in “\(folder.name)”, which isn’t kept on this Mac. You can change that in Filer’s account window.")
             }

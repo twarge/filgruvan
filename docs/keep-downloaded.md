@@ -13,6 +13,13 @@ A study from 22 December 2026, at commit `d34f1ab`, and what was built since.
 
 Links to code in the study point at lines that have moved since. [What is different from the plan](#built-differently) and [what was tried in Finder](#tried-in-finder) come first.
 
+### After the correctness review
+
+- A pin on a folder survives moving it inside another independently pinned folder, combining the lists and moving it back out. Explicitly choosing for the parent still resets child choices.
+- The change feed counts filtered records toward page progress. An empty page with more results is valid.
+- Each account location keeps its own decisions. An involuntary logout preserves declined downloads. The app budgets what is still to be downloaded, by the sizes of the files that are here and not by their number.
+- The extension keeps local changes pending until File Provider returns a matching receipt. An interrupted notification can be delivered again.
+
 ### Built differently
 
 | Planned | Built | Why |

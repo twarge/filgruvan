@@ -47,6 +47,8 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
 
     func invalidate() {}
 
+    private func fileItem(_ item: Item) -> FileItem { FileItem(item, place: account()?.id ?? "") }
+
     func server() throws -> Server {
         guard let account = account() else { throw NSFileProviderError(.notAuthenticated) }
         return account.server
@@ -72,7 +74,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
     func enumerator(for container: NSFileProviderItemIdentifier, request: NSFileProviderRequest) throws -> any NSFileProviderEnumerator {
         do {
             let server = try server()
-            return container == .workingSet ? ChangeEnumerator(server, place: account()?.id ?? "", startOver: startOver) : FolderEnumerator(server, container)
+            return container == .workingSet ? ChangeEnumerator(server, place: account()?.id ?? "", startOver: startOver) : FolderEnumerator(server, container, place: account()?.id ?? "")
         } catch {
             throw providerError(error)
         }
@@ -84,7 +86,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
     ) -> Progress {
         run { _ -> any NSFileProviderItem & Sendable in
             if [.rootContainer, .trashContainer].contains(identifier) { return Container(identifier) }
-            return FileItem(try await self.server().visible(identifier.rawValue))
+            return self.fileItem(try await self.server().visible(identifier.rawValue))
         } then: { result in
             switch result {
             case .success(let item): completionHandler(item, nil)
@@ -103,7 +105,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             try await self.fetch(self.server(), identifier.rawValue, progress)
         } then: { result in
             switch result {
-            case .success(let (file, item)): completionHandler(file, FileItem(item), nil)
+            case .success(let (file, item)): completionHandler(file, self.fileItem(item), nil)
             case .failure(let error): completionHandler(nil, nil, error)
             }
         }
@@ -186,7 +188,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             guard kind == .folder, let same = spaces.first(where: { $0.isNamed(template.filename) }) else {
                 throw NSFileProviderError(.excludedFromSync)
             }
-            return Outcome(item: FileItem(same))
+            return Outcome(item: self.fileItem(same))
         }
         // Made and thrown away before it could be synced. Let it go.
         if template.parentItemIdentifier == .trashContainer { throw NSFileProviderError(.excludedFromSync) }
@@ -205,11 +207,11 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         if kind == .folder {
             let folder = NewFolder(parent: parent, name: template.filename, created: created, modified: modified, attributes: details)
             do {
-                return Outcome(item: FileItem(try await server.call("POST", "/api/folders", body: folder, as: Item.self)))
+                return Outcome(item: self.fileItem(try await server.call("POST", "/api/folders", body: folder, as: Item.self)))
             } catch let problem as Problem where problem.code == "name_taken" {
                 // Two folders of one name become one, wherever each was made.
                 guard let same = problem.item, same.kind.isFolder else { throw problem }
-                return Outcome(item: FileItem(same))
+                return Outcome(item: self.fileItem(same))
             }
         }
 
@@ -217,18 +219,18 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             guard let target = template.symlinkTargetPath ?? nil else { throw NSFileProviderError(.cannotSynchronize) }
             let link = NewLink(parent: parent, name: template.filename, target: target, created: created, modified: modified, attributes: details)
             do {
-                return Outcome(item: FileItem(try await server.call("POST", "/api/links", body: link, as: Item.self)))
+                return Outcome(item: self.fileItem(try await server.call("POST", "/api/links", body: link, as: Item.self)))
             } catch let problem as Problem where problem.code == "name_taken" {
                 guard let same = problem.item, same.target == target else { throw problem }
-                return Outcome(item: FileItem(same))
+                return Outcome(item: self.fileItem(same))
             }
         }
 
         if mayExist {
             let same = try await server.child(of: parent, named: template.filename)
             // Without contents this is only a name the system remembers.
-            guard let contents else { return Outcome(item: same.flatMap { $0.kind == kind ? FileItem($0) : nil }) }
-            if let same, try await server.holds(same, contents) { return Outcome(item: FileItem(same)) }
+            guard let contents else { return Outcome(item: same.flatMap { $0.kind == kind ? self.fileItem($0) : nil }) }
+            if let same, try await server.holds(same, contents) { return Outcome(item: self.fileItem(same)) }
         }
         // Never a package without what is in it.
         if kind == .package, contents == nil { throw NSFileProviderError(.cannotSynchronize) }
@@ -238,11 +240,12 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             parent: parent, name: template.filename, executable: executable, created: created, modified: modified,
             attributes: details, onConflict: onConflict)
         do {
-            return Outcome(item: FileItem(try await send(server, kind, type, contents, commit, progress).item))
+            let done = try await send(server, kind, type, contents, commit, progress)
+            return Outcome(item: self.fileItem(done.item), fetch: done.needsFetch)
         } catch let problem as Problem where problem.code == "name_taken" {
             // It may be this very file, if the answer to an earlier try got lost.
             guard let same = problem.item, let contents, try await server.holds(same, contents) else { throw problem }
-            return Outcome(item: FileItem(same))
+            return Outcome(item: self.fileItem(same))
         }
     }
 
@@ -271,9 +274,11 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             return try await server.commit(package: contents, commit, progress: progress)
         }
         if let contents, let fork = Disk.fork(of: contents) { commit.fork = try await server.uploadWhole(fork.url, fork.size).id }
-        let upload = try await server.upload(contents, progress: progress)
         commit.picture = await picture
-        return try await server.commit(upload, commit)
+        let ready = commit
+        return try await server.sendingAgain(progress) {
+            try await server.commit(server.upload(contents, progress: progress), ready)
+        }
     }
 
     func modifyItem(
@@ -332,7 +337,8 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             created: item.creationDate??.milliseconds, modified: item.contentModificationDate??.milliseconds,
             attributes: Attributes().updated(from: item, all).text, onConflict: "rename")
         do {
-            return Outcome(item: FileItem(try await send(server, kind, item.contentType ?? .data, contents, commit, progress).item))
+            let done = try await send(server, kind, item.contentType ?? .data, contents, commit, progress)
+            return Outcome(item: self.fileItem(done.item), fetch: done.needsFetch)
         } catch let problem as Problem where problem.code == "not_found" {
             throw NSFileProviderError(.cannotSynchronize)
         }
@@ -366,8 +372,21 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         guard fields.contains(.contents), current.kind != .link else {
             // Someone else threw it away, and it wasn't put anywhere here.
             if current.hidden == true, patch.trashed != false { throw NSFileProviderError(.noSuchItem) }
+            if patch.trashed == true || patch.target != nil {
+                // The version Finder edited, not the one we just read.
+                patch.base = FileItem.revision(of: version) ?? -1
+                patch.seen = FileItem.metaRevision(of: version) ?? -1
+            }
             do {
                 if patch != Patch() { current = try await server.change(id, patch) }
+            } catch let problem as Problem where problem.code == "changed" {
+                // A link target is local work. Keep it and surface the conflict.
+                if patch.target != nil { throw NSFileProviderError(.cannotSynchronize) }
+                // Someone saved what was to be thrown away. The answer says
+                // where it is, and the system takes it out of the trash again.
+                // “Deletion rejected” is only for `deleteItem`: from here the
+                // system would try again, perhaps with the new version.
+                current = try await server.visible(id)
             } catch let problem as Problem where problem.code == "cycle" {
                 // Two moves, one on each side, that would have put two folders
                 // inside each other. The answer says where this one stays.
@@ -379,14 +398,16 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
                 // An error would stay on the item for good. The answer says how
                 // it is on the server, and the system puts that back.
             }
-            return Outcome(item: FileItem(current), pending: pending)
+            // A metadata-only reply may include someone else's newer contents.
+            let fetch = (current.kind == .file || current.kind == .package) && current.contentRev != FileItem.revision(of: version)
+            return Outcome(item: self.fileItem(current), pending: pending, fetch: fetch)
         }
 
         // They may only look now. What they changed before is kept elsewhere,
         // and the file is fetched again.
         if current.role == .viewer {
             _ = try await save(anew: item, server, contents, progress)
-            return Outcome(item: FileItem(current), pending: pending, fetch: true)
+            return Outcome(item: self.fileItem(current), pending: pending, fetch: true)
         }
 
         let base = FileItem.revision(of: version) ?? -1
@@ -411,7 +432,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             throw try await missing(id, patch.parent, server, URLError(.badServerResponse))
         }
         if let copy = done.conflictCopy, let account = account() { conflicts.add(.init(server: account.id, item: copy.id)) }
-        return Outcome(item: FileItem(done.item), pending: pending, fetch: done.conflictCopy != nil)
+        return Outcome(item: self.fileItem(done.item), pending: pending, fetch: done.needsFetch)
     }
 
     /// Whether it is the folder something was to go into that is gone, or `otherwise`.
@@ -507,7 +528,7 @@ extension FilesExtension: NSFileProviderIncrementalContentFetching {
             try await self.fetch(self.server(), identifier.rawValue, progress, reusing: old)
         } then: { result in
             switch result {
-            case .success(let (file, item)): completionHandler(file, FileItem(item), nil)
+            case .success(let (file, item)): completionHandler(file, self.fileItem(item), nil)
             case .failure(let error): completionHandler(nil, nil, error)
             }
         }
@@ -540,7 +561,7 @@ extension FilesExtension: NSFileProviderPartialContentFetching {
         } then: { result in
             switch result {
             case .success(let (file, item, range)):
-                completionHandler(file, FileItem(item), NSRange(location: Int(range.lowerBound), length: range.count), [], nil)
+                completionHandler(file, self.fileItem(item), NSRange(location: Int(range.lowerBound), length: range.count), [], nil)
             case .failure(let error): completionHandler(nil, nil, NSRange(), [], error)
             }
         }
@@ -643,7 +664,7 @@ extension FilesExtension: NSFileProviderSearching {
     func searchEnumerator(for request: NSFileProviderStringSearchRequest) -> any NSFileProviderSearchEnumerator {
         // Without an account every question gets the answer “signed out”.
         let server = (try? server()) ?? Server(address: URL(string: "https://localhost")!)
-        return SearchEnumerator(server, request.query)
+        return SearchEnumerator(server, request.query, place: account()?.id ?? "")
     }
 }
 #endif

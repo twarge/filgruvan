@@ -268,6 +268,28 @@ CREATE TRIGGER IF NOT EXISTS picture_dropped AFTER DELETE ON pictures BEGIN
 END;
 ";
 
+/// A receipt outlives changes to the item, even if its version has already
+/// been pruned. Add this to existing databases when they first open.
+const RECEIPTS: &str = "
+CREATE TABLE IF NOT EXISTS answer_contents (
+    key TEXT PRIMARY KEY REFERENCES answers(key) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    hash TEXT,
+    fork TEXT,
+    modified INTEGER NOT NULL
+) WITHOUT ROWID;
+";
+
+/// Where the database went on from a backup: after `seq`, and as which branch.
+/// See `restored`.
+const RESTORES: &str = "
+CREATE TABLE IF NOT EXISTS restores (
+    seq INTEGER PRIMARY KEY,
+    epoch TEXT NOT NULL
+);
+";
+
 /// Goes up with each change of the tables that needs one. The server only
 /// opens its own.
 const VERSION: i64 = 1;
@@ -309,6 +331,8 @@ impl Db {
             let seq = if version == VERSION { seq(&connection)? } else { -1 };
             if seq >= 0 {
                 connection.execute_batch(PICTURES)?;
+                connection.execute_batch(RECEIPTS)?;
+                connection.execute_batch(RESTORES)?;
             }
             Ok::<_, rusqlite::Error>((connection, seq))
         };
@@ -368,6 +392,17 @@ pub fn meta(db: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
 
 pub fn set_meta(db: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
     db.execute("INSERT OR REPLACE INTO meta VALUES (?1, ?2)", (key, value)).map(drop)
+}
+
+/// Starts a new branch, in a database that comes from a backup. What clients
+/// saw since then never happened: each must list everything again, and no
+/// number from that time may pass for one that is given out from here on.
+/// Those up to here mean the same as ever.
+pub fn restored(db: &Connection) -> rusqlite::Result<()> {
+    let epoch = new_id();
+    set_meta(db, "epoch", &epoch)?;
+    db.execute("INSERT OR REPLACE INTO restores VALUES (?1, ?2)", (seq(db)?, epoch))?;
+    db.execute("DELETE FROM views", ()).map(drop)
 }
 
 /// The key that seals the identity provider's refresh tokens in the database,

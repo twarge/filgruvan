@@ -18,6 +18,8 @@ pub enum Error {
     Invalid(String),
     /// It took days, or was never this person's.
     UploadGone,
+    /// This part of it didn't stay as it was sent. The others are fine.
+    PartDamaged(u64),
     /// Another item already has that name.
     NameTaken(Box<Item>),
     /// It isn't any more what it was when the client last looked.
@@ -44,6 +46,7 @@ impl std::fmt::Display for Error {
             Self::NotFound => f.write_str("That item isn’t here any more, or isn’t shared with you."),
             Self::Invalid(why) => f.write_str(why),
             Self::UploadGone => f.write_str("That upload is no longer there. Start it again."),
+            Self::PartDamaged(part) => write!(f, "Part {part} of that upload was damaged. Send it again."),
             Self::NameTaken(item) => write!(f, "“{}” already exists here.", item.name),
             Self::Changed => f.write_str("It has changed since then."),
             Self::Cycle => f.write_str("A folder can’t go inside itself."),
@@ -85,6 +88,7 @@ impl IntoResponse for Error {
             Self::NotFound => (S::NOT_FOUND, "not_found"),
             Self::Invalid(_) => (S::BAD_REQUEST, "invalid"),
             Self::UploadGone => (S::GONE, "upload_gone"),
+            Self::PartDamaged(_) => (S::CONFLICT, "part_damaged"),
             Self::NameTaken(_) => (S::CONFLICT, "name_taken"),
             Self::Changed => (S::CONFLICT, "changed"),
             Self::Cycle => (S::CONFLICT, "cycle"),

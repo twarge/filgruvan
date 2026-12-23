@@ -8,18 +8,16 @@ final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
     /// Whether it stays downloaded on this Mac. None if that is up to its folder.
     private let isKept: Bool?
 
-    init(_ item: Item, _ here: KeptHere) {
+    init(_ item: Item, _ here: KeptHere = .shared, place: String = "") {
         self.item = item
         attributes = Attributes(item.attributes)
         #if os(macOS)
-        isKept = item.trashed == nil ? here.choice(for: item) : nil
+        isKept = item.trashed == nil ? here.choice(for: item, in: place) : nil
         #else
         // The choice is for Macs.
         isKept = nil
         #endif
     }
-
-    convenience init(_ item: Item) { self.init(item, .shared) }
 
     var itemIdentifier: NSFileProviderItemIdentifier { .init(item.id) }
 

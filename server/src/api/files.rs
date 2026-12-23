@@ -140,6 +140,9 @@ async fn create_link(State(app): State<App>, session: Session, Json(q): Json<New
 async fn update(
     State(app): State<App>, session: Session, client: Client, Path(id): Path<String>, Json(patch): Json<Patch>,
 ) -> Result<Json<Item>> {
+    if (patch.trashed == Some(true) || patch.target.is_some()) && (patch.base.is_none() || patch.seen.is_none()) {
+        return Err(Error::Invalid("Update your client to send the item’s revisions before trashing it or changing a link.".into()));
+    }
     let user = session.user.id.clone();
     with_access(&app, &session, move |db, a| {
         let item = model::update(db, a, &id, &patch)?;
@@ -375,7 +378,7 @@ async fn upload_size(app: &App, session: &Session, id: &str) -> Result<u64> {
 async fn finish(app: &App, session: &Session, id: &str) -> Result<NewObject> {
     let size = upload_size(app, session, id).await?;
     let upload = id.to_owned();
-    let (hash, finished) = app
+    let (hash, finished, parts) = app
         .db
         .run(move |tx| {
             let mut parts = tx.prepare("SELECT hash FROM upload_parts WHERE upload = ?1 ORDER BY part")?;
@@ -385,16 +388,54 @@ async fn finish(app: &App, session: &Session, id: &str) -> Result<NewObject> {
             }
             let hash = parts.iter().map(Option::as_deref).collect::<Option<Vec<_>>>().map(model::content_hash);
             let state: i64 = tx.query_row("SELECT state FROM uploads WHERE id = ?1", [upload], |r| r.get(0))?;
-            Ok((hash, state == 1))
+            Ok((hash, state == 1, parts))
         })
         .await?;
     if !finished {
-        let object = id.to_owned();
-        app.io(move |store| {
-            // One that was cut off after this step is being repeated.
-            if store.is_committed(&object) { Ok(()) } else { store.commit(store.resume(&object)?, &object) }
-        })
-        .await?;
+        // A previous attempt may have renamed the file just before a
+        // restart. Verify both paths. Each read has its own NAS timeout. Only
+        // what came before a restart is still to be read: that can take
+        // minutes for a large file.
+        let name = id.to_owned();
+        let (mut object, published) = app.io(move |store| {
+            if store.is_committed(&name) {
+                Ok((store.open(&name)?, true))
+            } else {
+                Ok((store.resume(&name)?, false))
+            }
+        }).await?;
+        if object.size != size {
+            return Err(Error::UploadGone);
+        }
+        for (index, expected) in parts.into_iter().enumerate() {
+            let index = index as u64;
+            // Read back when it came, or by an earlier try: a client waits
+            // only so long, and each of its tries has to get further.
+            if app.is_checked(id, index) {
+                continue;
+            }
+            let (file, valid) = app.io(move |_| {
+                let valid = object.matches_part(index, expected.as_deref().unwrap_or_default())?;
+                Ok((object, valid))
+            }).await?;
+            if !valid {
+                // Let a resumable client resend the failed part. A file
+                // already renamed into the store must never be rewritten.
+                let upload = id.to_owned();
+                if published {
+                    app.db.run(move |tx| Ok(tx.execute("UPDATE uploads SET state = 2 WHERE id = ?1 AND state = 0", [upload])?)).await?;
+                    return Err(Error::UploadGone);
+                }
+                app.db.run(move |tx| Ok(tx.execute("DELETE FROM upload_parts WHERE upload = ?1 AND part = ?2", (upload, index))?)).await?;
+                return Err(Error::PartDamaged(index));
+            }
+            app.note_checked(id, index);
+            object = file;
+        }
+        if !published {
+            let name = id.to_owned();
+            app.io(move |store| store.commit(object, &name)).await?;
+        }
         let row = (id.to_owned(), hash.clone(), now());
         let sql = "UPDATE uploads SET state = 1, hash = ?2, created_at = ?3 WHERE id = ?1 AND state < 2";
         // It may have become too old just now, and is about to be removed.
@@ -489,22 +530,50 @@ async fn upload(State(app): State<App>, session: Session, Path(id): Path<String>
 async fn put_part(
     State(app): State<App>, session: Session, Path((id, part)): Path<(String, u64)>, body: Bytes,
 ) -> Result<Json<Value>> {
-    let lock = app.upload_lock(&id);
-    let _writing = lock.read().await;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    // Bound the lock table while allowing independent parts in parallel.
+    static WRITERS: [tokio::sync::Mutex<()>; 256] = [const { tokio::sync::Mutex::const_new(()) }; 256];
+    let mut key = DefaultHasher::new();
+    (&id, part).hash(&mut key);
+    let reading = app.upload_lock(&id).read_owned().await;
+    let writing = WRITERS[key.finish() as u8 as usize].lock().await;
     let size = upload_size(&app, &session, &id).await?;
     if part >= chunks(size) || body.len() != chunk_len(size, part) {
         return Err(Error::Invalid("That part doesn’t fit the upload.".into()));
     }
+    let hash = sha256(&body);
+    let upload = id.clone();
+    let received = app.db.run(move |tx| {
+        let sql = "SELECT hash FROM upload_parts WHERE upload = ?1 AND part = ?2";
+        Ok(tx.query_row(sql, (upload, part), |r| r.get::<_, Option<Vec<u8>>>(0)).optional()?)
+    }).await?;
+    if let Some(previous) = received {
+        if previous.as_deref() != Some(hash.as_slice()) {
+            return Err(Error::Changed);
+        }
+        return Ok(Json(json!({})));
+    }
+    // A timed-out request can outlive the handler on a blocking thread.
+    // Keep both locks until the actual write and receipt have finished.
     let object = id.clone();
-    let hash = app
-        .io(move |store| {
-            store.resume(&object)?.write_chunk(part, &body)?;
-            Ok(sha256(&body))
-        })
-        .await?;
-    app.db
-        .run(move |tx| Ok(tx.execute("INSERT OR REPLACE INTO upload_parts VALUES (?1, ?2, ?3)", (id, part, hash))?))
-        .await?;
+    let sent = hash.clone();
+    let (valid, guards) = app.io(move |store| {
+        let file = store.resume(&object)?;
+        file.write_part(part, &body)?;
+        // Read back now, and not all of a large file at the end.
+        Ok((file.matches_part(part, &sent)?, (reading, writing)))
+    }).await?;
+    if !valid {
+        return Err(Error::Unavailable(format!("part {part} of upload {id} was not stored as it was sent")));
+    }
+    let upload = id.clone();
+    // The locks last until the note, too: a commit in between would forget
+    // the upload, and the note would stay for good.
+    let _guards = app.db.run(move |tx| {
+        tx.execute("INSERT INTO upload_parts VALUES (?1, ?2, ?3)", (upload, part, hash))?;
+        Ok(guards)
+    }).await?;
+    app.note_checked(&id, part);
     Ok(Json(json!({})))
 }
 

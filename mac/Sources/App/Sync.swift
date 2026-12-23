@@ -82,7 +82,7 @@ final class Sync: Identifiable {
         let place = finder.place(for: account)
         (id, self.place) = (account.id, place)
         #if os(macOS)
-        keeping = KeptFolders(account.id, place.copies)
+        keeping = KeptFolders(account.id, place.copies, budget: .shared)
         #endif
         news = News(notifier, settings: settings, conflicts: conflicts) { [weak self] in self?.account ?? account }
     }

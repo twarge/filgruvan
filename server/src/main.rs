@@ -184,12 +184,7 @@ fn restore(config: &Config, name: Option<String>) -> Result<(), String> {
     store.read_backup(&name, &temporary).map_err(|e| format!("{name}: {e}"))?;
     let db = db::Db::open(&temporary, None)?;
     db.run_blocking(|tx| {
-        // A new epoch: what clients saw since this backup never happened, so
-        // each must list everything again.
-        db::set_meta(tx, "epoch", &crypto::new_id())?;
-        // Nor may a number from that time ever come back with another meaning.
-        tx.execute("UPDATE meta SET value = value + (1 << 32) WHERE key = 'seq'", ())?;
-        tx.execute("DELETE FROM views", ())?;
+        db::restored(tx)?;
         Ok(tx.query_row("PRAGMA integrity_check", (), |r| r.get::<_, String>(0))?)
     })
     .map_err(|e| format!("{name}: {e:?}"))

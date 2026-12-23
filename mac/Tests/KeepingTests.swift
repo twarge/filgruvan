@@ -66,18 +66,18 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
 
     @Test func onlyWhatThisMacTookOnStays() {
         let here = memory()
-        let before = FileItem(item("f1", true), here)
+        let before = FileItem(item("f1", true), here, place: "a")
         #expect(before.contentPolicy == .downloadLazily && before.decorations == nil, "not before its size was looked at")
         here.take(["f1"], in: "a")
-        let kept = FileItem(item("f1", true), here)
+        let kept = FileItem(item("f1", true), here, place: "a")
         #expect(kept.contentPolicy == .downloadEagerlyAndKeepDownloaded && kept.decorations?.count == 1)
         #expect(kept.userInfo?["kept.inherited"] as? String == "yes")
-        let without = FileItem(item("f1", false), here), plain = FileItem(item(), here)
+        let without = FileItem(item("f1", false), here, place: "a"), plain = FileItem(item(), here, place: "a")
         #expect(without.contentPolicy == .downloadLazily && without.userInfo?["kept.inherited"] as? String == "no")
         #expect(plain.contentPolicy == .inherited && plain.userInfo?["kept.inherited"] == nil && plain.decorations == nil)
         #expect(Set([before, kept, plain].map(\.itemVersion.metadataVersion)).count == 3)
         #expect(!String(decoding: plain.itemVersion.metadataVersion, as: UTF8.self).contains("kept"), "nothing else looks changed")
-        let thrown = FileItem(item("f1", true, trashed: 1), here)
+        let thrown = FileItem(item("f1", true, trashed: 1), here, place: "a")
         #expect(thrown.contentPolicy == .inherited && thrown.decorations == nil)
         #expect(Container(.rootContainer).contentPolicy == .downloadLazily)
     }
@@ -111,15 +111,65 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         let here = memory()
         here.take(["1", "2"], in: "a")
         here.take(["3"], in: "b")
-        #expect(here.taken(in: "a") == ["1", "2"] && here.contains("3") && !here.contains("4"))
+        #expect(here.taken(in: "a") == ["1", "2"] && here.contains("3", in: "b") && !here.contains("4", in: "a"))
         #expect(here.untold(in: "a") == ["1", "2"])
-        here.tell(["1", "2"], in: "a")
+        here.acknowledge(here.offer(in: "a").receipt, in: "a")
         #expect(here.untold(in: "a").isEmpty && here.untold(in: "b") == ["3"])
         here.decline(["1"], in: "a")
-        #expect(here.declined(in: "a") == ["1"] && here.untold(in: "a") == ["1"] && !here.contains("1"))
+        #expect(here.declined(in: "a") == ["1"] && here.untold(in: "a") == ["1"] && !here.contains("1", in: "a"))
         here.forget(place: "a")
         #expect(here.taken(in: "a").isEmpty && here.declined(in: "a").isEmpty && here.untold(in: "a").isEmpty)
         #expect(here.taken(in: "b") == ["3"])
+    }
+
+    @Test func sharedIDsStayWithTheirAccount() {
+        let store = Passing()
+        store.set(["same": "a"], forKey: "keptHere")
+        let here = KeptHere(store)
+        #expect(here.taken(in: "a") == ["same"] && here.taken(in: "b").isEmpty)
+        here.part(from: [kept("same", 1)], in: "a")
+        #expect(FileItem(item("same"), here, place: "a").contentPolicy == .downloadEagerlyAndKeepDownloaded)
+        #expect(FileItem(item("same", true), here, place: "b").contentPolicy == .downloadLazily)
+        here.take(["same"], in: "b")
+        here.choose(["same": false], in: "a")
+        #expect(FileItem(item("same"), here, place: "a").contentPolicy == .downloadLazily)
+        #expect(FileItem(item("same", true), here, place: "b").contentPolicy == .downloadEagerlyAndKeepDownloaded)
+        here.forget(place: "a")
+        #expect(KeptHere(store).taken(in: "a").isEmpty && here.taken(in: "b") == ["same"])
+    }
+
+    @Test func replayUntilFileProviderReturnsTheReceipt() throws {
+        let store = Passing(), here = KeptHere(store)
+        let legacy = ChangeAnchor(NSFileProviderSyncAnchor(Data("server".utf8)))
+        #expect(legacy.cursor == "server" && legacy.receipt == nil)
+        here.take(["f"], in: "a")
+        let first = here.offer(in: "a")
+        let restarted = KeptHere(store)
+        restarted.acknowledge(legacy.receipt, in: "a")
+        let retry = restarted.offer(in: "a")
+        #expect(first.ids == ["f"] && retry.ids == first.ids && retry.receipt != first.receipt)
+        restarted.acknowledge(first.receipt, in: "a")
+        #expect(restarted.untold(in: "a") == ["f"], "an obsolete reply cannot clear the retry")
+        let accepted = ChangeAnchor(ChangeAnchor.make("server", retry.receipt))
+        #expect(accepted.cursor == "server" && accepted.receipt == retry.receipt)
+        restarted.acknowledge(accepted.receipt, in: "a")
+        #expect(restarted.untold(in: "a").isEmpty)
+        restarted.decline(["f"], in: "a")
+        let declined = restarted.offer(in: "a")
+        restarted.take(["f"], in: "a")
+        restarted.acknowledge(declined.receipt, in: "a")
+        #expect(restarted.untold(in: "a") == ["f"], "new decisions survive an outstanding reply")
+    }
+
+    @Test func onlyExplicitSignOutForgetsDeclines() async throws {
+        let here = memory()
+        here.decline(["f"], in: "a")
+        here.pause(place: "a")
+        let back = KeptFolders("a", FakeCopies(), here: here, disk: disk(90, of: 100))
+        try await back.use([kept("f", 1)])
+        #expect(here.declined(in: "a") == ["f"] && here.taken(in: "a").isEmpty)
+        back.forget()
+        #expect(here.declined(in: "a").isEmpty)
     }
 
     // MARK: A Mac with its own choice
@@ -129,18 +179,18 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         // This Mac goes along with f, but for x in it, and not with g.
         here.take(["f", "ended"], in: "a")
         here.decline(["g"], in: "a")
-        here.tell(["f", "ended"], in: "a")
+        here.acknowledge(here.offer(in: "a").receipt, in: "a")
         let all = [kept("f", 1, except: ["x"]), kept("g", 1, except: ["y"])]
         here.part(from: all, in: "a")
         #expect(here.isApart("a") && !here.isApart("b") && here.choices(in: "a") == ["f": true, "x": false])
         #expect(here.untold(in: "a") == ["f", "x", "g", "y", "ended"], "the system took some of them for left out")
-        here.tell(here.untold(in: "a"), in: "a")
+        here.acknowledge(here.offer(in: "a").receipt, in: "a")
         #expect(here.untold(in: "a").isEmpty)
         // The server doesn't say any more what others do.
-        #expect(FileItem(item("f"), here).contentPolicy == .downloadEagerlyAndKeepDownloaded)
-        #expect(FileItem(item("x"), here).contentPolicy == .downloadLazily)
-        for id in ["g", "y"] { #expect(FileItem(item(id), here).contentPolicy == .inherited) }
-        #expect(FileItem(item("f", trashed: 1), here).contentPolicy == .inherited)
+        #expect(FileItem(item("f"), here, place: "a").contentPolicy == .downloadEagerlyAndKeepDownloaded)
+        #expect(FileItem(item("x"), here, place: "a").contentPolicy == .downloadLazily)
+        for id in ["g", "y"] { #expect(FileItem(item(id), here, place: "a").contentPolicy == .inherited) }
+        #expect(FileItem(item("f", trashed: 1), here, place: "a").contentPolicy == .inherited)
 
         here.choose(["f": nil, "x": nil, "z": true, "w": false], in: "a")
         #expect(here.choices(in: "a") == ["z": true, "w": false] && here.untold(in: "a") == ["f", "x", "z", "w"])
@@ -150,7 +200,7 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         here.join([kept("w", 1), kept("g", 1)], in: "a")
         #expect(!here.isApart("a") && here.taken(in: "a") == ["w"] && here.declined(in: "a") == ["g"])
         #expect(here.untold(in: "a").isSuperset(of: ["w", "z", "g"]))
-        #expect(FileItem(item("z"), here).contentPolicy == .inherited && FileItem(item("w", true), here).decorations?.count == 1)
+        #expect(FileItem(item("z"), here, place: "a").contentPolicy == .inherited && FileItem(item("w", true), here, place: "a").decorations?.count == 1)
     }
 
     @Test func whatIsOnlyKnownHereOutlivesTheSession() {
@@ -214,7 +264,7 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         here.take(["f"], in: "a")
         let keeping = Keeping(server: nowhere, place: "a", copies: copies, here: here)
         await #expect(throws: URLError.self) { try await keeping.remove(["f"]) }
-        #expect(copies.ids.count == 6 && here.contains("f"))
+        #expect(copies.ids.count == 6 && here.contains("f", in: "a"))
         // Something else that is here.
         try await keeping.remove(["4"])
         #expect(!copies.ids.contains("4"))
@@ -232,6 +282,47 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         { KeptFolders.Disk(free: free * 1_000_000_000, total: total * 1_000_000_000) }
     }
 
+    @Test func oneMissingFileMayBeMostOfTheBytes() async throws {
+        let tiny = (0..<99).map { Copy(id: "tiny-\($0)", parent: "f", name: "tiny", isFolder: false) }
+        let copies = FakeCopies([Self.tree[0], Self.tree[1], Self.tree[3]] + tiny)
+        let folders = KeptFolders("a", copies, here: memory(), disk: disk(30, of: 200))
+        try await folders.use([kept("f", 100, files: 100, except: ["g"])])
+        #expect(folders.folders.first?.present == 99, "exclude cached files under g")
+        #expect(folders.isAsking && copies.asked.isEmpty)
+    }
+
+    @Test func whatIsHereNeedsNoMoreSpace() async throws {
+        let here = memory()
+        here.take(["f"], in: "a")
+        func files(_ size: Int64?) -> FakeCopies {
+            FakeCopies([Self.tree[0]] + (0..<99).map { Copy(id: "\($0)", parent: "f", name: "x", isFolder: false, size: size) })
+        }
+        // One of 100 files of 2 GB is missing, with 150 GB free.
+        let folders = KeptFolders("a", files(2_000_000_000), here: here, disk: disk(150, of: 500))
+        try await folders.use([kept("f", 200, files: 100)])
+        #expect(folders.folders.first?.missing == 2_000_000_000 && !folders.isTight)
+        try await folders.use([kept("f", 200, files: 100), kept("new", 1, files: 1)])
+        #expect(!folders.isAsking && here.taken(in: "a") == ["f", "new"])
+        // Older versions can be larger than what the folder has by now.
+        try await folders.use([kept("f", 100, files: 100)])
+        #expect(folders.folders.first?.missing == 0)
+        let unsaid = KeptFolders("a", files(nil), here: here, disk: disk(150, of: 500))
+        try await unsaid.use([kept("f", 200, files: 100)])
+        #expect(unsaid.isTight, "it may be the large one")
+    }
+
+    @Test func accountsShareTheDiskBudget() async throws {
+        let budget = KeptFolders.Budget(), here = memory()
+        let a = KeptFolders("a", FakeCopies(), here: here, budget: budget, disk: disk(100, of: 200))
+        let b = KeptFolders("b", FakeCopies(), here: here, budget: budget, disk: disk(100, of: 200))
+        try await a.use([kept("same", 50)])
+        try await b.use([kept("same", 50)])
+        #expect(!a.isAsking && b.isAsking)
+        a.forget()
+        try await b.use([kept("same", 50)])
+        #expect(!b.isAsking)
+    }
+
     @Test func whatFitsComesByItself() async throws {
         let copies = FakeCopies(), here = memory()
         let folders = KeptFolders("a", copies, here: here, disk: disk(200, of: 1000))
@@ -239,7 +330,7 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         try await folders.use([kept("f", 60), kept("g", 40)])
         #expect(!folders.needsChoice && here.taken(in: "a") == ["f", "g"] && folders.folders.allSatisfy(\.isTaken))
         #expect(copies.asked == ["refresh", "download f", "download g"])
-        here.tell(["f", "g"], in: "a")
+        here.acknowledge(here.offer(in: "a").receipt, in: "a")
         try await folders.use([kept("f", 60), kept("g", 40)])
         #expect(copies.asked.count == 3, "asked once")
         // Ended elsewhere, and later chosen again.
@@ -291,7 +382,7 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         let folders = KeptFolders("a", copies, here: here, disk: disk(23, of: 100))
         try await folders.use([kept("f", 8, files: 4), kept("g", 1, files: 2)])
         #expect(folders.folders.map(\.present) == [2, 2], "another kept folder counts for itself")
-        #expect(folders.folders.map(\.missing) == [4_000_000_000, 0] && folders.isTight)
+        #expect(folders.folders.map(\.missing) == [8_000_000_000, 0] && folders.isTight)
         #expect(copies.asked == ["refresh"], "both are here already")
         await folders.set(folders.folders[0], false)
         #expect(!folders.isTight && here.declined(in: "a") == ["f"] && copies.ids.count == 6, "the files stay")
@@ -345,7 +436,7 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         let w = try await world(), since = try await cursor(w.server)
         defer { here.forget(place: w.place) }
         try await act(w.driver, "keep", w.folder.id)
-        #expect(here.contains(w.folder.id) && w.copies.asked == ["refresh", "download \(w.folder.id)"])
+        #expect(here.contains(w.folder.id, in: w.place) && w.copies.asked == ["refresh", "download \(w.folder.id)"])
         #expect(try await w.driver.see(w.folder.id).keep == true)
         #expect(try await w.changes(since).map(\.keep) == [true])
         #expect(try await w.server.kept()?.first { $0.item.id == w.folder.id }?.files == 1)
@@ -354,16 +445,16 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         try await act(w.driver, "remove", w.inner.id)
         #expect(try await w.driver.see(w.inner.id).keep == false)
         #expect(try await w.driver.see(w.folder.id).keep == true)
-        #expect(here.contains(w.folder.id) && w.copies.ids == [w.folder.id])
+        #expect(here.contains(w.folder.id, in: w.place) && w.copies.ids == [w.folder.id])
 
         // All of it, also before anything of it has come.
         w.copies.contents.withLock { $0.all = [] }
         try await act(w.driver, "remove", w.folder.id)
         #expect(try await w.driver.see(w.folder.id).keep == nil)
         #expect(try await w.driver.see(w.inner.id).keep == nil)
-        #expect(!here.contains(w.folder.id))
+        #expect(!here.contains(w.folder.id, in: w.place))
         try await act(w.driver, "keep", w.folder.id)
-        #expect(here.contains(w.folder.id))
+        #expect(here.contains(w.folder.id, in: w.place))
         try await act(w.driver, "remove", w.folder.id)
     }
 
@@ -408,7 +499,7 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         #expect(try await w.driver.see(w.folder.id).keep == true, "the other Macs go on")
         await #expect(throws: (any Error).self) { try await act(w.driver, "keep", w.inner.id) }
         try await act(w.driver, "keep", w.folder.id)
-        #expect(here.contains(w.folder.id) && !here.declined(in: w.place).contains(w.folder.id))
+        #expect(here.contains(w.folder.id, in: w.place) && !here.declined(in: w.place).contains(w.folder.id))
         try await act(w.driver, "remove", w.folder.id)
     }
 
@@ -416,7 +507,7 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
 
     /// What the system is told of an item now.
     private func policy(_ w: World, _ id: String) async throws -> NSFileProviderContentPolicy {
-        FileItem(try await w.driver.see(id), here).contentPolicy
+        FileItem(try await w.driver.see(id), here, place: w.place).contentPolicy
     }
 
     @Test func aMacGoesItsOwnWayAndComesBack() async throws {
@@ -429,7 +520,7 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         here.decline([other.folder.id], in: w.place)
         let folders = KeptFolders(w.place, w.copies, here: here, disk: roomy)
         await folders.look(w.server)
-        #expect(folders.isOffered == true && folders.isSynced && here.contains(w.folder.id))
+        #expect(folders.isOffered == true && folders.isSynced && here.contains(w.folder.id, in: w.place))
 
         await folders.sync(false, w.server)
         #expect(folders.problem == nil && here.isApart(w.place) && !folders.needsChoice)
@@ -442,11 +533,11 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
 
         // What is chosen here stays here, and what is chosen elsewhere there.
         try await act(w.driver, "keep", w.folder.id)
-        #expect(here.choices(in: w.place)[w.inner.id] == nil && here.contains(w.folder.id), "about all that is in it")
+        #expect(here.choices(in: w.place)[w.inner.id] == nil && here.contains(w.folder.id, in: w.place), "about all that is in it")
         await folders.look(w.server)
         #expect(folders.folders.first { $0.id == w.folder.id }?.kept.files == 1)
         try await act(w.driver, "keep", w.file.id)
-        #expect(!here.contains(w.file.id), "its folder says so already")
+        #expect(!here.contains(w.file.id, in: w.place), "its folder says so already")
         try await act(w.driver, "remove", w.file.id)
         #expect(here.choices(in: w.place)[w.file.id] == false && !w.copies.ids.contains(w.file.id))
         try await act(w.driver, "keep", other.inner.id)
@@ -456,7 +547,7 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         #expect(theirs.first { $0.item.id == w.folder.id }?.except == [w.inner.id])
         try await shared.keep(w.folder.id, false)
         await folders.look(w.server)
-        #expect(here.contains(w.folder.id))
+        #expect(here.contains(w.folder.id, in: w.place))
 
         // Back again: what either keeps is kept.
         await folders.sync(true, w.server)
@@ -464,7 +555,7 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         let all = try #require(try await w.driver.server().kept())
         #expect(all.first { $0.item.id == w.folder.id }?.except == [w.file.id])
         #expect(all.contains { $0.item.id == other.folder.id })
-        #expect(here.contains(w.folder.id) && !here.contains(other.folder.id), "still not wanted here")
+        #expect(here.contains(w.folder.id, in: w.place) && !here.contains(other.folder.id, in: w.place), "still not wanted here")
         #expect(try await policy(w, w.folder.id) == .downloadEagerlyAndKeepDownloaded)
         for id in [w.folder.id, other.folder.id] { try await shared.keep(id, false) }
     }
@@ -478,7 +569,7 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         await folders.sync(false, w.server)
         let since = try await cursor(w.server)
         try await act(w.driver, "remove", w.folder.id)
-        #expect(!here.contains(w.folder.id) && w.copies.ids.isEmpty)
+        #expect(!here.contains(w.folder.id, in: w.place) && w.copies.ids.isEmpty)
         #expect(try await w.server.kept()?.contains { $0.item.id == w.folder.id } == true)
         #expect(try await w.changes(since).map(\.id).contains(w.folder.id), "the system hears of it")
         #expect(try await policy(w, w.folder.id) == .inherited)
@@ -491,7 +582,7 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         defer { here.forget(place: w.place) }
         // Finder's menu, before the app has heard of it.
         try await act(w.driver, "keep", w.folder.id)
-        #expect(here.isApart(w.place) && here.contains(w.folder.id))
+        #expect(here.isApart(w.place) && here.contains(w.folder.id, in: w.place))
         #expect(try await w.server.kept()?.contains { $0.item.id == w.folder.id } == false)
         try await act(w.driver, "remove", w.inner.id)
         #expect(here.choices(in: w.place) == [w.folder.id: true, w.inner.id: false])
@@ -511,7 +602,7 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         #expect(try await w.changes(since).isEmpty)
         let folders = KeptFolders(w.place, w.copies, disk: { .init(free: 900_000_000_000, total: 1_000_000_000_000) })
         await folders.look(w.server)
-        #expect(folders.folders.first { $0.id == w.folder.id }?.present == 1 && here.contains(w.folder.id))
+        #expect(folders.folders.first { $0.id == w.folder.id }?.present == 1 && here.contains(w.folder.id, in: w.place))
         #expect(w.copies.asked.contains("refresh"))
         #expect(try await w.changes(since).map(\.id) == [w.folder.id])
         since = try await cursor(w.server)

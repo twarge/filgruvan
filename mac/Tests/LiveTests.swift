@@ -394,11 +394,12 @@ import UniformTypeIdentifiers
     @Test func savingBringsBackWhatWasThrownAway() async throws {
         let folder = try await folder()
         let file = try await driver.create(Live.item("a.txt", in: folder), Data("x".utf8)).item
-        _ = try await server.change(folder, Patch(trashed: true))
+        let observed = try await server.item(folder)
+        _ = try await server.change(folder, Patch(base: observed.contentRev, seen: observed.metaRev, trashed: true))
         let saved = try await driver.modify(file, from: file, .contents, Data("y".utf8)).item
         #expect(saved.trashed == nil && saved.parent != folder)
         // In the trash here too, it stays there.
-        var binned = try await server.change(saved.id, Patch(trashed: true))
+        var binned = try await server.change(saved.id, Patch(base: saved.contentRev, seen: saved.metaRev, trashed: true))
         binned.modified += 1
         #expect(try await driver.modify(binned, from: binned, .contents, Data("z".utf8)).item.trashed != nil)
         try await driver.delete(saved.id)
@@ -448,6 +449,29 @@ import UniformTypeIdentifiers
         await #expect(throws: NSFileProviderError(.cannotSynchronize)) { try await driver.modify(file, from: file, .contents) }
         await #expect(throws: NSFileProviderError(.cannotSynchronize)) { try await driver.modify(file, from: file, .contents, at: Live.package()) }
         #expect(try await driver.fetch(file.id).0 == Data("x".utf8))
+    }
+
+    @Test func staleTrashAndRetargetAreRefused() async throws {
+        let folder = try await folder()
+        let old = try await driver.create(Live.item("notes", in: folder), Data("old".utf8)).item
+        let newer = try await driver.modify(old, from: old, .contents, Data("new".utf8)).item
+        var moved = old
+        moved.trashed = 1
+        let trash = moved
+        // The answer has it where it was, with what is new in it.
+        let back = try await driver.modify(trash, from: old, .parentItemIdentifier)
+        #expect(back.item.trashed == nil && back.item.parent == folder && back.item.contentRev == newer.contentRev && back.fetch)
+        #expect(try await server.visible(old.id).contentRev == newer.contentRev)
+        var template = Live.item("latest", in: folder, .link)
+        template.target = "a"
+        let link = try await driver.create(template).item
+        var edit = link
+        edit.target = "b"
+        _ = try await driver.modify(edit, from: link, .contents)
+        edit.target = "c"
+        let stale = edit
+        await #expect(throws: NSFileProviderError(.cannotSynchronize)) { try await driver.modify(stale, from: link, .contents) }
+        #expect(try await server.visible(link.id).target == "b")
     }
 
     @Test func deletingAFolderKeepsWhatOthersPutThere() async throws {

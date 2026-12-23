@@ -134,7 +134,12 @@ pub fn merge(db: &Connection, access: &Access, more: &BTreeMap<String, bool>) ->
         // the next choice up.
         let above = path[..path.len() - 1].iter().rposition(|step| paths.contains_key(&step.id));
         let around = above.is_some_and(|at| either(&path[..=at]));
-        save(db, access, id, Some(either(path)).filter(|keep| *keep != around))?;
+        // Two independent pins can move one inside the other. Preserve
+        // that intent across a merge, even when the parent covers both.
+        let independent = [&access.keeps, more].iter().any(|choices| {
+            choices.get(*id) == Some(&true) && says(choices, &path[..path.len() - 1])
+        });
+        save(db, access, id, Some(either(path)).filter(|keep| *keep != around || independent))?;
     }
     kept(db, &Access::of(db, &access.user)?)
 }
@@ -261,6 +266,39 @@ mod tests {
         w.ann(|db, x| merge(db, x, &own(&[(&b.id, true)]))).unwrap();
         w.ann(|db, x| update(db, x, &b.id, &trashed(false))).unwrap();
         assert_eq!(w.ann(|db, x| item(db, x, &b.id)).unwrap().keep, Some(false));
+    }
+
+    #[test]
+    fn filtered_keep_page_must_not_skip_next_choice() {
+        let w = World::new();
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|n| w.folder(&w.team, n));
+        let since = w.ann(cursor).unwrap();
+        for f in [&a, &b, &c, &d] {
+            w.keep(&w.ann, &f.id, Some(true));
+        }
+        for f in [&a, &b, &c] {
+            w.bob(|db, x| update(db, x, &f.id, &trashed(true))).unwrap();
+        }
+        for limit in [1, 2, 500] {
+            let (changed, deleted) = follow(&w, &w.ann, since.clone(), limit);
+            assert_eq!(changed, [d.id.clone()]);
+            assert_eq!(deleted, [a.id.clone(), b.id.clone(), c.id.clone()]);
+        }
+    }
+
+    #[test]
+    fn independent_pins_survive_nesting_and_rejoining() {
+        let w = World::new();
+        let [parent, child, other] = ["parent", "child", "other"].map(|n| w.folder(&w.own, n));
+        w.keep(&w.ann, &parent.id, Some(true));
+        w.keep(&w.ann, &child.id, Some(true));
+        w.ann(|db, x| update(db, x, &child.id, &into(&parent.id))).unwrap();
+        let since = w.ann(cursor).unwrap();
+        w.ann(|db, x| merge(db, x, &BTreeMap::new())).unwrap();
+        assert_eq!(follow(&w, &w.ann, since, 1), (vec![], vec![]));
+        w.ann(|db, x| merge(db, x, &BTreeMap::from([(other.id, true)]))).unwrap();
+        w.ann(|db, x| update(db, x, &child.id, &into(&w.own))).unwrap();
+        assert_eq!(w.ann(|db, x| item(db, x, &child.id)).unwrap().keep, Some(true));
     }
 
     #[test]
