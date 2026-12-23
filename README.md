@@ -296,3 +296,7 @@ app and File Provider extension in `mac`.
 To run a second development server, choose a separate data directory and
 two consecutive ports. From `server`, run
 `cargo run --example dev -- target/dev-second 8453` to use ports 8453 and 8454.
+
+## License
+
+Filgruvan is available under the [Apache License 2.0](LICENSE).

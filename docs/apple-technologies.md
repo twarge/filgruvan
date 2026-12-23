@@ -311,6 +311,6 @@ Versions read: nextcloud/desktop `d7c9d7e`, nextcloud/ios `77810c0`, ProtonDrive
 3. **Thumbnails:** is it fine that pictures of files stay in a cache on each Mac, also for files never downloaded there?
 4. **An iPhone app:** wanted at all, and for whom? That decides between App Store, private app and TestFlight.
 5. **If so, push:** none, only for one's own servers, or a relay for everyone's?
-6. **Other people's servers:** should others build or use the app? The repository is public but has no licence, so it doesn't say that they may. This also settles 5.
+6. **Other people's servers:** decided. Filgruvan has the Apache License 2.0, so anyone may build it and run it. Without a relay, their copies of an iPhone app would need their own Apple account and key for push.
 7. **Desktop & Documents:** should Filgruvan ever hold them?
 8. **An App ID for test mode**, so that tests in Finder need no click.
