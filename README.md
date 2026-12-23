@@ -385,7 +385,7 @@ The iPhone and iPad app signs in and puts your files in the Files app, where
 there. While the app is closed, no notifications come and changes from other
 devices can take a while to show.
 
-Filgruvan has no full-text search. It runs one server at a time without failover.
+Search looks at names, not at what is in files ([why](docs/content-search.md)). Filgruvan runs one server at a time without failover.
 The activity list records whole downloads and omits individual byte ranges
 requested when a media player seeks through a file.
 
