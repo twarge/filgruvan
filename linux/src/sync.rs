@@ -116,7 +116,8 @@ pub struct Engine {
     /// What can't be sent before something else is done.
     waiting: Vec<PathBuf>,
     /// What someone said about many deletions, for as long as this goes on.
-    may_delete: bool,
+    /// How many files someone has said may be deleted at once.
+    may_delete: usize,
     put_back: bool,
     /// Told how many files are left, now and then.
     pub tell: Box<dyn Fn(usize) + Send>,
@@ -257,7 +258,7 @@ impl Engine {
             later: HashMap::new(),
             outcome: Outcome::default(),
             waiting: vec![],
-            may_delete: false,
+            may_delete: 0,
             put_back: false,
             tell: Box::new(|_| {}),
         }
@@ -268,7 +269,8 @@ impl Engine {
     pub async fn settle(&mut self) -> Result<Outcome> {
         {
             let records = self.work.records();
-            (self.may_delete, self.put_back) = (records.take_request("delete")?, records.take_request("put-back")?);
+            self.may_delete = records.take_request("delete")?.unwrap_or(0);
+            self.put_back = records.take_request("put-back")?.is_some();
         }
         // More rounds than this mean that two are undoing each other's work.
         for _ in 0..500 {
@@ -311,7 +313,19 @@ impl Engine {
             (records.items.clone(), records.synced.clone())
         };
         let seen = seen::look(&self.work.disk, &synced, &items)?;
-        Ok(View::new(seen, items, synced))
+        let mut view = View::new(seen, items, synced);
+        // A folder that was made anew in its old place is known by that from
+        // now on. For files that is noted along with their contents.
+        for node in view.seen.nodes.iter().filter(|node| node.kind.is_folder()) {
+            let Some(id) = node.id.as_ref().filter(|id| view.alive.contains(*id)) else { continue };
+            if !view.synced[id].is_same_one(&node.look) {
+                let mut now = Synced::clone(&view.synced[id]);
+                now.looks(&node.look);
+                self.work.records().note(now.clone())?;
+                view.synced.insert(id.clone(), Arc::new(now));
+            }
+        }
+        Ok(view)
     }
 
     fn again(&mut self, after: Duration) {
@@ -636,7 +650,7 @@ impl Engine {
         let Some(parent) = view.folder_of(at).map(str::to_owned) else {
             return Err(Error::Unfit("Only what is in one of the folders here is synced.".into()));
         };
-        let is_renamed = was.name != name || !is_served_as(&was);
+        let mut is_renamed = was.name != name || !is_served_as(&was);
         let mut patch = json!({});
         if was.parent.as_ref() != Some(&parent) && item.parent.as_ref() != Some(&parent) {
             patch["parent"] = json!(parent);
@@ -647,7 +661,15 @@ impl Engine {
         // It may have come to the same on both sides.
         let is_new = patch.as_object().is_some_and(|patch| !patch.is_empty());
         let item = if is_new {
-            match self.work.server.update(&id, &patch).await {
+            let mut answer = self.work.server.update(&id, &patch).await;
+            if answer.as_ref().is_err_and(|e| e.is("name_taken")) && !is_renamed && item.name != names::composed(&name) {
+                // It was given another name there, which is taken where it
+                // goes. The one that it has here isn't.
+                is_renamed = true;
+                patch["name"] = json!(names::composed(&name));
+                answer = self.work.server.update(&id, &patch).await;
+            }
+            match answer {
                 Err(Error::Refused(r)) if r.code == "name_taken" => {
                     if patch.get("parent").is_none() && item.parent.as_ref() != Some(&parent) {
                         // Someone moved it to where this name is taken. Only
@@ -922,9 +944,16 @@ impl Engine {
             files = 0;
         }
         self.forget(&forget)?;
-        if files >= self.work.settings.many && !self.may_delete {
+        // A yes is for as many as were shown. If it is more by now, that is asked.
+        if files >= self.work.settings.many && files > self.may_delete {
             self.outcome.held = files;
             return Ok(!forget.is_empty());
+        }
+        // This is noted before the server hears of it. After a crash in between,
+        // what is here again could be taken for what is deleted there, and be
+        // removed: a file that was moved over another one, or away and back.
+        for id in delete.iter().flat_map(|id| view.synced_below(id)).filter(|id| missing.contains(id.as_str())) {
+            self.work.records().amend(&id, Synced::let_go)?;
         }
         let mut progress = !forget.is_empty();
         for id in delete {
@@ -1146,6 +1175,12 @@ impl Engine {
                 continue;
             }
             let (path, look, was) = (node.path.clone(), node.look, view.synced[&id].clone());
+            if was.is_let_go() {
+                // It was deleted from here, and has come back since. So it is new.
+                self.forget(&[id])?;
+                progress = true;
+                continue;
+            }
             let done = if node.kind.is_folder() {
                 if node.children.iter().all(|child| removed.contains(child)) {
                     self.work.disk.remove_folder(&path)

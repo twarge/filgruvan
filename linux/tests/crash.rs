@@ -102,6 +102,52 @@ async fn an_answer_that_never_came() {
     assert!(overtaken > 0);
 }
 
+/// What is deleted, and here again after a crash: one was moved over another
+/// and then on, and a file and a folder were moved out and back in. They could
+/// be taken for what the server has just been told to delete.
+#[tokio::test(flavor = "multi_thread")]
+async fn deleted_and_here_again() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    let mut a = world.computer("Ann").await;
+    a.sync_well().await;
+    let outside = a.home.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    for steps in 0.. {
+        let p = |name: &str| format!("run{steps}/{name}");
+        fs::create_dir_all(a.at(&p("in"))).unwrap();
+        fs::create_dir(a.at(&p("folder"))).unwrap();
+        for name in ["in/one", "two", "back", "folder/x"] {
+            a.write(&p(name), p(name));
+        }
+        a.sync_well().await;
+        a.mv(&p("in/one"), &p("two"));
+        fs::rename(a.at(&p("back")), outside.join("back")).unwrap();
+        fs::rename(a.at(&p("folder")), outside.join("folder")).unwrap();
+        let fuse = Fuse::after(steps);
+        a.start(fuse.clone());
+        while let Ok(done) = a.step().await
+            && done.again.is_some_and(|again| again < Duration::from_secs(1))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        a.mv(&p("two"), &p("in/three"));
+        fs::rename(outside.join("back"), a.at(&p("back"))).unwrap();
+        fs::rename(outside.join("folder"), a.at(&p("folder"))).unwrap();
+        a.start(Fuse::default());
+        a.sync_well().await;
+        for (name, text) in [("in/three", "in/one"), ("back", "back"), ("folder/x", "folder/x")] {
+            assert!(a.has(&p(name)), "after {steps} steps {name} is gone: {:?}", a.tree());
+            assert_eq!(a.read(&p(name)), p(text), "after {steps} steps");
+        }
+        assert_eq!(a.tree(), there.tree().await, "after {steps} steps");
+        if !fuse.has_blown() {
+            assert!(steps > 5);
+            break;
+        }
+    }
+}
+
 async fn stopped_at(first: i64) -> i64 {
     let world = World::new().await;
     let there = world.elsewhere("Ann").await;

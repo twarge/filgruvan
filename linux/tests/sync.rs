@@ -182,12 +182,18 @@ async fn many_deletions_wait() {
     assert_eq!(done.held, 25);
     assert!(there.find("all/deep/7").await.is_some());
     assert_eq!(there.read(&there.at("other").await).await, b"changed", "the rest goes on");
-    filer::records::request(&a.records(), "put-back").unwrap();
+    filer::records::request(&a.records(), "put-back", 25).unwrap();
     a.sync_well().await;
     assert_eq!(a.read("all/deep/7"), "x");
     fs::remove_dir_all(a.at("all")).unwrap();
     assert_eq!(a.sync().await.held, 25);
-    filer::records::request(&a.records(), "delete").unwrap();
+    // A yes to 25 isn't one to 26.
+    fs::remove_file(a.at("other")).unwrap();
+    assert_eq!(a.sync().await.held, 26);
+    filer::records::request(&a.records(), "delete", 25).unwrap();
+    assert_eq!(a.sync().await.held, 26);
+    assert!(there.find("all/deep/7").await.is_some());
+    filer::records::request(&a.records(), "delete", 26).unwrap();
     a.sync_well().await;
     assert!(there.find("all").await.is_none());
 }
@@ -529,6 +535,24 @@ async fn follows_into_a_folder_that_has_its_old_name() {
     there.mv("aside", "plan/deep/file").await;
     a.sync_well().await;
     assert_eq!(a.read("plan/deep/file"), "file");
+    assert_eq!(a.tree(), there.tree().await);
+}
+
+/// Moved here, and given another name there that is taken where it goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn keeps_its_name_where_the_new_one_is_taken() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    there.folder("From").await;
+    there.folder("To").await;
+    there.write("plan", "plan").await;
+    there.write("To/new", "another").await;
+    let mut a = world.computer("Ann").await;
+    a.sync_well().await;
+    there.mv("plan", "From/new").await;
+    a.mv("plan", "To/plan");
+    a.sync_well().await;
+    assert_eq!((a.read("To/plan"), a.read("To/new")), ("plan".into(), "another".into()));
     assert_eq!(a.tree(), there.tree().await);
 }
 

@@ -164,8 +164,8 @@ fn answer(what: &str) -> Result<()> {
         println!("Nothing is waiting for an answer now. See: filer status");
     }
     for account in waiting {
-        records::request(&account.records(), what)?;
         let held = account.status().held;
+        records::request(&account.records(), what, held)?;
         println!("{held} files {}.", if what == "delete" { "are being deleted on the server" } else { "are on their way back" });
     }
     run::wake();
@@ -197,7 +197,7 @@ async fn sign_out(address: Option<&str>) -> Result<()> {
         }
     } else {
         // The service is at it.
-        records::request(&account.records(), "leave")?;
+        records::request(&account.records(), "leave", 0)?;
         println!("Sending what is new, and taking the files off this computer…");
         loop {
             run::wake();

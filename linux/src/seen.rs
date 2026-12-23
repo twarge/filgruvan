@@ -223,6 +223,12 @@ pub fn look(disk: &Disk, synced: &AllSynced, items: &Items) -> Result<Seen> {
     for s in synced.values() {
         by_one.entry((s.inode, s.born)).or_default().push(&s.id);
     }
+    // Two can have the same file, when one was moved over another and this
+    // client was stopped before it noted that the first is gone. It belongs to
+    // one that lives, and to the one that had it last. Otherwise it would be
+    // removed along with the other.
+    let lives = |id: &str| items.get(id).is_some_and(|item| item.trashed.is_none());
+    by_one.values_mut().filter(|ids| ids.len() > 1).for_each(|ids| ids.sort_by_key(|id| (!lives(id), -synced[*id].at)));
     let mut places: HashMap<_, Vec<&str>> = HashMap::new();
     for s in synced.values() {
         places.entry((s.parent.as_deref(), s.name.as_str())).or_default().push(&s.id);

@@ -92,6 +92,16 @@ impl Synced {
         self.inode == look.inode && self.born == look.born && self.what() == look.what
     }
 
+    /// It is gone here, and the server is about to be told. After a crash
+    /// nothing on the disk is to be taken for it: that would be removed.
+    pub fn is_let_go(&self) -> bool {
+        self.born == -1
+    }
+
+    pub fn let_go(&mut self) {
+        (self.inode, self.born) = (0, -1);
+    }
+
     pub fn what(&self) -> What {
         match self.kind {
             Kind::File => What::File,
@@ -150,7 +160,7 @@ const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS synced (id TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS uploads (id TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS kept (id TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS requests (what TEXT PRIMARY KEY) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS requests (what TEXT PRIMARY KEY, count INTEGER NOT NULL) WITHOUT ROWID;
 ";
 
 fn text(value: &impl Serialize) -> String {
@@ -337,12 +347,13 @@ impl Records {
         Ok(self.db.query_row("SELECT EXISTS (SELECT 1 FROM requests WHERE what = ?1)", [what], |row| row.get(0))?)
     }
 
-    pub fn take_request(&self, what: &str) -> Result<bool> {
-        Ok(self.db.execute("DELETE FROM requests WHERE what = ?1", [what])? > 0)
+    /// For how many files it was, if it was asked for.
+    pub fn take_request(&self, what: &str) -> Result<Option<usize>> {
+        Ok(self.db.query_row("DELETE FROM requests WHERE what = ?1 RETURNING count", [what], |row| row.get(0)).optional()?)
     }
 }
 
-pub fn request(path: &Path, what: &str) -> Result<()> {
-    connect(path)?.execute("INSERT OR REPLACE INTO requests VALUES (?1)", [what])?;
+pub fn request(path: &Path, what: &str, count: usize) -> Result<()> {
+    connect(path)?.execute("INSERT OR REPLACE INTO requests VALUES (?1, ?2)", (what, count))?;
     Ok(())
 }
