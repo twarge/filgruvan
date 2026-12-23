@@ -101,23 +101,29 @@ private struct DeedRow: View {
                 }
             }
             if deed.versions.count > 1 {
-                DisclosureGroup("Each save", isExpanded: $isOpen) {
+                // A list draws no arrow for a disclosure group inside a row.
+                Button("Each save", systemImage: isOpen ? "chevron.down" : "chevron.right") { isOpen.toggle() }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .font(.callout)
+                if isOpen {
                     ForEach(deed.versions) { version in
                         HStack(spacing: 10) {
                             Text(Deed.time(version.created))
                             Spacer()
                             Kept(version: version, timeline: timeline, preview: $preview)
                         }
+                        .font(.callout)
                     }
                     if deed.lost > 0 {
                         Text(deed.lost == 1 ? "1 earlier save no longer kept" : "\(deed.lost) earlier saves no longer kept")
-                            .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                            .font(.callout).foregroundStyle(.secondary)
                     }
                 }
-                .font(.callout)
             }
         }
         .padding(.vertical, 4)
+        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
     }
 }
 
