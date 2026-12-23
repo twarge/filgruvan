@@ -236,8 +236,8 @@ they need the space. Used on something inside a kept folder, it makes an
 exception for that.
 
 - **Small disks.** If less than 10% of the disk or 20 GB would stay free, a Mac
-  asks first. The account window lists the folders with a switch for each, for
-  this Mac only.
+  asks first. The account window then lists the folders with a switch for each,
+  for this Mac only, and does so for as long as one of them is off.
 - **Time.** macOS decides when to download. It usually starts within a minute or
   two, but can wait longer on a busy Mac. Open the folder to get it at once.
 - **Finder's *Download Now*** gets files for this Mac and keeps nothing.

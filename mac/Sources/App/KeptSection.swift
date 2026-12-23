@@ -1,13 +1,13 @@
 import SwiftUI
 
-/// What stays downloaded, and whether this Mac goes along with it.
+/// What stays downloaded, and whether this Mac goes along with it. Shown only
+/// when there is something to choose: Finder's menu does the rest.
 struct KeptSection: View {
     let sync: Sync
     let title: String
     private var keeping: KeptFolders { sync.keeping }
 
     var body: some View {
-        // Always there, as this is what looks.
         Section {
             if keeping.isAsking {
                 Label("Not all of these fit well on this Mac. Switch on what you want here.", systemImage: "exclamationmark.triangle.fill")
@@ -46,8 +46,6 @@ struct KeptSection: View {
     }
 
     private var footer: String {
-        if let problem = keeping.problem { return problem }
-        if keeping.folders.isEmpty { return "Choose Keep Downloaded in Finder’s menu for a folder, and it comes to all your Macs." }
-        return "macOS downloads these when it finds the time. What you switch off stays until the space is needed."
+        keeping.problem ?? "macOS downloads these when it finds the time. What you switch off stays until the space is needed."
     }
 }

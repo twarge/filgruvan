@@ -170,8 +170,9 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
     @Test func whatFitsComesByItself() async throws {
         let copies = FakeCopies(), here = memory()
         let folders = KeptFolders("a", copies, here: here, disk: disk(200, of: 1000))
+        #expect(!folders.needsChoice, "nothing is kept yet")
         try await folders.use([kept("f", 60), kept("g", 40)])
-        #expect(!folders.isAsking && here.taken(in: "a") == ["f", "g"] && folders.folders.allSatisfy(\.isTaken))
+        #expect(!folders.needsChoice && here.taken(in: "a") == ["f", "g"] && folders.folders.allSatisfy(\.isTaken))
         #expect(copies.asked == ["refresh", "download f", "download g"])
         here.tell(["f", "g"], in: "a")
         try await folders.use([kept("f", 60), kept("g", 40)])
@@ -186,7 +187,7 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
             let copies = FakeCopies(), here = memory()
             let folders = KeptFolders("a", copies, here: here, disk: disk(free, of: total))
             try await folders.use([kept("f", 60), kept("g", 40)])
-            #expect(folders.isAsking && here.taken(in: "a").isEmpty && copies.asked.isEmpty)
+            #expect(folders.isAsking && folders.needsChoice && here.taken(in: "a").isEmpty && copies.asked.isEmpty)
             try await folders.use([kept("f", 60), kept("g", 40)])
             #expect(folders.isAsking, "until someone answers")
             await folders.set(folders.folders[1], true)
@@ -194,6 +195,7 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
             #expect(copies.asked == ["refresh", "download g"])
             try await folders.use([kept("f", 60), kept("g", 40)])
             #expect(!folders.isAsking && folders.folders.map(\.isTaken) == [false, true])
+            #expect(folders.needsChoice, "to switch the other on after all")
         }
         let folders = KeptFolders("a", FakeCopies(), here: memory(), disk: { nil })
         try await folders.use([kept("f", 1)])

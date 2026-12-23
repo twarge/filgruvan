@@ -35,6 +35,9 @@ final class KeptFolders {
     /// Whether there are folders that don't fit well, and nobody has said yet
     /// what to do.
     private(set) var isAsking = false
+    /// Whether this Mac doesn't go along with all of them, or may not. Only then
+    /// is there anything to choose here.
+    var needsChoice: Bool { isAsking || folders.contains { !$0.isTaken } }
     private(set) var disk: Disk?
     private(set) var problem: String?
     private let place: String

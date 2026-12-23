@@ -98,9 +98,13 @@ final class Servers {
                 return wasGone
             }
             let places = try await finder.places()
-            let account = new.settled(among: all.map(\.account), places)
+            // What the server ended and nothing is left of makes way for the
+            // same person, who would look like someone else beside it.
+            let old = all.filter { $0.isGone && $0.account.seemsSame(as: new) }.map(\.id)
+            let account = new.settled(among: all.filter { !old.contains($0.id) }.map(\.account), places)
             let sync = Sync(account, finder: finder, store: store)
             try await sync.begin()
+            all.removeAll { old.contains($0.id) }
             insert([sync])
             return true
         } catch {

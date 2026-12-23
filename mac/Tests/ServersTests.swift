@@ -188,6 +188,41 @@ final class MemoryStore: AccountStore {
         for sync in servers.all { await sync.stop() }
     }
 
+    /// Everyone has another ID there. No one else has come, so no name has to
+    /// say whose the place is.
+    @Test func aServerSetUpAnewIsNotSharedWithOneself() async throws {
+        func someone(_ id: String, _ name: String, _ email: String) -> Account {
+            Account(address: URL(string: "https://files.example.invalid")!, token: id, user: .init(id: id, name: name, email: email))
+        }
+        let (store, finder) = (MemoryStore(), FakeFinder())
+        let servers = Servers(finder: finder, store: store)
+        try await servers.use(someone("before", "Ann Berg", "ann@example.com"))
+        // As when the server ends the session: it stays in the list.
+        let before = servers.all[0]
+        try await before.signOut()
+        #expect(before.isGone && servers.all.count == 1)
+
+        // If it can't be used, the old one is still there to sign in to.
+        finder.failing = ["add"]
+        await #expect(throws: (any Error).self) { try await servers.use(someone("after", "Ann Berg", "Ann@Example.com")) }
+        #expect(servers.all.map(\.id) == [before.id])
+        finder.failing = []
+
+        #expect(try await servers.use(someone("after", "Ann Berg", "Ann@Example.com")))
+        #expect(servers.all.map(\.account.name) == ["Example"] && servers.all[0].account.user.id == "after")
+        #expect(finder.known.map(\.name) == ["Example"] && servers.ownName(of: servers.all[0]) == "Example")
+
+        // Someone else is, also where the first was signed out.
+        try await servers.all[0].signOut()
+        try await servers.use(someone("bob", "Bob Lind", "bob@example.com"))
+        #expect(servers.all.map(\.account.name) == ["Example", "Example (Bob Lind)"])
+
+        // One still in use never makes way, whatever its address says.
+        try await servers.use(someone("double", "Bob Lind", "bob@example.com"))
+        #expect(servers.all.count == 3 && servers.all.contains { $0.account.user.id == "bob" })
+        for sync in servers.all { await sync.stop() }
+    }
+
     @Test func aFailedWriteChangesNothing() async throws {
         let (store, finder) = (MemoryStore([Keychain.old: Self.old]), FakeFinder())
         let servers = Servers(finder: finder, store: store)

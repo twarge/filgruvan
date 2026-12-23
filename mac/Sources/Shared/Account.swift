@@ -50,6 +50,12 @@ struct Account: Codable, Sendable, Equatable {
     /// server restored from another's backup has the same ones.
     func isSame(as other: Account) -> Bool { origin == other.origin && user.id == other.user.id }
 
+    /// The same person as far as anyone can tell, though perhaps with another
+    /// ID: a server that was set up anew gives everyone a new one.
+    func seemsSame(as other: Account) -> Bool {
+        origin == other.origin && !user.email.isEmpty && user.email.caseInsensitiveCompare(other.user.email) == .orderedSame
+    }
+
     /// A place's identifier, which only this person on this server has. Made
     /// from the two, it is found again should the keychain forget it.
     var ownPlace: String {
