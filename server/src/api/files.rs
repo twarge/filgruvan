@@ -269,7 +269,8 @@ struct TimelineQuery {
 async fn timeline(
     State(app): State<App>, session: Session, Path(id): Path<String>, Query(q): Query<TimelineQuery>,
 ) -> Result<Json<Timeline>> {
-    with_access(&app, &session, move |db, a| timeline::timeline(db, a, &id, q.before, 200)).await.map(Json)
+    let full = app.config.full_timelines;
+    with_access(&app, &session, move |db, a| timeline::timeline(db, a, &id, q.before, 200, full)).await.map(Json)
 }
 
 async fn versions(State(app): State<App>, session: Session, Path(id): Path<String>) -> Result<Json<Vec<Version>>> {

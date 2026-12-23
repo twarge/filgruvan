@@ -25,6 +25,9 @@ pub struct Config {
     /// Refuse to start on Linux unless OpenSSL is in FIPS mode.
     #[serde(default = "yes")]
     pub require_fips: bool,
+    /// Timelines also tell what happened to a file where its reader can't see.
+    #[serde(default)]
+    pub full_timelines: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -134,7 +137,7 @@ mod tests {
     #[test]
     fn the_example_is_a_good_start() {
         let config = Config::load(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/filgruvan.example.toml"))).unwrap();
-        assert!(config.require_fips && config.tls.is_some() && config.is_https());
+        assert!(config.require_fips && config.tls.is_some() && config.is_https() && !config.full_timelines);
         // It says that these are what they are anyway.
         assert_eq!(format!("{:?}", config.retention), format!("{:?}", Retention::default()));
     }

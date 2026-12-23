@@ -5,7 +5,8 @@
 //! fill it, one person's saves in one sitting are one line.
 //!
 //! Whoever sees a file sees all changes of its contents, as they see its
-//! versions. The rest only shows if it happened where they can see it.
+//! versions. The rest only shows if it happened where they can see it, unless
+//! the server is set to tell all (`full_timelines`).
 
 use super::*;
 
@@ -160,7 +161,11 @@ fn name_of(db: &Connection, access: &Access, id: Option<&String>) -> Result<Opti
     }
 }
 
-pub fn timeline(db: &Connection, access: &Access, id: &str, before: Option<i64>, limit: usize) -> Result<Timeline> {
+/// `full` also tells of what happened out of this person's sight, but still
+/// names no folders there.
+pub fn timeline(
+    db: &Connection, access: &Access, id: &str, before: Option<i64>, limit: usize, full: bool,
+) -> Result<Timeline> {
     if !matches!(item(db, access, id)?.kind, Kind::File | Kind::Package) {
         return Err(Error::Invalid("Only a file has a timeline.".into()));
     }
@@ -184,7 +189,7 @@ pub fn timeline(db: &Connection, access: &Access, id: &str, before: Option<i64>,
         if let Some(folder) = &folder {
             let to = name_of(db, access, Some(folder))?;
             let from = if line.what == "moved" { name_of(db, access, other.as_ref())? } else { None };
-            if to.is_none() && from.is_none() && !zone.is_some_and(|zone| access.sees(&zone)) {
+            if !full && to.is_none() && from.is_none() && !zone.is_some_and(|zone| access.sees(&zone)) {
                 continue;
             }
             match &*line.what {
@@ -220,7 +225,7 @@ mod tests {
     use super::*;
 
     fn seen(w: &World, user: &User, file: &Item) -> Vec<Line> {
-        w.as_user(user, |db, a| timeline(db, a, &file.id, None, 100)).unwrap().lines
+        w.as_user(user, |db, a| timeline(db, a, &file.id, None, 100, false)).unwrap().lines
     }
 
     /// Each line in a few words, the oldest first.
@@ -309,7 +314,7 @@ mod tests {
         save(&w, &w.ann, &file, 10); // The same contents.
         change(&w, &w.ann, &d, named("e"));
         assert_eq!(told(&w, &w.ann, &file), ["Ann made"]);
-        assert!(matches!(w.ann(|db, a| timeline(db, a, &d.id, None, 9)), Err(Error::Invalid(_))));
+        assert!(matches!(w.ann(|db, a| timeline(db, a, &d.id, None, 9, false)), Err(Error::Invalid(_))));
         let count = |tx: &rusqlite::Transaction| Ok(tx.query_row("SELECT count(*) FROM timeline", (), |r| r.get::<_, i64>(0))?);
         assert_eq!(w.db.run_blocking(count).unwrap(), 1, "nothing of folders");
         // It goes with the file.
@@ -354,7 +359,7 @@ mod tests {
         }
         let (mut all, mut before) = (vec![], None);
         for expected in [4, 2] {
-            let page = w.ann(|db, a| timeline(db, a, &file.id, before, 4)).unwrap();
+            let page = w.ann(|db, a| timeline(db, a, &file.id, before, 4, false)).unwrap();
             assert_eq!((page.lines.len(), page.next.is_some(), page.complete_since), (expected, expected == 4, None));
             before = page.next;
             all.extend(page.lines.into_iter().map(|line| line.id));
@@ -394,7 +399,7 @@ mod tests {
         change(&w, &w.ann, &file, trashed(false));
         save(&w, &w.ann, &file, 11);
         change(&w, &w.ann, &inside, named("y"));
-        let ask = |file: &Item| w.bob(|db, a| timeline(db, a, &file.id, None, 9));
+        let ask = |file: &Item| w.bob(|db, a| timeline(db, a, &file.id, None, 9, false));
         assert!(not_found(ask(&file)) && not_found(ask(&inside)));
         // Shared later, to view: with what happened in it before, as with versions.
         share(&w, &plans, Some(Role::Viewer));
@@ -408,6 +413,12 @@ mod tests {
         assert!(not_found(ask(&file)));
         change(&w, &w.ann, &file, named("Secret"));
         change(&w, &w.ann, &file, Patch { name: Some("Outlook".into()), ..into(&plans.id) });
+        // Unless the server tells all, but it never names a folder he can't see.
+        let full = w.as_user(&w.bob, |db, a| timeline(db, a, &file.id, None, 100, true)).unwrap().lines;
+        let named: Vec<_> = full.iter().rev().filter_map(|l| Some((&*l.what, l.was.as_deref()?, l.name.as_deref()?))).collect();
+        assert_eq!(named[0], ("renamed", "Layoffs", "Outlook"));
+        assert_eq!(full.len(), seen(&w, &w.ann, &file).len());
+        assert!(full.iter().any(|l| l.what == "trashed") && !format!("{full:?}").contains("Private"));
         let bobs = told(&w, &w.bob, &file);
         assert_eq!(bobs[2..], ["Ann moved to Plans", "Ann renamed Outlook", "Ann moved from Plans", "Ann moved to Plans", "Ann renamed Secret"]);
         share(&w, &plans, None);
@@ -458,7 +469,7 @@ mod tests {
         let w = World { db: db::Db::open(&w.dir.path().join("db"), None).unwrap(), ..w };
         let left = "someone who has left";
         assert_eq!(told(&w, &w.ann, &file), ["? renamed a", "? moved from Team to d", "? trashed", "? back", &format!("{left} saved x3")]);
-        let page = w.ann(|db, a| timeline(db, a, &file.id, None, 9)).unwrap();
+        let page = w.ann(|db, a| timeline(db, a, &file.id, None, 9, false)).unwrap();
         assert!(page.complete_since.is_some_and(|since| since >= before));
         assert_eq!(page.lines[0].versions.iter().map(|v| v.size).collect::<Vec<_>>(), [13, 12, 11]);
         assert_eq!(told(&w, &w.ann, &gone), ["Ann made", "? renamed s", "? moved from p to Team", &format!("{left} trashed")]);
@@ -466,7 +477,7 @@ mod tests {
         change(&w, &w.ann, &file, named("c"));
         assert_eq!(told(&w, &w.ann, &file).last().unwrap(), "Ann renamed b");
         let new = w.file(&w.own, "new");
-        assert_eq!(w.ann(|db, a| timeline(db, a, &new.id, None, 9)).unwrap().complete_since, None);
+        assert_eq!(w.ann(|db, a| timeline(db, a, &new.id, None, 9, false)).unwrap().complete_since, None);
         // Opening it again adds nothing.
         db::Db::open(&w.dir.path().join("db"), None).unwrap();
         assert_eq!(told(&w, &w.ann, &file).len(), 6);

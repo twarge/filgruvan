@@ -218,6 +218,11 @@ stays complete for as long as the file exists, also after old versions are
 gone. For files older than this feature, it shows what the server still knew
 when it was updated, and says since when it is complete.
 
+In a shared file's timeline, people don't see renames, moves and trips to the
+Trash that happened where they can't see, as before it was shared. Set
+`full_timelines = true` in `filgruvan.toml` and restart the server to show
+them to everyone who sees the file.
+
 The times are the server's. Where the file has a clearly different date of its
 own, as after working offline, you see that too. For a package, the list
 doesn't say which files inside changed.
