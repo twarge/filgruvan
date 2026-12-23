@@ -268,6 +268,13 @@ CREATE TRIGGER IF NOT EXISTS picture_dropped AFTER DELETE ON pictures BEGIN
 END;
 ";
 
+/// All that a search by name reads, see `model::search`. Like the pictures, it
+/// needs no version of its own.
+const NAMES: &str = "
+CREATE INDEX IF NOT EXISTS nodes_by_name ON nodes(zone, modified_at, name_key, id)
+    WHERE parent IS NOT NULL AND trashed_at IS NULL;
+";
+
 /// Goes up with each change of the tables that needs one. The server only
 /// opens its own.
 const VERSION: i64 = 1;
@@ -309,6 +316,7 @@ impl Db {
             let seq = if version == VERSION { seq(&connection)? } else { -1 };
             if seq >= 0 {
                 connection.execute_batch(PICTURES)?;
+                connection.execute_batch(NAMES)?;
             }
             Ok::<_, rusqlite::Error>((connection, seq))
         };
@@ -417,21 +425,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_from_before_there_were_pictures_gets_a_place_for_them() {
+    fn an_older_one_gets_what_was_added_since() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("filgruvan.db");
         let count = |db: &Db| db.run_blocking(|tx| Ok(tx.query_row("SELECT count(*) FROM pictures", (), |r| r.get::<_, i64>(0))?));
         let db = Db::open(&path, Some("store")).unwrap();
         db.run_blocking(|tx| {
             set_meta(tx, "kept", "as it was")?;
-            Ok(tx.execute_batch("DROP TABLE pictures")?)
+            Ok(tx.execute_batch("DROP TABLE pictures; DROP INDEX nodes_by_name")?)
         })
         .unwrap();
-        assert!(count(&db).is_err());
+        let indexed = |db: &Db| db.run_blocking(|tx| Ok(tx.prepare("SELECT id FROM nodes INDEXED BY nodes_by_name WHERE parent IS NOT NULL AND trashed_at IS NULL").is_ok())).unwrap();
+        assert!(count(&db).is_err() && !indexed(&db));
         drop(db);
         for _ in 0..2 {
             let db = Db::open(&path, None).unwrap();
-            assert_eq!(count(&db).unwrap(), 0);
+            assert!(count(&db).unwrap() == 0 && indexed(&db));
             assert_eq!(db.run_blocking(|tx| Ok(meta(tx, "kept")?)).unwrap().as_deref(), Some("as it was"));
         }
     }

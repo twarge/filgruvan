@@ -18,7 +18,7 @@ files on a UniFi NAS.
 - **Share** any folder with people or groups, to view or to edit. It appears
   beside *My Files* in their Finder and stays shared when someone renames it.
 - **Siri and Shortcuts** find a file by name, open it and copy its link.
-- **On the web**, browse, upload, preview, share and restore files. Admins
+- **On the web**, search as you type, browse, upload, preview, share and restore files. Admins
   can manage users, groups, shared folders and spaces, quotas and devices,
   review activity and check storage, encryption and backups.
 - **Sign in** with a passkey through [Pocket ID](https://pocket-id.org).
