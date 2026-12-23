@@ -1,0 +1,480 @@
+//! Both sides, and all that can happen on them.
+
+mod common;
+
+use common::{Computer, Elsewhere, World};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+use url::Url;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn goes_both_ways() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    there.folder("Trip").await;
+    there.write("Trip/plan.txt", "by train").await;
+    there.write("empty", "").await;
+    let mut a = world.computer("Ann").await;
+    a.sync_well().await;
+    assert_eq!(a.read("Trip/plan.txt"), "by train");
+    assert_eq!(a.read("empty"), "");
+
+    fs::create_dir_all(a.at("Work/2026/empty")).unwrap();
+    a.write("Work/2026/notes.md", "# Notes");
+    a.write("Trip/plan.txt", "by boat");
+    std::os::unix::fs::symlink("../elsewhere", a.at("Work/way")).unwrap();
+    a.write("run.sh", "#!/bin/sh");
+    fs::set_permissions(a.at("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let large: Vec<u8> = (0..9_500_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    a.write("large.bin", &large);
+    a.sync_well().await;
+    assert_eq!(a.tree(), there.tree().await);
+    assert!(there.at("run.sh").await.executable);
+
+    // A second computer gets the same, and what is done there comes here.
+    let mut b = world.computer("Ann").await;
+    b.sync_well().await;
+    assert_eq!(b.tree(), a.tree());
+    assert_eq!(fs::metadata(b.at("run.sh")).unwrap().permissions().mode() & 0o111, 0o111);
+    let modified = |c: &Computer| fs::metadata(c.at("large.bin")).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
+    assert_eq!(modified(&a).as_millis(), modified(&b).as_millis());
+    b.write("Work/2026/notes.md", "# More notes");
+    b.mv("Work", "Job");
+    fs::remove_file(b.at("large.bin")).unwrap();
+    fs::remove_dir_all(b.at("Trip")).unwrap();
+    fs::remove_file(b.at("Job/way")).unwrap();
+    std::os::unix::fs::symlink("other", b.at("Job/way")).unwrap();
+    fs::set_permissions(b.at("run.sh"), fs::Permissions::from_mode(0o644)).unwrap();
+    b.sync_well().await;
+    a.sync_well().await;
+    assert_eq!(a.tree(), b.tree());
+    assert_eq!(a.tree(), there.tree().await);
+    assert_eq!(a.read("Job/2026/notes.md"), "# More notes");
+    assert!(!a.has("Trip") && !a.has("Work") && !a.has("large.bin"));
+    assert_eq!(fs::metadata(a.at("run.sh")).unwrap().permissions().mode() & 0o111, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_moved_file_stays_the_same_item() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    let mut a = world.computer("Ann").await;
+    a.sync_well().await;
+    for name in ["one", "two", "three"] {
+        a.write(name, name);
+    }
+    fs::create_dir(a.at("in")).unwrap();
+    a.sync_well().await;
+    let ids = [there.at("one").await.id, there.at("two").await.id, there.at("three").await.id, there.at("in").await.id];
+    // Names go around, and one moves into a folder that is new and moved.
+    a.mv("one", "t");
+    a.mv("two", "one");
+    a.mv("three", "two");
+    a.mv("t", "three");
+    a.mv("in", "out");
+    fs::create_dir(a.at("in")).unwrap();
+    a.mv("out", "in/deep");
+    a.mv("one", "in/deep/one");
+    a.sync_well().await;
+    assert_eq!(a.tree(), there.tree().await);
+    assert_eq!(there.at("three").await.id, ids[0]);
+    assert_eq!(there.at("in/deep/one").await.id, ids[1]);
+    assert_eq!(there.at("two").await.id, ids[2]);
+    assert_eq!(there.at("in/deep").await.id, ids[3]);
+    // The same the other way.
+    let mut b = world.computer("Ann").await;
+    b.sync_well().await;
+    let inode = |c: &Computer, path: &str| std::os::unix::fs::MetadataExt::ino(&fs::metadata(c.at(path)).unwrap());
+    let before = [inode(&b, "two"), inode(&b, "three")];
+    there.mv("two", "t").await;
+    there.mv("three", "two").await;
+    there.mv("t", "three").await;
+    there.mv("in/deep", "deep").await;
+    there.mv("in", "deep/in").await;
+    b.sync_well().await;
+    assert_eq!([inode(&b, "three"), inode(&b, "two")], before);
+    assert_eq!(b.tree(), there.tree().await);
+    a.sync_well().await;
+    assert_eq!(a.tree(), b.tree());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conflict_keeps_both() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    let mut a = world.computer("Ann").await;
+    a.sync_well().await;
+    a.write("plan.txt", "first");
+    a.write("same.txt", "first");
+    a.sync_well().await;
+    a.write("plan.txt", "from here");
+    there.write("plan.txt", "from there").await;
+    a.write("same.txt", "the same");
+    there.write("same.txt", "the same").await;
+    // Made on both sides.
+    a.write("new.txt", "new here");
+    there.write("new.txt", "new there").await;
+    a.write("twin.txt", "twin");
+    there.write("twin.txt", "twin").await;
+    fs::create_dir(a.at("both")).unwrap();
+    a.write("both/here", "h");
+    there.folder("both").await;
+    there.write("both/there", "t").await;
+    a.sync_well().await;
+    assert_eq!(a.read("plan.txt"), "from there");
+    assert_eq!(a.read("new.txt"), "new there");
+    let day = jiff::Zoned::now().date();
+    assert_eq!(a.read(&format!("plan (Ann’s conflicted copy {day}).txt")), "from here");
+    assert_eq!(a.read(&format!("new (Ann’s conflicted copy {day}).txt")), "new here");
+    assert_eq!(a.tree().len(), 9, "{:?}", a.tree());
+    assert_eq!(a.tree(), there.tree().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_beats_a_deletion() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    let mut a = world.computer("Ann").await;
+    a.sync_well().await;
+    for folder in ["x", "y", "z"] {
+        fs::create_dir_all(a.at(folder).join("sub")).unwrap();
+        a.write(&format!("{folder}/1"), "1");
+        a.write(&format!("{folder}/sub/2"), "2");
+    }
+    a.write("top", "1");
+    a.sync_well().await;
+    // Deleted there, changed here.
+    there.remove("x").await;
+    there.remove("top").await;
+    a.write("x/sub/2", "changed");
+    a.write("x/sub/new", "new");
+    a.write("top", "changed");
+    // Deleted here, changed there.
+    fs::remove_dir_all(a.at("y")).unwrap();
+    there.write("y/sub/2", "changed").await;
+    there.write("y/sub/new", "new").await;
+    // Deleted there, and not changed.
+    there.remove("z").await;
+    a.sync_well().await;
+    let tree: Vec<_> = a.tree().into_iter().map(|(path, text)| format!("{path}={text}")).collect();
+    let expected = [
+        "top=changed", "x=/", "x/sub=/", "x/sub/2=changed", "x/sub/new=new", "y=/", "y/sub=/", "y/sub/2=changed", "y/sub/new=new",
+    ];
+    assert_eq!(tree, expected);
+    assert_eq!(a.tree(), there.tree().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_deletions_wait() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    let mut a = world.computer("Ann").await;
+    a.sync_well().await;
+    fs::create_dir_all(a.at("all/deep")).unwrap();
+    for n in 0..25 {
+        a.write(&format!("all/deep/{n}"), "x");
+    }
+    a.write("other", "x");
+    a.sync_well().await;
+    fs::remove_dir_all(a.at("all")).unwrap();
+    a.write("other", "changed");
+    let done = a.sync().await;
+    assert_eq!(done.held, 25);
+    assert!(there.find("all/deep/7").await.is_some());
+    assert_eq!(there.read(&there.at("other").await).await, b"changed", "the rest goes on");
+    filer::records::request(&a.records(), "put-back").unwrap();
+    a.sync_well().await;
+    assert_eq!(a.read("all/deep/7"), "x");
+    fs::remove_dir_all(a.at("all")).unwrap();
+    assert_eq!(a.sync().await.held, 25);
+    filer::records::request(&a.records(), "delete").unwrap();
+    a.sync_well().await;
+    assert!(there.find("all").await.is_none());
+}
+
+/// The worst that could happen: everything seems to be gone, and isn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_folder_deletes_nothing() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    let mut a = world.computer("Ann").await;
+    a.sync_well().await;
+    fs::create_dir(a.at("in")).unwrap();
+    a.write("in/1", "1");
+    a.write("2", "2");
+    a.sync_well().await;
+    let (root, away) = (a.home.path().join("Filer"), a.home.path().join("away"));
+    fs::rename(&root, &away).unwrap();
+    assert!(a.step().await.is_err());
+    // An empty one in its place, as when a disk isn't mounted.
+    fs::create_dir(&root).unwrap();
+    assert!(a.step().await.is_err());
+    fs::remove_dir(&root).unwrap();
+    fs::rename(&away, &root).unwrap();
+    // A folder that can't be read. The administrator can read everything.
+    fs::set_permissions(a.at("in"), fs::Permissions::from_mode(0)).unwrap();
+    if fs::read_dir(a.at("in")).is_err() {
+        let done = a.sync().await;
+        assert_eq!(done.problems.len(), 1, "{done:?}");
+    }
+    fs::set_permissions(a.at("in"), fs::Permissions::from_mode(0o755)).unwrap();
+    a.sync_well().await;
+    // The whole space. It can't be deleted, so it comes back.
+    fs::remove_dir_all(a.at("")).unwrap();
+    a.sync_well().await;
+    assert_eq!(a.tree().len(), 3);
+    assert_eq!(a.tree(), there.tree().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn saves_as_programs_do_them() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    let mut a = world.computer("Ann").await;
+    a.sync_well().await;
+    a.write("doc", "1");
+    a.sync_well().await;
+    let id = there.at("doc").await.id;
+    // To a new file that takes the place of the old one.
+    a.write(".doc.swp", "x");
+    a.write("doc.tmp", "2");
+    a.mv("doc.tmp", "doc");
+    a.sync_well().await;
+    // The old one is moved away, and then deleted.
+    a.mv("doc", "doc~");
+    a.write("doc", "3");
+    fs::remove_file(a.at("doc~")).unwrap();
+    a.sync_well().await;
+    // It is gone for a moment.
+    fs::remove_file(a.at("doc")).unwrap();
+    a.step().await.unwrap();
+    a.write("doc", "4");
+    a.sync_well().await;
+    // Changed without a trace in its size or time.
+    let time = fs::metadata(a.at("doc")).unwrap().modified().unwrap();
+    a.write("doc", "5");
+    fs::File::options().write(true).open(a.at("doc")).unwrap().set_modified(time).unwrap();
+    a.sync_well().await;
+    let item = there.at("doc").await;
+    assert_eq!((&item.id, there.read(&item).await), (&id, b"5".to_vec()));
+    assert_eq!(there.tree().await.len(), 1, "what only an editor needs stays here");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_that_differ_only_here() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    let mut a = world.computer("Ann").await;
+    a.sync_well().await;
+    if cfg!(target_os = "linux") {
+        a.write("Readme", "1");
+        a.sync_well().await;
+        a.write("README", "2");
+        let done = a.sync().await;
+        assert_eq!((done.problems.len(), done.problems[0].path.as_str()), (1, "My Files/README"));
+        assert_eq!(there.tree().await.len(), 1);
+        fs::remove_file(a.at("Readme")).unwrap();
+        a.sync_well().await;
+        assert_eq!(there.read(&there.at("README").await).await, b"2");
+        // The other form of the same letter.
+        a.write("cafe\u{301}", "3");
+        a.sync_well().await;
+        assert_eq!(there.read(&there.at("caf\u{e9}").await).await, b"3");
+        a.write("cafe\u{301}", "4");
+        a.sync_well().await;
+        assert!(a.has("cafe\u{301}") && !a.has("caf\u{e9}"));
+        // Not text at all.
+        use std::os::unix::ffi::OsStrExt;
+        fs::write(a.at("").join(std::ffi::OsStr::from_bytes(b"\xff\xfe")), "x").unwrap();
+        assert_eq!(a.sync().await.problems.len(), 1);
+        fs::remove_file(a.at("").join(std::ffi::OsStr::from_bytes(b"\xff\xfe"))).unwrap();
+        // Longer than a disk here can have it.
+        there.write(&format!("{}.txt", "日".repeat(200)), "long").await;
+        a.sync_well().await;
+        let name = a.tree().into_keys().find(|name| name.starts_with('日')).unwrap();
+        a.write(&name, "longer");
+        a.sync_well().await;
+        assert_eq!(there.read(&there.at(&format!("{}.txt", "日".repeat(200))).await).await, b"longer");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_may_only_be_viewed() {
+    let world = World::new().await;
+    let ann = world.elsewhere("Ann").await;
+    ann.folder("Shared").await;
+    ann.write("Shared/a", "hers").await;
+    let folder = ann.at("Shared").await.id;
+    let share = |role: Option<&'static str>| {
+        let (server, folder) = (ann.server.clone(), folder.clone());
+        async move {
+            let people: serde_json::Value = server.get("/api/people", &[("q", "Bob")]).await.unwrap();
+            let mut to = people[0].clone();
+            to["role"] = serde_json::json!(role);
+            server.call::<serde_json::Value>(hyper::Method::PUT, &format!("/api/items/{folder}/sharing"), &to).await.unwrap();
+        }
+    };
+    let mut b = world.computer("Bob").await;
+    b.sync_well().await;
+    share(Some("viewer")).await;
+    b.sync_well().await;
+    let at = |b: &Computer, path: &str| b.home.path().join("Filer/Shared").join(path);
+    assert_eq!(fs::read(at(&b, "a")).unwrap(), b"hers");
+    assert_eq!(fs::metadata(at(&b, "a")).unwrap().permissions().mode() & 0o222, 0);
+    // Changed all the same: it goes where it is his.
+    fs::remove_file(at(&b, "a")).unwrap();
+    fs::write(at(&b, "a"), "his").unwrap();
+    b.sync_well().await;
+    assert_eq!(fs::read(at(&b, "a")).unwrap(), b"hers");
+    assert_eq!(b.read("Recovered/a"), "his");
+    // Deleted or moved: it comes back.
+    fs::remove_file(at(&b, "a")).unwrap();
+    b.sync_well().await;
+    assert_eq!(fs::read(at(&b, "a")).unwrap(), b"hers");
+    fs::rename(at(&b, "a"), b.at("mine")).unwrap();
+    b.sync_well().await;
+    assert_eq!((fs::read(at(&b, "a")).unwrap(), b.read("mine")), (b"hers".to_vec(), "hers".to_owned()));
+    share(Some("editor")).await;
+    b.sync_well().await;
+    fs::write(at(&b, "a"), "both").unwrap();
+    fs::write(at(&b, "b"), "new").unwrap();
+    b.sync_well().await;
+    assert_eq!(ann.read(&ann.at("Shared/a").await).await, b"both");
+    // Shared no more. What he had not sent stays with him.
+    fs::write(at(&b, "b"), "unsent").unwrap();
+    share(None).await;
+    b.sync_well().await;
+    assert!(!b.home.path().join("Filer/Shared").exists());
+    assert_eq!(b.read("Recovered/Shared/b"), "unsent");
+    assert!(!b.has("Recovered/Shared/a"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn packages_change_as_a_whole() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    let (mut a, mut b) = (world.computer("Ann").await, world.computer("Ann").await);
+    a.sync_well().await;
+    b.sync_well().await;
+    fs::create_dir_all(a.at("Talk.key/Data")).unwrap();
+    a.write("Talk.key/index", "1");
+    a.write("Talk.key/Data/picture", vec![7; 5_000_000]);
+    a.sync_well().await;
+    assert_eq!(there.at("Talk.key").await.kind, filer::item::Kind::Package);
+    b.sync_well().await;
+    assert_eq!(b.read("Talk.key/index"), "1");
+    assert_eq!(b.read("Talk.key/Data/picture"), a.read("Talk.key/Data/picture"));
+    b.write("Talk.key/index", "2");
+    fs::create_dir(b.at("Talk.key/New")).unwrap();
+    b.sync_well().await;
+    a.sync_well().await;
+    assert_eq!(a.read("Talk.key/index"), "2");
+    assert!(a.at("Talk.key/New").is_dir());
+    // On both sides at once.
+    a.write("Talk.key/index", "a");
+    b.write("Talk.key/index", "b");
+    a.sync_well().await;
+    b.sync_well().await;
+    a.sync_well().await;
+    let day = jiff::Zoned::now().date();
+    for c in [&a, &b] {
+        assert_eq!(c.read("Talk.key/index"), "a");
+        assert_eq!(c.read(&format!("Talk (Ann’s conflicted copy {day}).key/index")), "b");
+    }
+    fs::remove_dir_all(a.at("Talk.key")).unwrap();
+    a.sync_well().await;
+    b.sync_well().await;
+    assert_eq!(b.tree().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_server_gets_back_what_it_lost() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    let mut a = world.computer("Ann").await;
+    a.sync_well().await;
+    for name in ["same", "older", "both", "gone"] {
+        a.write(name, "1");
+    }
+    a.sync_well().await;
+    let backup = world.back_up();
+    fs::create_dir(a.at("in")).unwrap();
+    for name in ["older", "both", "lost", "in/lost"] {
+        a.write(name, "2");
+    }
+    fs::remove_file(a.at("gone")).unwrap();
+    a.sync_well().await;
+    let world = world.restored(&backup).await;
+    a.server.address = Url::parse(&world.base).unwrap();
+    // Someone goes on from what the server has now.
+    let there = Elsewhere { server: a.server.clone(), mine: there.mine };
+    assert_eq!(there.tree().await.len(), 4);
+    there.write("both", "3").await;
+    a.start(Default::default());
+    a.sync_well().await;
+    let day = jiff::Zoned::now().date();
+    let tree: Vec<_> = a.tree().into_iter().map(|(path, text)| format!("{path}={text}")).collect();
+    let copy = format!("both (Ann’s conflicted copy {day})=2");
+    assert_eq!(tree, ["both=3", &copy, "gone=1", "in=/", "in/lost=2", "lost=2", "older=2", "same=1"]);
+    assert_eq!(a.tree(), there.tree().await);
+}
+
+/// A program that has a file open doesn't notice that it was replaced, and
+/// writes on into the old one.
+#[tokio::test(flavor = "multi_thread")]
+async fn late_writes_are_kept() {
+    use std::io::Write;
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    let mut a = world.computer("Ann").await;
+    a.sync_well().await;
+    a.write("log", "1");
+    a.sync_well().await;
+    if cfg!(target_os = "linux") {
+        // As long as it is open to write, it isn't replaced at all.
+        let mut writer = fs::OpenOptions::new().append(true).open(a.at("log")).unwrap();
+        there.write("log", "there").await;
+        let done = a.step().await.unwrap();
+        assert!(done.again.is_some());
+        assert_eq!(a.read("log"), "1");
+        writer.write_all(b"2").unwrap();
+        drop(writer);
+        a.sync_well().await;
+        assert_eq!(a.read("log"), "there");
+        assert_eq!(a.tree().len(), 2, "both are kept");
+    }
+    // Written to after it went aside.
+    a.settings.aside = std::time::Duration::from_millis(400);
+    a.start(Default::default());
+    there.write("log", "there again").await;
+    a.step().await.unwrap();
+    assert_eq!(a.read("log"), "there again");
+    let aside = a.home.path().join("Filer/.filer/aside");
+    let old = fs::read_dir(&aside).unwrap().next().unwrap().unwrap().path();
+    fs::OpenOptions::new().append(true).open(old).unwrap().write_all(b" and late").unwrap();
+    a.sync_well().await;
+    let late = a.tree().into_iter().filter(|(path, text)| path.starts_with("log (Ann’s") && text.ends_with(" and late")).count();
+    assert_eq!(late, 1, "{:?}", a.tree());
+    assert_eq!(a.tree(), there.tree().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn links_lead_nowhere() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    let mut a = world.computer("Ann").await;
+    a.sync_well().await;
+    let outside = a.home.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("secret"), "s").unwrap();
+    // A folder that becomes a link to somewhere else.
+    fs::create_dir(a.at("in")).unwrap();
+    a.write("in/secret", "mine");
+    a.sync_well().await;
+    fs::remove_dir_all(a.at("in")).unwrap();
+    std::os::unix::fs::symlink(&outside, a.at("in")).unwrap();
+    a.sync_well().await;
+    assert_eq!(there.at("in").await.kind, filer::item::Kind::Link);
+    assert_eq!(fs::read(outside.join("secret")).unwrap(), b"s");
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+    assert!(Path::new(&there.at("in").await.target.unwrap()).is_absolute());
+}

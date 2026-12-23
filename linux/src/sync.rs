@@ -1,0 +1,1392 @@
+//! Decides what is to be done, and does it, until both sides are the same.
+//!
+//! Each round looks at both sides anew. It does one kind of work, and then
+//! starts over: first what the server has to know of the folders, then the
+//! same here, and then contents. So a step that didn't happen, for whatever
+//! reason, is simply found again.
+
+use crate::{
+    disk::{Disk, Look},
+    error::{Error, Result},
+    item::{Item, Kind},
+    names,
+    records::{Records, Synced},
+    seen::{self, AllSynced, Items, Seen},
+    server::Server,
+    transfer::{self, Job},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+use tokio::task::JoinSet;
+
+#[derive(Debug, Clone)]
+pub struct Settings {
+    /// How long something has to be left alone before it is touched or sent.
+    pub quiet: Duration,
+    /// How long a replaced file is kept, should a program still write to it.
+    pub aside: Duration,
+    /// From this many files on, a deletion waits for someone to say so.
+    pub many: usize,
+    /// How many files are sent or fetched at once.
+    pub parallel: usize,
+    /// How long contents are worked on before looking at everything again.
+    pub stretch: Duration,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            quiet: Duration::from_secs(2),
+            aside: Duration::from_secs(60),
+            many: 500,
+            parallel: 6,
+            stretch: Duration::from_secs(20),
+        }
+    }
+}
+
+/// What needs someone to look at it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Problem {
+    pub path: String,
+    pub why: String,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Outcome {
+    pub problems: Vec<Problem>,
+    /// When to look again, even if nothing happens.
+    pub again: Option<Duration>,
+    /// Files whose deletion waits for someone to say so.
+    pub held: usize,
+}
+
+/// What all the work needs.
+pub struct Work {
+    pub server: Server,
+    pub disk: Disk,
+    pub settings: Settings,
+    /// Whose files these are, for the names of conflicted copies.
+    pub person: String,
+    records: Mutex<Records>,
+}
+
+impl Work {
+    pub fn records(&self) -> MutexGuard<'_, Records> {
+        self.records.lock().unwrap_or_else(|broken| broken.into_inner())
+    }
+
+    /// Gives something another name in its folder, so that it is out of the
+    /// way and still easy to find.
+    pub fn step_aside(&self, path: &Path, look: &Look) -> Result<PathBuf> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        for number in 1..100 {
+            let new = path.with_file_name(names::conflicted(&name, &self.person, number));
+            if self.disk.look(&new)?.is_none() {
+                self.disk.rename(path, look, &new)?;
+                return Ok(new);
+            }
+        }
+        Err(Error::Unfit("There are too many conflicted copies of it.".into()))
+    }
+}
+
+/// Something that failed isn't tried again and again.
+struct Later {
+    look: Option<Look>,
+    rev: i64,
+    at: Instant,
+    pause: Duration,
+    why: String,
+}
+
+pub struct Engine {
+    pub work: Arc<Work>,
+    folder: String,
+    missing: HashMap<String, Instant>,
+    later: HashMap<String, Later>,
+    outcome: Outcome,
+    /// What someone said about many deletions, for as long as this goes on.
+    may_delete: bool,
+    put_back: bool,
+    /// Told how many files are left, now and then.
+    pub tell: Box<dyn Fn(usize) + Send>,
+}
+
+/// Both sides, as they are in this round.
+struct View {
+    seen: Seen,
+    items: Items,
+    synced: AllSynced,
+    /// What isn't in the trash, folders before what is in them.
+    living: Vec<String>,
+    alive: HashSet<String>,
+    children: HashMap<String, Vec<String>>,
+    by_name: HashMap<(String, String), String>,
+}
+
+impl View {
+    fn new(seen: Seen, items: Items, synced: AllSynced) -> Self {
+        let mut children: HashMap<String, Vec<String>> = HashMap::new();
+        let mut living = VecDeque::new();
+        for item in items.values().filter(|item| item.trashed.is_none()) {
+            match &item.parent {
+                None => living.push_back(item.id.clone()),
+                Some(parent) => children.entry(parent.clone()).or_default().push(item.id.clone()),
+            }
+        }
+        let mut view =
+            Self { seen, items, synced, living: vec![], alive: HashSet::new(), children, by_name: HashMap::new() };
+        while let Some(id) = living.pop_front() {
+            if !view.alive.insert(id.clone()) {
+                continue;
+            }
+            living.extend(view.children.get(&id).into_iter().flatten().cloned());
+            let item = &view.items[&id];
+            if let Some(parent) = &item.parent {
+                view.by_name.insert((parent.clone(), names::key(&item.name)), id.clone());
+            }
+            view.living.push(id);
+        }
+        view
+    }
+
+    fn item(&self, id: &str) -> Option<&Arc<Item>> {
+        self.alive.contains(id).then(|| &self.items[id])
+    }
+
+    /// The living item of this name.
+    fn named(&self, parent: &str, name: &str) -> Option<&Arc<Item>> {
+        self.item(self.by_name.get(&(parent.to_owned(), names::key(name)))?)
+    }
+
+    /// Which item the folder is that this is in, if it is one that others can be in.
+    fn folder_of(&self, node: usize) -> Option<&str> {
+        self.seen.nodes[self.seen.nodes[node].parent].id.as_deref()
+    }
+
+    fn learn(&mut self, item: &Item) {
+        if let Some(parent) = &item.parent {
+            self.by_name.insert((parent.clone(), names::key(&item.name)), item.id.clone());
+        }
+        self.items.insert(item.id.clone(), Arc::new(item.clone()));
+        self.alive.insert(item.id.clone());
+    }
+
+    /// Whether something isn't where it was last, here.
+    fn is_moved(&self, node: usize) -> bool {
+        let Some(id) = &self.seen.nodes[node].id else { return false };
+        let was = &self.synced[id];
+        self.seen.nodes[node].text() != Some(&was.name) || self.folder_of(node) != was.parent.as_deref()
+    }
+
+    /// Whether it can't be told if something is there, as its folder can't be read.
+    fn is_unseen(&self, id: &str) -> bool {
+        let mut above = self.synced.get(id).and_then(|s| s.parent.clone());
+        while let Some(id) = above {
+            if self.seen.by_id.get(&id).is_some_and(|node| self.seen.nodes[*node].shut.is_some()) {
+                return true;
+            }
+            above = self.synced.get(&id).and_then(|s| s.parent.clone());
+        }
+        false
+    }
+
+    /// An item and all that was in it here, itself last.
+    fn synced_below(&self, id: &str) -> Vec<String> {
+        let mut within: HashMap<&str, Vec<&str>> = HashMap::new();
+        for s in self.synced.values() {
+            within.entry(s.parent.as_deref().unwrap_or_default()).or_default().push(&s.id);
+        }
+        let mut all = vec![id.to_owned()];
+        let mut at = 0;
+        while at < all.len() {
+            let more: Vec<_> = within.get(all[at].as_str()).into_iter().flatten().map(|id| (*id).to_owned()).collect();
+            all.extend(more);
+            at += 1;
+        }
+        all.reverse();
+        all
+    }
+
+    /// Whether there is something in this folder to send. A folder that only
+    /// has things that stay here isn't worth sending; an empty one is.
+    fn is_worth_sending(&self, node: usize) -> bool {
+        let children = &self.seen.nodes[node].children;
+        children.is_empty()
+            || children.iter().any(|child| {
+                let node = &self.seen.nodes[*child];
+                !node.stays && node.shut.is_none() && (node.kind != Kind::Folder || self.is_worth_sending(*child))
+            })
+    }
+}
+
+/// Whether the server has the name that something has here.
+fn is_served_as(synced: &Synced) -> bool {
+    synced.served.is_empty()
+        || names::composed(&synced.name) == synced.served
+        || synced.name.contains('~') && {
+            let local = names::local(&synced.served, &synced.id);
+            local.to_str() == Some(&synced.name) || with_mark(&synced.served, &synced.id) == synced.name
+        }
+}
+
+/// A name that nothing else has, for when two would have the same.
+fn with_mark(name: &str, id: &str) -> String {
+    let id: String = id.chars().filter(char::is_ascii_alphanumeric).take(6).collect();
+    names::fit(name, &format!("~{id}"))
+}
+
+/// The number in a cursor. It only grows, and jumps when a server is restored.
+fn number(cursor: &str) -> i64 {
+    cursor.split('-').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0)
+}
+
+impl Engine {
+    /// `folder` is what the folder on the disk is known by.
+    pub fn new(server: Server, disk: Disk, records: Records, folder: String, person: String, settings: Settings) -> Self {
+        let work = Work { server, disk, settings, person, records: Mutex::new(records) };
+        Self {
+            work: Arc::new(work),
+            folder,
+            missing: HashMap::new(),
+            later: HashMap::new(),
+            outcome: Outcome::default(),
+            may_delete: false,
+            put_back: false,
+            tell: Box::new(|_| {}),
+        }
+    }
+
+    /// Works until both sides are the same, but for what has to wait or can't
+    /// be done.
+    pub async fn settle(&mut self) -> Result<Outcome> {
+        {
+            let records = self.work.records();
+            (self.may_delete, self.put_back) = (records.take_request("delete")?, records.take_request("put-back")?);
+        }
+        // More rounds than this mean that two are undoing each other's work.
+        for _ in 0..500 {
+            self.outcome = Outcome::default();
+            self.work.disk.check(&self.folder)?;
+            self.pull().await?;
+            self.look_aside()?;
+            match self.round().await {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(Error::Moved | Error::Busy) => self.again(self.work.settings.quiet),
+                Err(e) => return Err(e),
+            }
+            self.outcome.problems.sort();
+            self.outcome.problems.dedup();
+            return Ok(std::mem::take(&mut self.outcome));
+        }
+        tracing::warn!("this doesn’t come to an end; waiting for a while");
+        self.outcome.again = Some(Duration::from_secs(60));
+        Ok(std::mem::take(&mut self.outcome))
+    }
+
+    async fn round(&mut self) -> Result<bool> {
+        let mut view = self.view()?;
+        Ok(self.send_folders(&mut view).await? || self.follow(&mut view).await? || self.contents(&mut view).await?)
+    }
+
+    fn view(&self) -> Result<View> {
+        let (items, synced) = {
+            let records = self.work.records();
+            (records.items.clone(), records.synced.clone())
+        };
+        let seen = seen::look(&self.work.disk, &synced, &items)?;
+        Ok(View::new(seen, items, synced))
+    }
+
+    fn again(&mut self, after: Duration) {
+        let after = after.max(Duration::from_millis(20));
+        self.outcome.again = Some(self.outcome.again.map_or(after, |again| again.min(after)));
+    }
+
+    fn problem(&mut self, path: &Path, why: impl Into<String>) {
+        self.outcome.problems.push(Problem { path: path.display().to_string(), why: why.into() });
+    }
+
+    /// Deals with what went wrong with one thing. What concerns everything is
+    /// passed on.
+    fn failed(&mut self, key: &str, path: &Path, look: Option<Look>, rev: i64, error: Error) -> Result<()> {
+        if error.is_general() {
+            return Err(error);
+        }
+        match error {
+            Error::Moved | Error::Busy => self.again(self.work.settings.quiet),
+            // The server knows better, and tells in the next round.
+            Error::Refused(r) if ["not_found", "changed", "cycle", "upload_gone", "name_taken"].contains(&r.code.as_str()) => {
+                tracing::debug!("{}: {}", path.display(), r.message);
+                self.again(self.work.settings.quiet);
+            }
+            // Finding this out again costs nothing, and someone may just have
+            // put it right.
+            Error::Unfit(why) if !key.starts_with("contents:") => self.problem(path, why),
+            error => {
+                let why = error.to_string();
+                tracing::info!("{}: {why}", path.display());
+                let pause = self.later.get(key).map_or(Duration::from_secs(60), |last| (last.pause * 2).min(Duration::from_secs(3600)));
+                self.later.insert(key.to_owned(), Later { look, rev, at: Instant::now() + pause, pause, why: why.clone() });
+                self.problem(path, why);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether this failed a while ago and nothing about it has changed. It
+    /// still is a problem then.
+    fn is_later(&mut self, key: &str, path: &Path, look: Option<Look>, rev: i64) -> bool {
+        let Some(later) = self.later.get(key) else { return false };
+        if later.look != look || later.rev != rev {
+            self.later.remove(key);
+            return false;
+        }
+        let (left, why) = (later.at.saturating_duration_since(Instant::now()), later.why.clone());
+        if left.is_zero() {
+            return false;
+        }
+        self.again(left);
+        self.problem(path, why);
+        true
+    }
+
+    // MARK: What the server has
+
+    async fn pull(&mut self) -> Result<()> {
+        let Some(mut cursor) = self.work.records().get("cursor")? else { return self.pull_all(None).await };
+        loop {
+            let news = match self.work.server.changes(&cursor).await {
+                Err(e) if e.is("cursor_expired") => return Box::pin(self.pull_all(Some(cursor))).await,
+                news => news?,
+            };
+            cursor.clone_from(&news.cursor);
+            let is_done = !news.more;
+            let mut unlisted = vec![];
+            {
+                let mut records = self.work.records();
+                for item in news.changed.iter().filter(|item| item.kind.is_folder() && item.trashed.is_none()) {
+                    // One that was out of sight may have things in it that
+                    // nobody tells of.
+                    if !records.items.get(&item.id).is_some_and(|known| known.trashed.is_none()) {
+                        unlisted.push(item.id.clone());
+                    }
+                }
+                records.learn(news.changed, &news.deleted, &unlisted, Some(&cursor))?;
+            }
+            if !is_done {
+                continue;
+            }
+            let unlisted = self.work.records().unlisted()?;
+            if unlisted.is_empty() {
+                return Ok(());
+            }
+            for folder in unlisted {
+                let found = list_below(&self.work.server, vec![folder.clone()]).await?;
+                let mut records = self.work.records();
+                records.learn(found, &[], &[], None)?;
+                records.is_listed(&folder)?;
+            }
+            // Something may have moved from one folder to another in between.
+        }
+    }
+
+    /// Asks for everything, at first or after a long time.
+    async fn pull_all(&mut self, last: Option<String>) -> Result<()> {
+        let tops = self.work.server.tops().await?;
+        let cursor = tops.cursor.ok_or_else(|| Error::Offline("it didn’t answer as expected".into()))?;
+        let folders = tops.items.iter().filter(|item| item.kind.is_folder()).map(|item| item.id.clone()).collect();
+        let below = list_below(&self.work.server, folders).await?;
+        let items: Items = tops.items.into_iter().chain(below).map(|item| (item.id.clone(), Arc::new(item))).collect();
+        {
+            let mut records = self.work.records();
+            // A server that was restored from a backup counts on from 2^32
+            // further, so that nobody takes its new numbers for old ones.
+            if let Some(last) = last.map(|last| number(&last)).filter(|last| number(&cursor) - last >= 1 << 31) {
+                tracing::warn!("the server was restored from a backup: comparing everything");
+                reconsider(&mut records, &items, last)?;
+            }
+            records.learn_all(items, &cursor)?;
+        }
+        Box::pin(self.pull()).await
+    }
+
+    // MARK: Old versions
+
+    /// Throws away what was replaced or removed a while ago. If someone has
+    /// written to it since, it comes back as a file of its own.
+    fn look_aside(&mut self) -> Result<()> {
+        let (kept, work) = (self.work.records().kept()?, self.work.clone());
+        let disk = &work.disk;
+        let mut soonest = None;
+        for old in &kept {
+            let age = Duration::from_nanos(crate::disk::now().saturating_sub(old.at).unsigned_abs());
+            if age < self.work.settings.aside {
+                let left = self.work.settings.aside - age;
+                soonest = Some(soonest.map_or(left, |s: Duration| s.min(left)));
+                continue;
+            }
+            let Some(look) = disk.look_aside(&old.aside)?.filter(|look| look.inode == old.inode) else {
+                // It didn't come to that. What was to take its place may be
+                // left.
+                disk.clear_aside(&old.aside)?;
+                self.work.records().end_kept(&old.aside)?;
+                continue;
+            };
+            let is_same = match &old.tree {
+                Some(tree) => crate::disk::fingerprint(&disk.tree_aside(&old.aside)?) == *tree,
+                None => (look.size, look.modified) == (old.size, old.modified),
+            };
+            if look.what == crate::disk::What::File && !disk.is_idle_aside(&old.aside)? {
+                // Whoever writes to it isn't done.
+                soonest = Some(self.work.settings.aside);
+                continue;
+            }
+            if is_same {
+                disk.clear_aside(&old.aside)?;
+            } else {
+                let name = names::conflicted(&old.name, &self.work.person, 1);
+                tracing::warn!("a program wrote to “{}” after it was replaced: it comes back as “{name}”", old.name);
+                self.bring_back(&old.aside, old.parent.as_deref(), &name)?;
+            }
+            self.work.records().end_kept(&old.aside)?;
+        }
+        if let Some(soonest) = soonest {
+            self.again(soonest);
+        }
+        // What is left of downloads that nobody needs any more.
+        for (name, look) in disk.list_aside()? {
+            let is_kept = kept.iter().any(|old| name == *old.aside);
+            if !is_kept && look.quiet_for() > Duration::from_secs(24 * 3600) && !name.to_string_lossy().starts_with("old-") {
+                disk.clear_aside(&name.to_string_lossy())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn bring_back(&self, aside: &str, parent: Option<&str>, name: &str) -> Result<()> {
+        let folder = parent.and_then(|id| self.place_of(id)).filter(|path| self.work.disk.look(path).is_ok_and(|look| look.is_some()));
+        let folder = match folder {
+            Some(folder) => folder,
+            None => self.recovered()?,
+        };
+        for number in 1..100 {
+            let name = if number > 1 { names::fit(name, &format!(" {number}")) } else { name.to_owned() };
+            match self.work.disk.put(aside, &folder.join(name)) {
+                Err(Error::Moved) => {}
+                done => return done.map(drop),
+            }
+        }
+        Err(Error::Stop("A changed file can’t be brought back: all names for it are taken.".into()))
+    }
+
+    /// Where something was last.
+    fn place_of(&self, id: &str) -> Option<PathBuf> {
+        let records = self.work.records();
+        let (mut names, mut at) = (vec![], Some(id.to_owned()));
+        while let Some(id) = &at {
+            let synced = records.synced.get(id)?;
+            names.push(synced.name.clone());
+            at.clone_from(&synced.parent);
+        }
+        Some(names.iter().rev().collect())
+    }
+
+    /// The folder for changes to what is gone, or may only be viewed. The Mac
+    /// app has the same.
+    fn recovered(&self) -> Result<PathBuf> {
+        let mine = {
+            let records = self.work.records();
+            let mine = records.items.values().find(|item| item.parent.is_none() && item.kind == Kind::Space && !item.shared);
+            mine.and_then(|mine| records.synced.get(&mine.id)).map(|mine| mine.name.clone())
+        };
+        let path = Path::new(&mine.ok_or(Error::Moved)?).join("Recovered");
+        if self.work.disk.look(&path)?.is_none() {
+            self.work.disk.make_folder(&path)?;
+        }
+        Ok(path)
+    }
+
+    /// Moves something to where it isn't in anyone's way, with its changes.
+    fn recover(&self, path: &Path, look: &Look) -> Result<()> {
+        let (folder, name) = (self.recovered()?, path.file_name().unwrap_or_default());
+        tracing::warn!("{} was changed here, but can’t be sent: it goes to “Recovered”", path.display());
+        let mut new = folder.join(name);
+        if self.work.disk.look(&new)?.is_some() {
+            let name = name.to_string_lossy();
+            let free = (1..1000).map(|n| folder.join(names::conflicted(&name, &self.work.person, n)));
+            new = free.into_iter().find(|path| self.work.disk.look(path).is_ok_and(|look| look.is_none())).ok_or(Error::Moved)?;
+        }
+        self.work.disk.rename(path, look, &new).map(drop)
+    }
+
+    // MARK: Folders, from here to there
+
+    async fn send_folders(&mut self, view: &mut View) -> Result<bool> {
+        let mut progress = false;
+        let mut stuck = vec![];
+        for at in 1..view.seen.nodes.len() {
+            let node = &view.seen.nodes[at];
+            if node.stays || node.inside {
+                continue;
+            }
+            if let Some(why) = node.shut.clone() {
+                let path = node.path.clone();
+                self.problem(&path, why);
+                continue;
+            }
+            // Everything in a folder that the server doesn't have waits for it.
+            if node.parent != 0 && !view.folder_of(at).is_some_and(|id| view.alive.contains(id)) {
+                continue;
+            }
+            let (path, look) = (node.path.clone(), node.look);
+            let key = format!("place:{}", path.display());
+            let rev = node.id.as_ref().and_then(|id| view.item(id)).map_or(0, |item| item.content_rev);
+            if self.is_later(&key, &path, Some(look), rev) {
+                continue;
+            }
+            let done = match node.id.is_some() {
+                true => self.send_move(view, at, &mut stuck).await,
+                false => self.send_new(view, at, &mut stuck).await,
+            };
+            match done {
+                Ok(Step::Nothing) => {}
+                Ok(Step::Done) => progress = true,
+                // The disk isn't as it was seen any more.
+                Ok(Step::Stop) => return Ok(true),
+                Err(e) => self.failed(&key, &path, Some(look), rev, e)?,
+            }
+        }
+        if !progress {
+            // One wants the name of another that can't move away yet, as when
+            // two swap names. The other one has to let go first.
+            for (path, id) in stuck {
+                let (item, synced) = (&view.items[&id], view.synced[&id].clone());
+                let name = with_mark(&synced.name, &id);
+                if item.name == name || !item.is_editable() {
+                    self.problem(&path, "It waits for another one to give up its name.");
+                    continue;
+                }
+                let item = self.work.server.update(&id, &json!({ "name": name })).await?;
+                let mut records = self.work.records();
+                records.note(Synced { served: item.name.clone(), ..Synced::clone(&synced) })?;
+                records.learn(vec![item], &[], &[], None)?;
+                return Ok(true);
+            }
+        }
+        Ok(progress || self.send_deletions(view).await?)
+    }
+
+    /// Something that both sides know, and that may have been moved here.
+    async fn send_move(&mut self, view: &mut View, at: usize, stuck: &mut Vec<(PathBuf, String)>) -> Result<Step> {
+        let node = &view.seen.nodes[at];
+        let (id, path, look) = (node.id.clone().unwrap(), node.path.clone(), node.look);
+        let Some(item) = view.item(&id).cloned() else { return Ok(Step::Nothing) };
+        let was = view.synced[&id].clone();
+        if item.kind == Kind::Link {
+            let step = self.send_target(view, at, &item, &was).await?;
+            if step != Step::Nothing {
+                return Ok(step);
+            }
+        }
+        let is_moved = view.is_moved(at);
+        // What someone has at the top is put back by `follow`.
+        if item.parent.is_none() || !is_moved && is_served_as(&was) {
+            return Ok(Step::Nothing);
+        }
+        let Some(name) = view.seen.nodes[at].text().map(str::to_owned) else {
+            return Err(Error::Unfit("Its name isn’t text.".into()));
+        };
+        let Some(parent) = view.folder_of(at).map(str::to_owned) else {
+            return Err(Error::Unfit("Only what is in one of the folders here is synced.".into()));
+        };
+        let is_renamed = was.name != name || !is_served_as(&was);
+        let mut patch = json!({});
+        if was.parent.as_ref() != Some(&parent) && item.parent.as_ref() != Some(&parent) {
+            patch["parent"] = json!(parent);
+        }
+        if is_renamed && item.name != names::composed(&name) {
+            patch["name"] = json!(names::composed(&name));
+        }
+        // It may have come to the same on both sides.
+        let is_new = patch.as_object().is_some_and(|patch| !patch.is_empty());
+        let item = if is_new {
+            match self.work.server.update(&id, &patch).await {
+                Err(Error::Refused(r)) if r.code == "name_taken" => {
+                    let taken = r.item.map(|item| item.id).or_else(|| view.named(&parent, &name).map(|item| item.id.clone()));
+                    let taken = taken.unwrap_or_default();
+                    if view.synced.contains_key(&taken) {
+                        let blocker = view.seen.by_id.get(&taken).copied();
+                        if blocker.is_some_and(|node| !view.is_moved(node)) {
+                            return Err(clash(&view.items[&taken].name));
+                        }
+                        if blocker.is_some() {
+                            stuck.push((path, taken));
+                        } else {
+                            // It is deleted soon.
+                            self.again(self.work.settings.quiet);
+                        }
+                        return Ok(Step::Nothing);
+                    }
+                    // Another one has just got this name elsewhere.
+                    self.work.step_aside(&path, &look)?;
+                    return Ok(Step::Stop);
+                }
+                Err(Error::Refused(r)) if r.code == "forbidden" => {
+                    // It may not leave, or not go there. So it stays where it
+                    // was, and what is here is a copy.
+                    tracing::info!("{}: {}", path.display(), r.message);
+                    self.forget(&view.synced_below(&id))?;
+                    return Ok(Step::Stop);
+                }
+                item => item?,
+            }
+        } else {
+            Item::clone(&item)
+        };
+        let served = if is_renamed { item.name.clone() } else { was.served.clone() };
+        let now = Synced { parent: Some(parent), name, served, ..Synced::clone(&was) };
+        view.learn(&item);
+        view.synced.insert(id, Arc::new(now.clone()));
+        let mut records = self.work.records();
+        records.note(now)?;
+        records.learn(vec![item], &[], &[], None)?;
+        Ok(Step::Done)
+    }
+
+    async fn send_target(&mut self, view: &View, at: usize, item: &Item, was: &Synced) -> Result<Step> {
+        let node = &view.seen.nodes[at];
+        if was.is_as(&node.look) {
+            return Ok(Step::Nothing);
+        }
+        let target = self.work.disk.target(&node.path)?;
+        let mut now = was.clone();
+        now.looks(&node.look);
+        if Some(&target) == was.target.as_ref() {
+            // Only touched. Noting that isn't a step.
+            self.work.records().note(now)?;
+            return Ok(Step::Nothing);
+        }
+        if item.target != was.target && item.target.as_ref() != Some(&target) {
+            self.forget(std::slice::from_ref(&item.id))?;
+            self.work.step_aside(&node.path, &node.look)?;
+            return Ok(Step::Stop);
+        }
+        now.target = Some(target.clone());
+        if item.target.as_ref() != Some(&target) {
+            match self.work.server.update(&item.id, &json!({ "target": target })).await {
+                Err(e) if e.is("forbidden") => {
+                    self.recover(&node.path, &node.look)?;
+                    self.forget(std::slice::from_ref(&item.id))?;
+                    return Ok(Step::Stop);
+                }
+                item => self.work.records().learn(vec![item?], &[], &[], None)?,
+            }
+        }
+        self.work.records().note(now)?;
+        Ok(Step::Stop)
+    }
+
+    /// Something that only this computer has. Files and packages come later.
+    async fn send_new(&mut self, view: &mut View, at: usize, stuck: &mut Vec<(PathBuf, String)>) -> Result<Step> {
+        let node = &view.seen.nodes[at];
+        let (path, look, kind) = (node.path.clone(), node.look, node.kind);
+        let Some(name) = node.text().map(str::to_owned) else { return Err(Error::Unfit("Its name isn’t text.".into())) };
+        let Some(parent) = view.folder_of(at).map(str::to_owned) else {
+            // What is at the top may be on its way to its place.
+            if view.items.values().any(|item| item.parent.is_none() && item.name == name && !view.synced.contains_key(&item.id)) {
+                return self.adopt_top(view, at, &name);
+            }
+            return Err(Error::Unfit("Only what is in one of the folders here is synced.".into()));
+        };
+        if let Some(there) = view.named(&parent, &name).cloned() {
+            if view.synced.contains_key(&there.id) {
+                let holder = view.seen.by_id.get(&there.id);
+                if holder.is_some_and(|node| !view.is_moved(*node)) {
+                    return Err(clash(&there.name));
+                }
+                if holder.is_some() {
+                    // It is moving away, perhaps into this very folder.
+                    stuck.push((path, there.id.clone()));
+                }
+                return Ok(Step::Nothing);
+            }
+            if there.name != names::composed(&name) {
+                return Err(clash(&there.name));
+            }
+            let is_same = match (kind, there.kind) {
+                (Kind::Folder, Kind::Folder) => true,
+                (Kind::Link, Kind::Link) => Some(self.work.disk.target(&path)?) == there.target,
+                // These are compared when it is their turn.
+                (Kind::File, Kind::File) | (Kind::Package, Kind::Package) => return Ok(Step::Nothing),
+                _ => false,
+            };
+            if !is_same {
+                self.work.step_aside(&path, &look)?;
+                return Ok(Step::Stop);
+            }
+            self.is_now(view, at, Synced::new(&there, &name, &look))?;
+            return Ok(Step::Done);
+        }
+        let item = match kind {
+            Kind::Folder if view.is_worth_sending(at) => {
+                self.work.server.make_folder(&parent, &names::composed(&name), look.modified / 1_000_000).await?
+            }
+            Kind::Link => {
+                if look.quiet_for() < self.work.settings.quiet {
+                    self.again(self.work.settings.quiet);
+                    return Ok(Step::Nothing);
+                }
+                self.work.server.make_link(&parent, &names::composed(&name), &self.work.disk.target(&path)?).await?
+            }
+            _ => return Ok(Step::Nothing),
+        };
+        view.learn(&item);
+        self.work.records().learn(vec![item.clone()], &[], &[], None)?;
+        self.is_now(view, at, Synced::new(&item, &name, &look))?;
+        Ok(Step::Done)
+    }
+
+    fn adopt_top(&mut self, view: &mut View, at: usize, name: &str) -> Result<Step> {
+        let top = view.items.values().find(|item| item.parent.is_none() && item.name == name && !view.synced.contains_key(&item.id));
+        let Some(top) = top.cloned() else { return Ok(Step::Nothing) };
+        let node = &view.seen.nodes[at];
+        if node.kind != Kind::Folder || !top.kind.is_folder() {
+            self.work.step_aside(&node.path, &node.look)?;
+            return Ok(Step::Stop);
+        }
+        let look = node.look;
+        self.is_now(view, at, Synced::new(&top, name, &look))?;
+        Ok(Step::Done)
+    }
+
+    fn is_now(&self, view: &mut View, at: usize, synced: Synced) -> Result<()> {
+        view.seen.nodes[at].id = Some(synced.id.clone());
+        view.seen.by_id.insert(synced.id.clone(), at);
+        view.synced.insert(synced.id.clone(), Arc::new(synced.clone()));
+        self.work.records().note(synced)
+    }
+
+    fn forget(&self, ids: &[String]) -> Result<()> {
+        let mut records = self.work.records();
+        ids.iter().try_for_each(|id| records.forget(id))
+    }
+
+    // MARK: Deletions
+
+    async fn send_deletions(&mut self, view: &View) -> Result<bool> {
+        let missing: HashSet<&str> =
+            view.synced.keys().filter(|id| !view.seen.by_id.contains_key(*id) && !view.is_unseen(id)).map(String::as_str).collect();
+        self.missing.retain(|id, _| missing.contains(id.as_str()));
+        if missing.is_empty() {
+            return Ok(false);
+        }
+        if view.seen.restless {
+            self.again(self.work.settings.quiet);
+            return Ok(false);
+        }
+        // Many programs move something away for a moment when they save.
+        let (now, quiet) = (Instant::now(), self.work.settings.quiet);
+        let mut ripe = HashSet::new();
+        let mut wait: Option<Duration> = None;
+        for id in &missing {
+            let age = now - *self.missing.entry((*id).to_owned()).or_insert(now);
+            if age >= quiet {
+                ripe.insert(*id);
+            } else {
+                wait = Some(wait.map_or(quiet - age, |w| w.max(quiet - age)));
+            }
+        }
+        if let Some(wait) = wait {
+            self.again(wait);
+        }
+        let mut forget = vec![];
+        let mut delete = vec![];
+        let mut files = 0;
+        let mut covered: HashSet<&str> = HashSet::new();
+        for id in view.living.iter().filter(|id| ripe.contains(id.as_str())) {
+            let item = &view.items[id];
+            if covered.contains(id.as_str()) {
+                continue;
+            }
+            // A space can't be deleted from here. So it comes back, whole.
+            if item.parent.is_none() {
+                let below = view.synced_below(id);
+                covered.extend(below.iter().filter_map(|id| missing.get(id.as_str())));
+                forget.extend(below.into_iter().filter(|id| missing.contains(id.as_str())));
+                continue;
+            }
+            match can_go(view, &ripe, id) {
+                Fate::Go(count) if item.is_editable() => {
+                    files += count;
+                    delete.push(id.clone());
+                    covered.extend(below(view, id));
+                }
+                // Changed there since, or not theirs to delete: it comes back.
+                Fate::Go(_) | Fate::Stay => forget.push(id.clone()),
+                Fate::Wait => {}
+            }
+        }
+        // Neither side has these any more.
+        let gone: Vec<_> = missing.iter().filter(|id| !view.alive.contains(**id)).map(|id| (*id).to_owned()).collect();
+        forget.extend(gone);
+        if self.put_back {
+            forget.extend(delete.drain(..).flat_map(|id| view.synced_below(&id)).filter(|id| missing.contains(id.as_str())));
+            files = 0;
+        }
+        self.forget(&forget)?;
+        if files >= self.work.settings.many && !self.may_delete {
+            self.outcome.held = files;
+            return Ok(!forget.is_empty());
+        }
+        let mut progress = !forget.is_empty();
+        for id in delete {
+            let place = self.place_of(&id).unwrap_or_default();
+            // The very last look. Something else can have its name by now.
+            if self.work.disk.look(&place)?.is_some_and(|look| look.what == view.synced[&id].what()) {
+                self.again(quiet);
+                continue;
+            }
+            match self.work.server.update(&id, &json!({ "trashed": true })).await {
+                Ok(item) => {
+                    self.forget(&view.synced_below(&id).into_iter().filter(|id| missing.contains(id.as_str())).collect::<Vec<_>>())?;
+                    self.work.records().learn(vec![item], &[], &[], None)?;
+                    progress = true;
+                }
+                Err(e) if e.is("forbidden") => {
+                    self.forget(&view.synced_below(&id).into_iter().filter(|id| missing.contains(id.as_str())).collect::<Vec<_>>())?;
+                    progress = true;
+                }
+                Err(e) => self.failed(&format!("delete:{id}"), &place, None, 0, e)?,
+            }
+        }
+        Ok(progress)
+    }
+
+    // MARK: Folders, from there to here
+
+    async fn follow(&mut self, view: &mut View) -> Result<bool> {
+        if self.remove_gone(view).await? {
+            return Ok(true);
+        }
+        let mut progress = false;
+        let mut paths: HashMap<String, PathBuf> = view.seen.by_id.iter().map(|(id, at)| (id.clone(), view.seen.nodes[*at].path.clone())).collect();
+        let mut stuck = vec![];
+        for id in view.living.clone() {
+            let item = view.items[&id].clone();
+            let folder = match &item.parent {
+                None => PathBuf::new(),
+                Some(parent) => match paths.get(parent) {
+                    Some(path) if view.seen.by_id.get(parent).is_none_or(|at| view.seen.nodes[*at].shut.is_none()) => path.clone(),
+                    // It waits for its folder.
+                    _ => continue,
+                },
+            };
+            let done = match view.seen.by_id.get(&id).copied() {
+                Some(at) => self.follow_move(view, at, &item, &folder, &mut stuck),
+                None if view.synced.contains_key(&id) => Ok(Step::Nothing),
+                None => self.follow_new(view, &item, &folder).map(|made| match made {
+                    Some(path) => {
+                        paths.insert(id.clone(), path);
+                        Step::Done
+                    }
+                    None => Step::Nothing,
+                }),
+            };
+            match done {
+                Ok(Step::Nothing) => {}
+                Ok(Step::Done) => progress = true,
+                Ok(Step::Stop) => return Ok(true),
+                Err(e) => self.failed(&format!("follow:{id}"), &folder.join(&item.name), None, item.content_rev, e)?,
+            }
+        }
+        if !progress && let Some(&at) = stuck.iter().find(|at| !view.synced[view.seen.nodes[**at].id.as_ref().unwrap()].served.is_empty()) {
+            // Two that get each other's names: one has to let go first.
+            let node = &view.seen.nodes[at];
+            let id = node.id.clone().unwrap_or_default();
+            let was = view.synced[&id].clone();
+            let name = with_mark(&was.name, &id);
+            let mut now = Synced { name: name.clone(), served: String::new(), ..Synced::clone(&was) };
+            let look = self.work.disk.rename(&node.path, &node.look, &node.path.with_file_name(&name))?;
+            if was.is_as(&node.look) {
+                now.looks(&look);
+            }
+            self.work.records().note(now)?;
+            return Ok(true);
+        }
+        Ok(progress)
+    }
+
+    /// Something that both sides know, and that may have been moved there.
+    fn follow_move(&mut self, view: &View, at: usize, item: &Item, folder: &Path, stuck: &mut Vec<usize>) -> Result<Step> {
+        let node = &view.seen.nodes[at];
+        let was = &view.synced[&item.id];
+        if item.kind == Kind::Link && item.target != was.target && was.is_as(&node.look) {
+            return self.follow_target(node.path.clone(), node.look, item, was);
+        }
+        let is_moved_here = view.is_moved(at);
+        let is_moved_there = item.parent != was.parent || item.name != was.served;
+        if !is_moved_there && !(is_moved_here && item.parent.is_none()) || is_moved_here && item.parent.is_some() {
+            return Ok(Step::Nothing);
+        }
+        if !names::is_safe(&item.name) {
+            return Err(Error::Unfit("It has a name that this computer can’t have.".into()));
+        }
+        let name = if item.name == was.served { was.name.clone() } else { names::local(&item.name, &item.id).to_string_lossy().into_owned() };
+        let mut to = folder.join(&name);
+        let mut now = Synced { parent: item.parent.clone(), name, served: item.name.clone(), ..Synced::clone(was) };
+        if to != node.path && self.work.disk.look(&to)?.is_some() {
+            let other = view.seen.nodes.iter().position(|node| node.path == to);
+            match other.map(|other| (other, &view.seen.nodes[other])) {
+                Some((other, there)) if there.id.is_some() => {
+                    let id = there.id.as_ref().unwrap();
+                    let is_leaving = view.item(id).is_none_or(|i| i.parent != view.synced[id].parent || i.name != view.synced[id].served);
+                    if is_leaving {
+                        stuck.push(other);
+                        return Ok(Step::Nothing);
+                    }
+                    // Only at the top can two have the same name.
+                    now.name = with_mark(&item.name, &item.id);
+                    to = folder.join(&now.name);
+                    if to != node.path && self.work.disk.look(&to)?.is_some() {
+                        return Err(Error::Unfit("Its name is taken here.".into()));
+                    }
+                }
+                Some((_, there)) if !there.stays => {
+                    self.work.step_aside(&to, &there.look)?;
+                    return Ok(Step::Stop);
+                }
+                _ => return Err(Error::Unfit("Something else here has its name, and isn’t synced.".into())),
+            }
+        }
+        if to != node.path {
+            let look = self.work.disk.rename(&node.path, &node.look, &to)?;
+            if was.is_as(&node.look) {
+                now.looks(&look);
+            }
+        }
+        self.work.records().note(now)?;
+        Ok(Step::Stop)
+    }
+
+    fn follow_target(&self, path: PathBuf, look: Look, item: &Item, was: &Synced) -> Result<Step> {
+        let aside = format!("link-{}", item.id);
+        self.work.disk.link_aside(&aside, item.target.as_deref().unwrap_or_default())?;
+        let mut now = was.clone();
+        now.looks(&self.work.disk.swap(&aside, &path, &look)?);
+        now.target.clone_from(&item.target);
+        self.work.records().note(now)?;
+        self.work.disk.clear_aside(&aside)?;
+        Ok(Step::Stop)
+    }
+
+    /// A folder or link that this computer doesn't have yet.
+    fn follow_new(&mut self, view: &View, item: &Item, folder: &Path) -> Result<Option<PathBuf>> {
+        if item.kind.has_contents() {
+            return Ok(None);
+        }
+        let (path, name) = self.free_place(view, item, folder)?;
+        let look = if item.kind == Kind::Link {
+            let aside = format!("link-{}", item.id);
+            self.work.disk.link_aside(&aside, item.target.as_deref().unwrap_or_default())?;
+            self.work.disk.put(&aside, &path)?
+        } else {
+            self.work.disk.make_folder(&path)?
+        };
+        self.work.records().note(Synced::new(item, &name, &look))?;
+        Ok(Some(path))
+    }
+
+    /// Where something new goes.
+    fn free_place(&self, view: &View, item: &Item, folder: &Path) -> Result<(PathBuf, String)> {
+        if !names::is_safe(&item.name) {
+            return Err(Error::Unfit("It has a name that this computer can’t have.".into()));
+        }
+        let name = names::local(&item.name, &item.id).to_string_lossy().into_owned();
+        let path = folder.join(&name);
+        if self.work.disk.look(&path)?.is_none() {
+            return Ok((path, name));
+        }
+        let there = view.seen.nodes.iter().find(|node| node.path == path);
+        match there {
+            // Two at the top can have the same name.
+            Some(there) if there.id.is_some() && item.parent.is_none() => {
+                let name = with_mark(&item.name, &item.id);
+                Ok((folder.join(&name), name))
+            }
+            Some(there) if there.stays => Err(Error::Unfit("Something else here has its name, and isn’t synced.".into())),
+            // Whatever it is, it moves away or is compared first.
+            _ => Err(Error::Moved),
+        }
+    }
+
+    /// Removes what is gone from the server, unless it was changed here. What
+    /// is in a folder comes before the folder.
+    async fn remove_gone(&mut self, view: &mut View) -> Result<bool> {
+        let mut removed: HashSet<usize> = HashSet::new();
+        // Still there, and not because someone wants to keep it.
+        let mut unsure: HashSet<usize> = HashSet::new();
+        let mut progress = false;
+        let mut keep = vec![];
+        for at in (1..view.seen.nodes.len()).rev() {
+            let node = &view.seen.nodes[at];
+            let Some(id) = node.id.clone().filter(|id| !view.alive.contains(id)) else { continue };
+            let failed = node.shut.is_some() || node.children.iter().any(|child| unsure.contains(child));
+            if failed {
+                unsure.insert(at);
+                continue;
+            }
+            let (path, look, was) = (node.path.clone(), node.look, view.synced[&id].clone());
+            let done = if node.kind.is_folder() {
+                if node.children.iter().all(|child| removed.contains(child)) {
+                    self.work.disk.remove_folder(&path)
+                } else {
+                    keep.push(at);
+                    continue;
+                }
+            } else {
+                match transfer::is_unchanged(&self.work, &path, &look, &was).await {
+                    Ok(true) => transfer::take_away(&self.work, &path, &look, &was),
+                    Ok(false) => continue,
+                    Err(e) => Err(e),
+                }
+            };
+            match done {
+                Ok(()) => {
+                    self.forget(std::slice::from_ref(&id))?;
+                    removed.insert(at);
+                    progress = true;
+                }
+                Err(e) => {
+                    unsure.insert(at);
+                    self.failed(&format!("remove:{id}"), &path, Some(look), 0, e)?;
+                }
+            }
+        }
+        if progress {
+            return Ok(true);
+        }
+        // Folders with something new or changed in them come back, with only that.
+        for at in keep.into_iter().rev() {
+            let node = &view.seen.nodes[at];
+            let (id, path, look) = (node.id.clone().unwrap(), node.path.clone(), node.look);
+            if !view.is_worth_sending(at) {
+                // What stays here keeps its folder, which the server needn't
+                // know of.
+                self.forget(&[id])?;
+                progress = true;
+                continue;
+            }
+            // One above it may have come back just now.
+            let parent = self.work.records().synced.get(&id).and_then(|s| s.parent.clone());
+            let into = parent.as_deref().and_then(|parent| view.item(parent)).filter(|parent| parent.is_editable()).cloned();
+            let Some(into) = into else {
+                if parent.is_some_and(|parent| view.seen.by_id.contains_key(&parent) && !view.alive.contains(&parent)) {
+                    continue;
+                }
+                // The whole of a shared folder that is shared no more.
+                self.recover(&path, &look)?;
+                self.forget(&view.synced_below(&id))?;
+                return Ok(true);
+            };
+            let name = names::composed(&view.synced[&id].name);
+            match self.work.server.make_folder(&into.id, &name, look.modified / 1_000_000).await {
+                Ok(item) => {
+                    view.learn(&item);
+                    let mut records = self.work.records();
+                    records.learn(vec![item.clone()], &[], &[], None)?;
+                    records.replace(&id, &item)?;
+                    progress = true;
+                    // The next one below looks for it by its new name.
+                    view.seen.nodes[at].id = Some(item.id);
+                }
+                Err(e) if e.is("name_taken") => {
+                    // Someone made another one there. This becomes a new
+                    // folder, and the two become one.
+                    self.forget(&[id])?;
+                    return Ok(true);
+                }
+                Err(e) => self.failed(&format!("remove:{id}"), &path, Some(look), 0, e)?,
+            }
+        }
+        Ok(progress)
+    }
+
+    // MARK: Contents
+
+    async fn contents(&mut self, view: &mut View) -> Result<bool> {
+        let jobs = self.jobs(view)?;
+        let mut left = jobs.len();
+        (self.tell)(left);
+        let (begun, mut progress) = (Instant::now(), false);
+        let mut jobs = jobs.into_iter();
+        let mut running = JoinSet::new();
+        let mut stopped = None;
+        loop {
+            while running.len() < self.work.settings.parallel && stopped.is_none() && begun.elapsed() < self.work.settings.stretch {
+                let Some(job) = jobs.next() else { break };
+                let work = self.work.clone();
+                running.spawn(async move {
+                    let done = transfer::run(&work, &job).await;
+                    (job, done)
+                });
+            }
+            let Some(done) = running.join_next().await else { break };
+            let (job, done) = done.map_err(|e| Error::Stop(format!("A part of Filer broke: {e}")))?;
+            left -= 1;
+            (self.tell)(left);
+            match done {
+                Ok(()) => {
+                    self.later.remove(&job.key());
+                    progress = true;
+                }
+                Err(Error::Refused(r)) if r.code == "forbidden" && job.look.is_some() => {
+                    progress |= self.recover_job(&job)?;
+                }
+                Err(e) if e.is_general() => stopped = Some(e),
+                Err(e) => {
+                    self.failed(&job.key(), &job.path, job.look, job.item.as_ref().map_or(0, |i| i.content_rev), e)?;
+                }
+            }
+        }
+        match stopped {
+            Some(e) => Err(e),
+            None => Ok(progress || jobs.next().is_some()),
+        }
+    }
+
+    /// Someone changed what they may only view. The change goes where it is
+    /// theirs, and the other one is fetched again.
+    fn recover_job(&mut self, job: &Job) -> Result<bool> {
+        let (Some(look), Some(was)) = (&job.look, &job.was) else {
+            self.problem(&job.path, "It can’t be sent: you may only view this folder.");
+            return Ok(false);
+        };
+        self.recover(&job.path, look)?;
+        self.forget(std::slice::from_ref(&was.id))?;
+        Ok(true)
+    }
+
+    fn jobs(&mut self, view: &View) -> Result<Vec<Job>> {
+        let mut jobs = vec![];
+        let quiet = self.work.settings.quiet;
+        for (at, node) in view.seen.nodes.iter().enumerate().skip(1) {
+            if !node.kind.has_contents() || node.stays || node.inside || node.shut.is_some() {
+                continue;
+            }
+            let Some(name) = node.text() else { continue };
+            let folder = view.folder_of(at);
+            // `send_folders` has said what is wrong with it.
+            let Some(folder) = folder.and_then(|id| view.item(id)) else { continue };
+            let was = node.id.as_ref().map(|id| view.synced[id].clone());
+            let item = match &node.id {
+                Some(id) => view.item(id).cloned(),
+                None => match view.named(&folder.id, name) {
+                    Some(there) if there.name != names::composed(name) => continue,
+                    // It is to be compared with one that isn't here yet.
+                    Some(there) if !view.synced.contains_key(&there.id) => Some(there.clone()),
+                    Some(_) => continue,
+                    None => None,
+                },
+            };
+            let job = Job {
+                path: node.path.clone(),
+                look: Some(node.look),
+                name: name.to_owned(),
+                folder: folder.id.clone(),
+                kind: node.kind,
+                was,
+                item,
+            };
+            if !transfer::is_needed(&self.work, &job)? {
+                continue;
+            }
+            if was_moved_only(view, at) {
+                // Its new place has to be known first.
+                continue;
+            }
+            if self.is_later(&job.key(), &job.path, Some(node.look), job.item.as_ref().map_or(0, |i| i.content_rev)) {
+                continue;
+            }
+            let age = node.look.quiet_for();
+            if age < quiet && !job.is_unchanged_here() {
+                self.again(quiet - age);
+                continue;
+            }
+            if node.id.is_none() && !folder.is_editable() && job.item.is_none() {
+                self.problem(&node.path, "It can’t be sent: you may only view this folder.");
+                continue;
+            }
+            jobs.push(job);
+        }
+        for id in &view.living {
+            let item = &view.items[id];
+            if !item.kind.has_contents() || view.synced.contains_key(id) {
+                continue;
+            }
+            let Some(folder) = &item.parent else { continue };
+            let Some(at) = view.seen.by_id.get(folder).filter(|at| view.seen.nodes[**at].shut.is_none()) else { continue };
+            let path = &view.seen.nodes[*at].path;
+            let name = names::local(&item.name, id);
+            let there = view.seen.nodes[*at].children.iter().map(|child| &view.seen.nodes[*child]).find(|node| node.name == name);
+            if let Some(there) = there {
+                // It is compared or moves away first, unless it isn't synced.
+                if there.stays || there.shut.is_some() {
+                    self.problem(&there.path, "Something else here has its name, and isn’t synced.");
+                }
+                continue;
+            }
+            let key = format!("contents:{id}");
+            if self.is_later(&key, &path.join(&name), None, item.content_rev) {
+                continue;
+            }
+            if !names::is_safe(&item.name) {
+                self.problem(&path.join(OsStr::new("?")), format!("“{}” has a name that this computer can’t have.", item.name));
+                continue;
+            }
+            jobs.push(Job {
+                path: path.join(&name),
+                look: None,
+                name: name.to_string_lossy().into_owned(),
+                folder: folder.clone(),
+                kind: item.kind,
+                was: None,
+                item: Some(item.clone()),
+            });
+        }
+        Ok(jobs)
+    }
+}
+
+/// Whether something was moved here, and the server couldn't be told yet.
+fn was_moved_only(view: &View, at: usize) -> bool {
+    view.seen.nodes[at].id.as_ref().is_some_and(|id| view.alive.contains(id)) && view.is_moved(at)
+}
+
+fn clash(other: &str) -> Error {
+    Error::Unfit(format!("It stays on this computer: to a Mac it has the same name as “{other}”. Give one of them another name."))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    Nothing,
+    Done,
+    /// Done, and what was seen isn't right any more.
+    Stop,
+}
+
+enum Fate {
+    /// With this many files in it.
+    Go(usize),
+    Stay,
+    /// Until something else is done.
+    Wait,
+}
+
+/// Whether something that is gone here can go there: only if all that is in it
+/// is gone here too, and nobody has changed it since.
+fn can_go(view: &View, ripe: &HashSet<&str>, id: &str) -> Fate {
+    let (item, Some(was)) = (&view.items[id], view.synced.get(id)) else { return Fate::Stay };
+    if view.seen.by_id.contains_key(id) || !ripe.contains(id) {
+        return Fate::Wait;
+    }
+    if item.content_rev != was.rev && item.kind.has_contents() || item.target != was.target {
+        return Fate::Stay;
+    }
+    let mut count = usize::from(!item.kind.is_folder());
+    let mut must_wait = false;
+    let mut must_stay = false;
+    for child in view.children.get(id).into_iter().flatten() {
+        match can_go(view, ripe, child) {
+            Fate::Go(files) => count += files,
+            Fate::Stay => must_stay = true,
+            Fate::Wait => must_wait = true,
+        }
+    }
+    match (must_wait, must_stay) {
+        (true, _) => Fate::Wait,
+        (_, true) => Fate::Stay,
+        _ => Fate::Go(count),
+    }
+}
+
+/// An item and all that the server has in it.
+fn below<'a>(view: &'a View, id: &'a str) -> Vec<&'a str> {
+    let mut all = vec![id];
+    let mut at = 0;
+    while at < all.len() {
+        all.extend(view.children.get(all[at]).into_iter().flatten().map(String::as_str));
+        at += 1;
+    }
+    all
+}
+
+/// A restored server has forgotten the latest changes. What it lost is sent
+/// again: nothing that is only here is taken for deleted or old.
+fn reconsider(records: &mut Records, items: &Items, last: i64) -> Result<()> {
+    for was in records.synced.values().cloned().collect::<Vec<_>>() {
+        let Some(item) = items.get(&was.id) else {
+            records.forget(&was.id)?;
+            continue;
+        };
+        if !item.kind.has_contents() || item.content_rev == was.rev || item.hash.is_some() && item.hash == was.hash {
+            continue;
+        }
+        let mut now = Synced::clone(&was);
+        if item.content_rev < was.rev {
+            // It has an older version, which this one follows.
+            now.rev = item.content_rev;
+        } else if item.content_rev > last {
+            // Someone went on from an older version. Both are kept.
+            now.rev = -1;
+        } else {
+            continue;
+        }
+        (now.hash, now.at, now.changed, now.tree) = (None, 0, 0, None);
+        records.note(now)?;
+    }
+    Ok(())
+}
+
+/// All that is in these folders, however deep.
+async fn list_below(server: &Server, folders: Vec<String>) -> Result<Vec<Item>> {
+    let mut todo = folders;
+    let mut found: Vec<Item> = vec![];
+    let mut running = JoinSet::new();
+    loop {
+        while running.len() < 8
+            && let Some(folder) = todo.pop()
+        {
+            let server = server.clone();
+            running.spawn(async move {
+                let mut items = vec![];
+                let mut after: Option<String> = None;
+                loop {
+                    let page = match server.children(&folder, after.as_deref()).await {
+                        // It went in the meantime. That is among the changes.
+                        Err(e) if e.is("not_found") || e.is("invalid") => return Ok(items),
+                        page => page?,
+                    };
+                    items.extend(page.items);
+                    after = page.next;
+                    if after.is_none() {
+                        return Ok::<_, Error>(items);
+                    }
+                }
+            });
+        }
+        let Some(done) = running.join_next().await else { return Ok(found) };
+        let items = done.map_err(|e| Error::Stop(format!("A part of Filer broke: {e}")))??;
+        todo.extend(items.iter().filter(|item| item.kind.is_folder()).map(|item| item.id.clone()));
+        found.extend(items);
+    }
+}

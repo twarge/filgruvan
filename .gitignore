@@ -13,3 +13,4 @@ filgruvan.toml
 .env
 /deploy/pocket-id/data/
 /deploy/pocket-id/tls/
+linux/target/
