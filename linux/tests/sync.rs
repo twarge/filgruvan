@@ -218,7 +218,7 @@ async fn a_missing_folder_deletes_nothing() {
     fs::remove_dir(&root).unwrap();
     fs::rename(&away, &root).unwrap();
     // A folder that can't be read. The administrator can read everything.
-    fs::set_permissions(a.at("in"), fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(a.at("in"), fs::Permissions::from_mode(0o000)).unwrap();
     if fs::read_dir(a.at("in")).is_err() {
         let done = a.sync().await;
         assert_eq!(done.problems.len(), 1, "{done:?}");

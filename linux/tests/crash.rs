@@ -8,6 +8,7 @@ mod common;
 
 use common::{Computer, Dice, Line, World};
 use filer::server::Fuse;
+use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -100,6 +101,51 @@ async fn an_answer_that_never_came() {
         }
     }
     assert!(overtaken > 0);
+}
+
+/// A save that never got through, of a file that others changed since. It is
+/// out of date, and not to be finished.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_save_stays_unfinished() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    let mut a = world.computer("Ann").await;
+    a.sync_well().await;
+    for steps in 0.. {
+        let (name, away) = (format!("doc{steps}"), format!("away{steps}"));
+        a.write(&name, "first");
+        a.sync_well().await;
+        let item = there.at(&name).await;
+        a.write(&name, "old");
+        let fuse = Fuse::after(steps);
+        a.start(fuse.clone());
+        while let Ok(done) = a.step().await
+            && done.again.is_some_and(|again| again < Duration::from_secs(1))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // It becomes another file here, so this one is deleted. Someone else
+        // saves it, and so it comes back.
+        fs::rename(a.at(&name), a.at("~$t")).unwrap();
+        fs::copy(a.at("~$t"), a.at(&away)).unwrap();
+        fs::remove_file(a.at("~$t")).unwrap();
+        a.start(Fuse::default());
+        a.sync_well().await;
+        for text in ["newer", "old", "newest"] {
+            let sent = there.server.begin(text.len() as u64).await.unwrap();
+            there.server.send_part(&sent, 0, text.into()).await.unwrap();
+            let now = there.server.item(&item.id).await.unwrap();
+            there.server.commit(&sent, &json!({ "item": item.id, "base": now.content_rev })).await.unwrap();
+            a.sync_well().await;
+            assert_eq!(a.read(&name), text, "after {steps} steps");
+            assert_eq!(there.read(&there.at(&name).await).await, text.as_bytes(), "after {steps} steps");
+        }
+        assert_eq!(a.tree().len() as i64, 2 * (steps + 1), "{:?}", a.tree());
+        if !fuse.has_blown() {
+            assert!(steps > 5);
+            break;
+        }
+    }
 }
 
 /// What is deleted, and here again after a crash: one was moved over another

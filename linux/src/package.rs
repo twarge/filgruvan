@@ -179,7 +179,8 @@ async fn send(work: &Work, job: &Job, look: &Look, tree: String, mut entries: Ve
     if disk::fingerprint(&work.disk.tree(&job.path)?) != tree {
         return Err(Error::Moved);
     }
-    let begun = work.records().upload(&key)?.filter(|begun| begun.hash.as_ref() == Some(&tree));
+    let base = job.was.as_ref().map(|was| was.rev);
+    let begun = work.records().upload_since(&key, base)?.filter(|begun| begun.hash.as_ref() == Some(&tree));
     let begun = begun.unwrap_or_else(|| Upload {
         upload: crypto::new_id(),
         size: look.size,
@@ -187,7 +188,7 @@ async fn send(work: &Work, job: &Job, look: &Look, tree: String, mut entries: Ve
         changed: look.changed,
         inode: look.inode,
         hash: Some(tree.clone()),
-        base: job.was.as_ref().map(|was| was.rev),
+        base,
     });
     work.records().note_upload(&key, &begun)?;
     let mut body = transfer::destination(job, begun.base);

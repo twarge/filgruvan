@@ -284,7 +284,7 @@ impl Records {
         tracing::trace!("forget {id}");
         self.db.prepare_cached("DELETE FROM synced WHERE id = ?1")?.execute([id])?;
         self.synced.remove(id);
-        Ok(())
+        self.end_upload(&format!("contents:{id}"))
     }
 
     /// What was `id` is another item from now on, and holds what `id` did.
@@ -315,6 +315,13 @@ impl Records {
     pub fn upload(&self, key: &str) -> Result<Option<Upload>> {
         let found = self.db.prepare_cached("SELECT data FROM uploads WHERE id = ?1")?.query_row([key], |r| r.get::<_, String>(0));
         Ok(found.optional()?.and_then(|data| serde_json::from_str(&data).ok()))
+    }
+
+    /// One that was begun and not finished, if it follows what is in sync now.
+    /// Otherwise it is from before something else came, and out of date:
+    /// finishing it would bring old contents back.
+    pub fn upload_since(&self, key: &str, base: Option<i64>) -> Result<Option<Upload>> {
+        Ok(self.upload(key)?.filter(|begun| begun.base == base))
     }
 
     pub fn note_upload(&self, key: &str, upload: &Upload) -> Result<()> {

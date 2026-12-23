@@ -225,7 +225,7 @@ async fn dress(work: &Work, job: &Job, look: &Look, mut was: Synced, item: &Item
 /// If the answer to a commit got lost, asks again. The server gives the same
 /// answer, or does it now. Either way it is known then what it has.
 async fn go_on(work: &Work, job: &Job) -> Result<bool> {
-    let begun = work.records().upload(&job.key())?;
+    let begun = work.records().upload_since(&job.key(), job.was.as_ref().map(|was| was.rev))?;
     let Some(upload) = begun.filter(|upload| upload.hash.is_some()) else { return Ok(false) };
     commit(work, job, upload).await?;
     Ok(true)
@@ -235,8 +235,8 @@ async fn go_on(work: &Work, job: &Job) -> Result<bool> {
 async fn send(work: &Work, job: &Job, opened: Opened, hash: Option<String>) -> Result<()> {
     let key = job.key();
     let look = opened.look;
-    let begun = work.records().upload(&key)?.filter(|upload| upload.is_of(&look));
     let base = job.was.as_ref().map(|was| was.rev);
+    let begun = work.records().upload_since(&key, base)?.filter(|upload| upload.is_of(&look));
     let note = |upload: &str, hash: Option<String>| {
         let (size, modified, changed, inode) = (look.size, look.modified, look.changed, look.inode);
         let upload = Upload { upload: upload.to_owned(), size, modified, changed, inode, hash, base };
