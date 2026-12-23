@@ -222,7 +222,7 @@ It also builds on a Mac, without inotify and leases, to work on. Only Linux is s
 
 ## What was built, and tested
 
-The first step is done, in about LINES lines of which a third are tests. All of this was **tested** on 23 December 2026 on Ubuntu 24.04 (ARM, kernel 6.8, ext4, OpenSSL 3.0.13), in a virtual machine, against a development server.
+The first step is done, in about 5,800 lines, and 1,700 more for tests: more than estimated, mostly for the order in which moves and names have to happen. All of this was **tested** on 23 December 2026 on Ubuntu 24.04 (ARM, kernel 6.8, ext4, OpenSSL 3.0.13), in a virtual machine, against a development server.
 
 ### Differences from the plan
 
@@ -232,7 +232,8 @@ The first step is done, in about LINES lines of which a third are tests. All of 
 | Many deletions: 500 files | The same. While they wait, everything else goes on |
 | Two items that take each other's names, or a new one that needs a name which is about to be free | One gets another name for a moment. Without that, both sides waited for each other |
 | Files with several names (hard links) | Each name is a file of its own on the server and on other computers |
-| When the server ends the session, files go one by one | The same, but without a flush for each. 4,700 files took over two minutes otherwise |
+| When the server ends the session, files go one by one | The same, but without a flush for each. 4,700 files took over two minutes otherwise, and now 4 seconds |
+| *Moved* and *moved*: the last one counts | Except for two folders that each went into the other. There the server's order counts, and this computer takes its own move back |
 
 ### What was tried by hand, as a systemd service
 
@@ -242,18 +243,19 @@ The first step is done, in about LINES lines of which a third are tests. All of 
 | `/usr/share/doc`, 4,700 files, folders and links, with three `kill -9` in between | The same on both |
 | `sed -i`, appending, saving through a new file, a hard link, `chmod +x` | On the other computer after 4 seconds |
 | New contents with the same size and date | Noticed |
-| A git repository with `git gc` | The copy passes `git fsck`. That isn't a reason to sync one: two people at once would still break it |
+| A small git repository with `git gc` | The copy passes `git fsck`. That isn't a reason to sync one: two people at once would still break it |
 | A queue for only 16 messages, and 1,000 new files | All there after 19 seconds |
 | Only 20 folders may be watched | `filer status` says so. A change took 64 seconds |
 | 1,001 deletions | Held. `filer put-back` brought all of them back |
 | No server for a while, with changes on both sides | One conflicted copy, nothing lost |
-| The server ends the session | Only what was never sent stayed, in `~/Filer - Not Sent 2026-12-23` |
+| The server ends the session | After 4 seconds, only what was never sent was still there, in `~/Filer - Not Sent 2026-12-23` |
 | Nothing to do for 10 seconds | No measurable work, 68 MB of memory |
 
 ### What the tests do
 
 - **Both sides:** the cases in *Who wins* and *The hard cases*, against a real server in the same process.
 - **Stopped at every step:** the same work again and again, stopped one step later each time, both before and after each change on the disk, in the records and on the server. Signing out is tested the same way.
+- **Encrypted:** the same server with TLS. A certificate that nobody vouches for is refused, and so is one for another name.
 - **Cut lines:** 30 MB through a connection that breaks every 7 or 14 MB. It goes on where it was.
 - **Anything at any time:** two computers on which files, folders and packages are written, moved and deleted at random, while syncs are stopped and cut off. Each text is written only once, so at the end each can be accounted for. SEEDS
 - **The program itself:** signing in with a code and with a browser, `kill -9`, a folder that is missing, a session that the server ends, signing out.
