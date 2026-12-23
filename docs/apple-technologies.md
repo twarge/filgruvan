@@ -1,26 +1,24 @@
 # Which Apple technologies to adopt
 
-A study from 22 December 2026, of `main` at commit `b8d1821`. Nothing here is built.
+A study from 22 December 2026, of `main` at commit `b8d1821`. Since then the owner has decided on the Mac App Store, and most of the list below is built. The sections say what came of it.
 
 ## The answer
 
-Do these, in this order:
-
-| | What | What people notice | Why now | Size |
-|---|---|---|---|---|
-| 1 | [**Sign for distribution and notarise**](#1-sign-for-distribution-and-notarise), then updates | The app opens on any Mac, and keeps working | `make app` makes a development build. It runs only on Macs registered with the developer's team, for at most a year. Everything else depends on this | 50–150 lines of scripts, and a certificate. Updates: 100–200 more |
-| 2 | [**Finder alerts for shared folders**](#2-finder-alerts-for-shared-folders) | "People this folder is shared with will see it. Move?" *before* it happens | Folders can now be shared, and one drag changes who sees a file. macOS does the work | 60–120 lines, mostly settings |
-| 3 | [**Notifications**](#3-notifications) | "Anna shared *Plans* with you", "3 files aren't synced" | Today people find out only by looking in the menu | 150–300 lines |
-| 4 | [**Thumbnails for files that aren't downloaded**](#4-thumbnails) | Pictures and first pages in Finder, in place of blank icons | The biggest visible gap in Finder. The web can use them too | 400–600 lines, with a database change |
-| 5 | [**An iPhone and iPad app**](#5-an-iphone-and-ipad-app), for the Files app only at first | Their files on the phone | The biggest gap of all, and most of the code exists. Start with a trial, then decide | 1,500–3,000 lines, App Store review, probably push |
-
-1 to 3 are small. 4 is a middling piece of work. 5 is a project of its own, and needs a decision first.
+| | What | What people notice | State |
+|---|---|---|---|
+| 1 | [**Get into the Mac App Store**](#1-get-into-the-mac-app-store) | The app opens on any Mac, and updates by itself | To do. Needs the owner's Apple account |
+| 2 | [**Finder alerts for shared folders**](#2-finder-alerts-for-shared-folders) | "People this folder is shared with will see it. Move?" *before* it happens | Built. Not seen in Finder yet |
+| 3 | [**Notifications**](#3-notifications) | "Anna shared *Plans* with you", "3 files aren't synced" | Built. Not seen on a real Mac yet |
+| 4 | [**Thumbnails for files that aren't downloaded**](#4-thumbnails) | Pictures and first pages in Finder, in place of blank icons, and on the web | Built. Seen on iPad, not in Finder yet |
+| 5 | [**An iPhone and iPad app**](#5-an-iphone-and-ipad-app), for the Files app | Their files on the phone | Built. Tried in the simulator, not on a device |
+| 6 | [**Desktop & Documents**](#6-desktop--documents) | Both folders are in Filgruvan and on every Mac | Built, off by default. **Not tried with real folders** |
+| 7 | [**Siri, Shortcuts and search**](#7-siri-shortcuts-and-search) | Find and open any file from Spotlight or by voice, on the iPhone too | Recommended next |
 
 **On the Mac, push notifications from Apple aren't worth it.** The standing connection does the job. On an iPhone there is no such connection, so there the question [comes back](#push-who-holds-the-key).
 
 **No technology was found for the three known limits.** See [below](#the-known-limits).
 
-Sizes are estimates, in lines of code with tests. Labels in this study:
+Sizes are estimates, in lines of code with tests, from before anything was built. Labels in this study:
 
 | Label | Meaning |
 |---|---|
@@ -28,33 +26,41 @@ Sizes are estimates, in lines of code with tests. Labels in this study:
 | **Read** | In Apple's documentation, the headers of the macOS 27.3 SDK, or source code. Not run |
 | **Reported** | Others say so. Not checked here |
 
-## What to do next
+## The main steps
 
-### 1. Sign for distribution and notarise
+### 1. Get into the Mac App Store
 
-**Now** (tested, by looking at a build made with `make app`): it is signed with an *Apple Development* certificate and isn't notarised. macOS's own check, `spctl`, rejects it. Its profile names the Macs it may run on, and ends after a year. Both programs in it carry `get-task-allow`, which is meant for debugging; Apple [refuses to notarise](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) such an app (read).
+**Now** (tested, by looking at a build made with `make app`): it is signed with an *Apple Development* certificate. It runs only on the Macs that its profile names, for at most a year.
 
-**Needed:**
+The store does away with the rest of what the first version of this study asked for: no *Developer ID* certificate, no notarising by hand, no Sparkle. Updates come [only through the store](https://developer.apple.com/app-store/review/guidelines/#2.4.5) (read).
 
-- A *Developer ID Application* certificate, and Developer ID profiles for the app and the extension. Profiles are needed because both use a [keychain group](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles). An account holder must make them. The $99 a year for the Apple Developer Program covers it.
-- A script that archives, signs, sends the app to Apple with `notarytool`, and staples the answer to it. No person at Apple reviews it.
-- File Provider needs [no special permission](https://developer.apple.com/help/account/reference/supported-capabilities-macos/) from Apple for this (read).
+**From the owner's Apple account:**
 
-**Privacy and FIPS:** Apple gets the app, no user data. Nothing changes in the cryptography.
+- Membership in the Apple Developer Program, $99 a year.
+- An *Apple Distribution* certificate, and store profiles for the app and its extension. Xcode can make both.
+- A record in App Store Connect. One record can hold the Mac, iPhone and iPad app, as they share a bundle ID.
+- A name for the store, of [at most 30 characters](https://developer.apple.com/app-store/review/guidelines/#2.3.7). "Filer" alone is taken.
+- Screenshots, a description, and the public address of a privacy policy.
+- A server that Apple's reviewers can reach, with [an account for them](https://developer.apple.com/app-store/review/guidelines/#2.1). Sign-in is by passkey only, so they need a way to get one, such as a Pocket ID sign-up link or one-time code. **This is the likeliest thing to hold up the review.** Use a server of its own with made-up files.
 
-**Then choose how the app reaches people, and how it is updated:**
+**Still to do in the app:**
 
-| Way | Good for | Against |
+| What | Why | Size |
 |---|---|---|
-| Device management (MDM) | Managed Macs. It can also allow the place in Finder by itself, see [managed settings](#worth-doing-later) | Only for them |
-| [Sparkle](https://sparkle-project.org/documentation/sandboxing/), as Nextcloud, Proton and SeaDrive have (read) | Everyone else. Updates by themselves | Its Ed25519 check is its own code, not the system's FIPS module. Apple's signature is checked as well. Needs a place for the downloads and a key to guard |
-| Mac App Store | People who look there | Review, with a working server and account for the reviewer. Slower fixes |
+| A privacy manifest, `PrivacyInfo.xcprivacy` | The app uses `UserDefaults` and the dates of files, for which Apple [wants a reason](https://developer.apple.com/documentation/technotes/tn3183-adding-required-reason-api-entries-to-your-privacy-manifest). Needed for iPhone; whether for the Mac too was not found | 30 lines |
+| A link to the privacy policy | It has to be in the app as well (reported) | 5 lines |
+| [`ITSAppUsesNonExemptEncryption`](https://developer.apple.com/documentation/bundleresources/information-property-list/itsappusesnonexemptencryption) | Else the store asks about encryption for each version. The app has no encryption of its own: only HTTPS and SHA-256 from the system. That is usually [exempt](https://developer.apple.com/forums/thread/684398) (reported), but the owner declares it | 1 line |
+| A script that archives and uploads | | 30–60 lines |
 
-**Advice:** MDM where there is one, and Sparkle for the rest. Leave out the store.
+**The Mac store's own rules** (read, 2.4.5): the app has to be in the sandbox, start at login only if someone asks for it, and add no code later. It does all of that already.
 
-**Risks:** Moving from the development build to the new one may ask for sign-in or *Enable* again. After an update, macOS may go on running the old extension ([reported](https://developer.apple.com/forums/thread/729541)). Try both on a spare Mac.
+**What the developer collects:** nothing. Files go to a server that the user or their organisation runs. Apple's [definition](https://developer.apple.com/app-store/app-privacy-details/) speaks of data that the developer can access, but doesn't mention such servers.
+
+**Risks:** Moving from the development build to the store's may ask for sign-in or *Enable* again. After an update, macOS may go on running the old extension ([reported](https://developer.apple.com/forums/thread/729541)). Try both on a spare Mac. Fixes wait for a review, so the server has to go on working with older apps.
 
 ### 2. Finder alerts for shared folders
+
+**Built** as below, also for a move from one shared folder to another, and with "Don't ask again". macOS's reading of the rules is not tried yet.
 
 An extension can describe alerts in its `Info.plist`, under `NSFileProviderUserInteractions`. Finder shows them before it moves, copies, renames or deletes something. Apple's own example is moving a file into a shared folder (read, `NSFileProviderItem.h`). Proton uses them to protect its online documents (read, `Info.plist` of [mac-drive](https://github.com/ProtonDriveApps/mac-drive)). Nextcloud doesn't. No product was found that warns about shared folders this way.
 
@@ -79,6 +85,8 @@ An extension can describe alerts in its `Info.plist`, under `NSFileProviderUserI
 
 ### 3. Notifications
 
+**Built**, all five, and one that suggests Desktop & Documents where the server wants that. None names a file. People turn them off under *Account…*.
+
 These are [local](https://developer.apple.com/documentation/usernotifications): the running app shows them. Apple's servers have no part in it.
 
 | Notification | Where it comes from |
@@ -96,6 +104,8 @@ These are [local](https://developer.apple.com/documentation/usernotifications): 
 **Leave out:** a notice for every changed file. Nobody wants those from a shared folder.
 
 ### 4. Thumbnails
+
+**Built** as designed below, for Finder, the Files app and the web. The database version stayed the same, since the new table is simply added.
 
 The extension can give macOS [small pictures](https://developer.apple.com/documentation/fileprovider/nsfileproviderthumbnailing) of files that aren't on the Mac. macOS keeps them until the file changes (read; macOS 11, iOS 16). Nextcloud does this. Proton doesn't (read). Microsoft tells people with missing thumbnails to keep the files downloaded, and Dropbox users complain of them (reported).
 
@@ -130,6 +140,8 @@ This was in a small app, not in an extension, which may have less memory.
 
 ### 5. An iPhone and iPad app
 
+**Built:** sign-in, several servers, what is still to be sent, notifications while the app is open, and everything the Files app does. iOS makes people turn on the place once, under *Browse*. Signing out keeps what was never sent. Sharing with people and the history are still for the Mac and the web.
+
 At first only what the Files app needs: sign in, see the spaces, open, save, share a link. No file browser of its own.
 
 **What exists** (tested, by type-checking for iOS 18, not by running): of the 2,140 lines of the extension and its shared code, about 25 had to be set aside or changed. They are the parts that only a Mac has: AppKit, partial downloads, search, and details of the drive. One error was left, a [setting](../mac/Sources/Files/FileItem.swift) that has another name on iOS. More errors could hide behind it.
@@ -149,6 +161,45 @@ At first only what the Files app needs: sign in, see the spaces, open, save, sha
 Of the iPhone apps whose code was read (Nextcloud, Proton, Seafile, ownCloud, OpenCloud, Cryptomator), only Seafile's uses the newer kind of extension that Filgruvan has. So there are few examples to learn from.
 
 **To try it cheaply:** a bare app in the iPhone Simulator, with its own IDs, against a development server. That settles sign-in, browsing, opening and saving before anyone pays for the rest: roughly 300 lines.
+
+### 6. Desktop & Documents
+
+**Built**, for [macOS 15](https://developer.apple.com/documentation/fileprovider/nsfileprovidermanager/claimknownfolders(_:localizedreason:completionhandler:)). It takes a yes from three sides:
+
+| Who | How |
+|---|---|
+| The server | `desktop_and_documents` in `filgruvan.toml`: `"off"`, `"allow"` or `"suggest"`. Off by default |
+| The person | *Keep Desktop and Documents here* under *Account…*, on each Mac |
+| macOS | Asks the person itself. iCloud must not have the folders |
+
+macOS takes both folders or neither. They go into *My Files*, which only their owner can see, and all Macs of one person share them.
+
+**Not tried with real folders**, as that would have moved those of the Mac this was built on. The tests use a stand-in for macOS. Apple's documentation doesn't say what happens to files already in the folders, when it starts or when it ends. A mistake here hits everything someone has. **Before a server allows it, try it with a separate macOS account or a spare Mac:**
+
+1. Fill both folders, also with a large file, an app and a Git repository.
+2. Turn it on. Is everything there, on the Mac and on the web?
+3. Do the same on a second Mac, with files of the same names.
+4. Turn it off, and sign out. Where are the files?
+5. Go offline while files are being sent, then turn it off.
+
+### 7. Siri, Shortcuts and search
+
+**Today:**
+
+| | Mac | iPhone and iPad |
+|---|---|---|
+| Files the device knows | macOS indexes them itself | iOS should as well. Not tried |
+| Files it has never seen | From macOS 26, Spotlight asks the server, by name | Not in Spotlight: Apple has [no such search](https://developer.apple.com/documentation/fileprovider/nsfileprovidersearching) for iOS (read, SDK 27.3) |
+| Words inside files | Only of downloaded files | Not tried |
+| Siri, Shortcuts | Nothing | Nothing |
+
+**Recommended, in this order:**
+
+1. **A few actions with App Intents, and files as an entity.** Find a file, open it, copy its link, and "Is everything synced?". The entity looks files up on the server when someone asks, so no list of names has to sit on the device. This gives most on the iPhone, where the server can't be searched otherwise except on the web. One set of code for both. 250–400 lines. Shortcuts can pass results on to Apple's or other models, but only if the user builds that.
+2. **An index of names on the server**, once it is slow. A search now [reads every name](../server/src/model.rs) that the person may see. SQLite's FTS5 with its *trigram* tokenizer finds parts of words as well, but nothing shorter than three letters, so the present search has to stay for those. It is in the SQLite that the server is built with. Measure first, with as many files as are expected. 100–200 lines.
+3. **Words inside files, only if people ask for it.** Also with FTS5. The Mac that uploads a file would take out its text, as it makes the thumbnail, so that the server never opens files from users. Results follow the same rules of access. **The catch:** files are encrypted on the server's storage. The index would hold their words readable in the database, unless that is encrypted too. 500–800 lines.
+
+**Not** a copy of all names in each device's own index (Core Spotlight), and no search by meaning, see [what to leave out](#what-to-leave-out).
 
 ## Push: who holds the key
 
@@ -173,20 +224,18 @@ So someone else who runs their own Filgruvan server has three choices:
 
 **On the Mac: no.** The app already runs from login and holds a connection to each server ([`Sync`](../mac/Sources/App/Sync.swift)). News arrives at once, Apple learns nothing, and any server works. Nextcloud's Mac app has a standing connection of its own or asks every 30 seconds, and Proton asks every 90 (read); neither uses push. The one gain would be news while the app is quit. How reliable push is then was not tested.
 
-**For an iPhone app:** begin without. If it is missed, the servers run by the app's own team can use its key. Build a relay only if others really use the app.
+**For the iPhone app:** it is built without, and hears of changes when someone looks. If it is missed, the servers run by the app's own team can use its key. Build a relay only if others really use the app.
 
 ## Worth doing later
 
 | What | What people notice | Needs | Size | When |
 |---|---|---|---|---|
-| **Managed settings** (MDM) | No server address to type, no *Enable* to click | The app reads a preset address from managed preferences. From macOS 26.4 the profile [`com.apple.fileproviderd`](https://developer.apple.com/documentation/devicemanagement/fileprovider) can turn the place in Finder on (read). Not for places made before the Mac was managed. OneDrive, Google and Nextcloud have such settings | 50–100 lines | With step 1, if there are managed Macs |
-| **A few actions for Shortcuts and Spotlight** (App Intents) | "Copy Filgruvan link", "Browse history", "Is everything synced?" from Spotlight or a shortcut | macOS 13; run from Spotlight on 26. No entitlement. Shortcuts can pass results on to Apple's or other models, but only if the user builds that | 150–250 lines | Any time. Few products have them, so don't expect many to miss them |
-| **Desktop & Documents** | Both folders are in Filgruvan and on every Mac, as with iCloud | [macOS 15](https://developer.apple.com/documentation/fileprovider/nsfileprovidermanager/claimknownfolders(_:localizedreason:completionhandler:)). Only both together, with the user's consent, and a way back. iCloud's must be off. No product was found that surely uses it | 200–400 lines, much more testing | After *keep downloaded*, and once the app has run for some months. A mistake here hits everything someone has |
+| **Managed settings** (MDM) | No server address to type, no *Enable* to click | The app reads a preset address from managed preferences. From macOS 26.4 the profile [`com.apple.fileproviderd`](https://developer.apple.com/documentation/devicemanagement/fileprovider) can turn the place in Finder on (read). Not for places made before the Mac was managed. OneDrive, Google and Nextcloud have such settings | 50–100 lines | If there are managed Macs |
 | **Test mode** | Nothing | An entitlement for development builds lets tests make places in Finder [without the click](https://developer.apple.com/documentation/fileprovider/nsfileproviderdomain/testingmodes-swift.property) (read). Needs an App ID and profile made for it | 50–100 lines | When the tests in Finder become a burden. It would have helped every study so far |
 | **Local network message** | "Filgruvan isn't allowed on your local network", not "can't reach the server" | macOS asks before an app may reach a server at a [local address](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy). With Nextcloud the extension was refused while the app was allowed ([reported](https://help.nextcloud.com/t/249883)) | 50 lines | When someone runs a server at home. Doesn't matter for servers on the internet |
 | **Crash and hang reports** (MetricKit) | Better answers when something breaks | macOS 12. macOS gives the app its own reports. Let the user send them; don't do it silently | 80–150 lines | With more than a handful of users |
 | **Other languages** | The app in their language | A string catalogue. Texts in the server and web too | 100 lines and the translations | When someone asks |
-| **Accessibility check** | It works with VoiceOver and the keyboard | Some labels are there. Nobody has gone through the whole app | A day of testing | With step 1 |
+| **Accessibility check** | It works with VoiceOver and the keyboard | Some labels are there. Nobody has gone through the whole app | A day of testing | Before the store |
 | **Drives on external disks** | A large space on another disk | macOS 15, encrypted APFS only. OneDrive and Dropbox (beta) have it, with [limits](https://help.dropbox.com/installs/mac-external-drive-support) | 200–300 lines | If disks fill up. *Keep downloaded* makes that likelier |
 | **A widget or control** | Sync status on the desktop or in Control Center | A third program in the app. Controls: macOS 26 | 200 lines | Hardly worth it: the menu bar shows the same |
 | **Last used date, and "Edited by"** | A useful *Recents*; who changed a file | The extension tells macOS. The server knows who | 30–60 lines | With other work on the extension. What Finder shows of it is not checked |
@@ -231,22 +280,23 @@ The task named some of these as open. They are in the app:
 
 | Candidate | From macOS | Server | Mac | Account | Reaches Apple | Verdict |
 |---|---|---|---|---|---|---|
-| Developer ID, notarisation | any | – | scripts | Certificate, profiles | The app | **1** |
-| Sparkle | any | Downloads | app | – | – | **1**, second part |
-| Finder alerts | 11 | – | extension | – | – | **2** |
-| Local notifications | any | probably – | app, extension | – | – | **3** |
-| Thumbnails | 11 | yes | extension | – | – | **4** |
-| iPhone and iPad app | iOS 18 | little | new app | App IDs, review | The app | **5**, trial first |
+| Mac App Store | any | One for the review | little | Certificate, profiles, record | The app | **1** |
+| Developer ID, notarisation, Sparkle | any | Downloads | scripts, app | Certificate, profiles | The app | Not with the store |
+| Finder alerts | 11 | little | extension | – | – | **2**, built |
+| Local notifications | any | – | app, extension | – | – | **3**, built |
+| Thumbnails | 11 | yes | extension | – | – | **4**, built |
+| iPhone and iPad app | iOS 18 | little | new app | App IDs, review | The app | **5**, built |
 | Managed settings | any; 26.4 for *Enable* | – | app | – | – | Later, small |
-| App Intents, Shortcuts | 13 | – | app | – | If the user passes it on | Later, small |
+| App Intents, Shortcuts | 13 | – | app | – | If the user passes it on | **7**, next |
 | Test mode | 11.3 | – | tests | App ID, profile | – | Later, small |
-| Desktop & Documents | 15 | – | app, extension | – | – | Later |
+| Desktop & Documents | 15 | a setting | app, extension | – | – | **6**, built, to be tried |
+| Full-text index of names | – | yes | – | – | – | **7**, when slow |
+| Words inside files | – | yes | extension | – | – | **7**, if asked for |
 | External disks | 15 | – | app, extension | – | – | Later |
 | MetricKit | 12 | – | app | – | – | Later |
 | Languages, accessibility | any | texts | app | – | – | Later |
 | Widgets, controls | 14 / 26 | – | new part | App ID | – | Hardly |
 | Push for File Provider | 10.15 | yes | app, extension | Key | Device, time, server, account hash | Not on the Mac |
-| Mac App Store | any | – | – | Review | The app | No |
 | Core Spotlight, search by meaning | 10.13 / 15 | yes | app, extension | – | Possibly, through Siri | No |
 | Finder Sync | 10.10 | – | new part | – | – | No |
 | Native passkeys, universal links | 12 | yes | app | App ID | Domain names | No |
@@ -292,13 +342,14 @@ Versions read: nextcloud/desktop `d7c9d7e`, nextcloud/ios `77810c0`, ProtonDrive
 
 **Read in the macOS 27.3 SDK:** `NSFileProviderItem.h` (alerts), `NSFileProviderReplicatedExtension.h` (thumbnails), `NSFileProviderDomain.h` (test modes), and the availability of each interface in the tables.
 
-**Not tried:** alerts, notifications and thumbnails in a real place in Finder. Each new test app there needs a click on *Enable*, and nothing in the ranking hung on it.
+**Not tried:** alerts, notifications and thumbnails in a real place in Finder, which needs a click on *Enable*. Desktop & Documents with real folders. The iPhone app on a device.
 
 ## Still open
 
-- Whether alerts also appear outside Finder, and whether macOS words them well. To be tried first in step 2.
+- Whether alerts also appear outside Finder, and whether macOS words them well.
 - Which sizes of thumbnail Finder asks for, how many at once, and whether signing out clears them.
-- Whether the move to a Developer ID build keeps the sign-in and the place in Finder, and whether an update restarts the extension.
+- What macOS does with the files in Desktop and Documents, when it starts and when it ends.
+- Whether the move to the store's build keeps the sign-in and the place in Finder, and whether an update restarts the extension.
 - How well Apple's push works for a Mac whose app is quit. Apple says only that too many are held back, not how many.
 - Whether a given device management service passes on the settings from macOS 26.4.
 - FIPS on macOS 26 and 27: Apple's modules for them were not yet certified. Those for macOS 15 are.
@@ -306,11 +357,16 @@ Versions read: nextcloud/desktop `d7c9d7e`, nextcloud/ios `77810c0`, ProtonDrive
 
 ## Decisions for the owner
 
-1. **A Developer ID certificate**, and who makes and keeps it. Then: device management, Sparkle or both?
-2. **Notifications:** which ones, and may they name files?
-3. **Thumbnails:** is it fine that pictures of files stay in a cache on each Mac, also for files never downloaded there?
-4. **An iPhone app:** wanted at all, and for whom? That decides between App Store, private app and TestFlight.
-5. **If so, push:** none, only for one's own servers, or a relay for everyone's?
-6. **Other people's servers:** decided. Filgruvan has the Apache License 2.0, so anyone may build it and run it. Without a relay, their copies of an iPhone app would need their own Apple account and key for push.
-7. **Desktop & Documents:** decided: yes, if possible. The switch is in the app, as macOS wants the person's consent on each Mac; the server says whether it is allowed or suggested.
-8. **An App ID for test mode**, so that tests in Finder need no click.
+**Made:** Mac App Store. Apache License 2.0, so anyone may build the app and run a server. Steps 2 to 5. Desktop & Documents, with a switch in the app and a say for the server.
+
+**Open:**
+
+1. **The name**, in the store and in Finder. They may differ.
+2. **The review:** which server and account do Apple's reviewers get, and how do they sign in without a passkey of their own?
+3. **A privacy policy:** who writes it, and where is it?
+4. **iPhone and iPad** in the store at the same time, or the Mac first? The Mac alone is less to get reviewed.
+5. **Thumbnails:** is it fine that pictures of files stay in macOS's cache, also for files never downloaded there?
+6. **Desktop & Documents:** who tries it, on which spare Mac?
+7. **Siri and Shortcuts:** build them next?
+8. **Push** for the iPhone: none, only for one's own servers, or a relay for everyone's? Other people's servers can't use the app's key, and without a relay their own copy of the app would need its own Apple account.
+9. **An App ID for test mode**, so that tests in Finder need no click.
