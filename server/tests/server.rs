@@ -295,6 +295,29 @@ async fn a_code_caught_by_another_app_is_worthless() {
     assert_eq!(w.post("/auth/device/token", &json!({ "code": code, "verifier": "a guess" })).await.status, 401);
 }
 
+/// For a computer without a browser: the code is read on another one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_can_be_typed_in() {
+    let w = World::new().await;
+    let challenge = B64.encode(sha256(b"its own verifier"));
+    let start = format!("/auth/device?name=%3Cb%3Enas%20%7Bcode%7D&state=s&challenge={challenge}&show=1");
+    let page = w.visit(&start, "ann").await;
+    assert_eq!(page.status, 200);
+    assert!(page.headers["content-type"].to_str().unwrap().starts_with("text/html") && page.headers["cache-control"] == "no-store");
+    assert_eq!(page.cookie("filgruvan-session"), None, "the browser itself isn’t signed in");
+    let text = String::from_utf8(page.body.to_vec()).unwrap();
+    assert!(text.contains("“&lt;b&gt;nas {code}”"), "{text}");
+    let code = text.split("class=\"code\">").nth(1).unwrap().split('<').next().unwrap().replace('-', "");
+    assert!(code.len() == 12 && code.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()), "{code}");
+    let collect = |verifier: &str| json!({ "code": code, "verifier": verifier });
+    let done = w.post("/auth/device/token", &collect("its own verifier")).await.ok();
+    assert_eq!(done["user"]["name"], "Ann");
+    assert_eq!(w.post("/auth/device/token", &collect("its own verifier")).await.status, 401, "it works once");
+    // Without it, everything is as it was.
+    let answer = w.visit(&start.replace("&show=1", ""), "ann").await;
+    assert!(answer.location().starts_with("filgruvan://signed-in?code="));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn another_site_cannot_use_a_browsers_cookie() {
     let w = World::new().await;

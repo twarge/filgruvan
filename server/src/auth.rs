@@ -8,7 +8,7 @@
 use crate::{
     app::{App, Inner},
     config::{Config, SignIn},
-    crypto::{fetch, new_id, new_secret, sha256, verify_es256, verify_es384, verify_rs256},
+    crypto::{fetch, new_id, new_secret, random, sha256, verify_es256, verify_es384, verify_rs256},
     db::{self, now},
     error::{Error, Result},
     model::{self, User},
@@ -101,7 +101,8 @@ struct Flow {
 #[derive(Clone)]
 enum Purpose {
     Web { return_to: String },
-    Device { name: String, challenge: String, state: String },
+    /// With `show`, someone types the code in, as that computer has no browser.
+    Device { name: String, challenge: String, state: String, show: bool },
 }
 
 /// A Mac's sign-in, done but not yet collected by the app.
@@ -415,6 +416,8 @@ struct DeviceQuery {
     name: String,
     challenge: String,
     state: String,
+    #[serde(default)]
+    show: Option<u8>,
 }
 
 async fn device(State(app): State<App>, Query(q): Query<DeviceQuery>) -> Result<Response> {
@@ -422,7 +425,7 @@ async fn device(State(app): State<App>, Query(q): Query<DeviceQuery>) -> Result<
         return Err(Error::Invalid("The app sent an incomplete request.".into()));
     }
     let name = q.name.chars().filter(|c| !c.is_control()).take(80).collect();
-    go(&app, Purpose::Device { name, challenge: q.challenge, state: q.state }).await
+    go(&app, Purpose::Device { name, challenge: q.challenge, state: q.state, show: q.show == Some(1) }).await
 }
 
 async fn go(app: &App, purpose: Purpose) -> Result<Response> {
@@ -498,7 +501,14 @@ async fn finish(app: &App, client: &Client, headers: &HeaderMap, q: CallbackQuer
             let cookies = axum::response::AppendHeaders([(header::SET_COOKIE, clear), (header::SET_COOKIE, session)]);
             Ok((cookies, Redirect::to(&return_to)).into_response())
         }
-        Purpose::Device { name, challenge, state } => {
+        Purpose::Device { name, challenge, show: true, .. } => {
+            let code = short_code();
+            let page = code_page(&name, &code);
+            remember(&app.provider.codes, sha256(code.as_bytes()), Pending { challenge, name, grant, user });
+            let kind = (header::CONTENT_TYPE, "text/html; charset=utf-8".to_owned());
+            Ok(([(header::SET_COOKIE, clear), kind], page).into_response())
+        }
+        Purpose::Device { name, challenge, state, .. } => {
             let code = new_secret();
             remember(&app.provider.codes, sha256(code.as_bytes()), Pending { challenge, name, grant, user });
             let mut url = Url::parse(APP_CALLBACK).unwrap();
@@ -506,6 +516,21 @@ async fn finish(app: &App, client: &Client, headers: &HeaderMap, q: CallbackQuer
             Ok(([(header::SET_COOKIE, clear)], Redirect::to(url.as_str())).into_response())
         }
     }
+}
+
+/// A code to read from one screen and type in at another: 60 bits, without
+/// letters that look like others. Guessing one is worth nothing, as only the
+/// computer that asked can use it.
+fn short_code() -> String {
+    const LETTERS: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+    random::<12>().iter().map(|byte| char::from(LETTERS[usize::from(byte % 32)])).collect()
+}
+
+fn code_page(name: &str, code: &str) -> String {
+    let name = name.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let code = format!("{}-{}-{}", &code[..4], &code[4..8], &code[8..]);
+    // The name last: it could hold what looks like a place for the code.
+    include_str!("../web/code.html").replace("{code}", &code).replace("{name}", &name)
 }
 
 /// Records what the provider says about someone. A first sign-in also makes

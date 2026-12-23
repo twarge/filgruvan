@@ -33,6 +33,10 @@ For another server use **Account… → Add Server…**. To use a different acco
 
 Use iOS or iPadOS 18 or later. For a source build, open [the Xcode project](../mac/Filgruvan.xcodeproj) and run the **Phone** scheme on the device. Sign in, then open **Files → Browse → Filer → Turn On**. Open the test document. Use the website for sharing, history and deleted files. Mac download preferences do not pin files on iOS. Reopen the app to refresh if changes are delayed.
 
+### Linux
+
+A service keeps full copies in `~/Filer`. Follow [Set up a Linux computer](../README.md#set-up-a-linux-computer), then check with `filer status`. Sharing, history and deleted files are on the website. The [design notes](linux-client.md) say how it treats conflicts and what was tested.
+
 ### Browser only
 
 No Apple device is needed. Navigate into a folder before choosing **Upload**. Use the item menu for downloads, links, moves and **Move to Trash**. A viewer will see fewer actions. If a file already exists, use a distinct name whenever another person could be editing or replacing it. If the destination changes while you decide, review it again before replacing anything. Use Finder for document packages.
