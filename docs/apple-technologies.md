@@ -354,7 +354,6 @@ Versions read: nextcloud/desktop `d7c9d7e`, nextcloud/ios `77810c0`, ProtonDrive
 ## Still open
 
 - What macOS does with the drives in Finder when the app's name changes with an update. Try it on a spare Mac first.
-
 - Whether alerts also appear outside Finder, and whether macOS words them well.
 - Which sizes of thumbnail Finder asks for, how many at once, and whether signing out clears them.
 - What macOS does with the files in Desktop and Documents, when it starts and when it ends.
