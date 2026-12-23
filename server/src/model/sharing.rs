@@ -425,6 +425,8 @@ mod tests {
         let seen = w.seen(&w.bob, &plans.id).unwrap();
         assert_eq!((seen.kind, seen.parent, seen.role), (Kind::Space, None, Role::Viewer));
         assert!(seen.is_share && seen.fixed && seen.shared && !seen.can_share);
+        assert_eq!(seen.owner.as_deref(), Some("Ann"));
+        assert_eq!(w.seen(&w.bob, &inside.id).unwrap().owner, None, "only said of the folder itself");
         assert_eq!(w.top(&w.bob), ["Bob", "Team", "Plans"]);
         assert_eq!(w.seen(&w.bob, &inside.id).unwrap().space, plans.id);
         for hidden in [&w.own, &outer.id, &beside.id] {
@@ -439,7 +441,7 @@ mod tests {
         // For Ann it stays where it is.
         let hers = w.seen(&w.ann, &plans.id).unwrap();
         assert_eq!((hers.kind, hers.parent.as_ref()), (Kind::Folder, Some(&outer.id)));
-        assert!(hers.is_share && !hers.fixed && hers.can_share);
+        assert!(hers.is_share && !hers.fixed && hers.can_share && hers.owner.is_none());
         assert_eq!(w.top(&w.ann), ["Ann", "Team"]);
     }
 
