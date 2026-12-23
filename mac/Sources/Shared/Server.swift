@@ -9,6 +9,9 @@ import Foundation
 struct Server: Sendable {
     let address: URL
     var token: String?
+    /// Whether this Mac has its own choice of what to keep downloaded. The server
+    /// then says nothing of the one that this person's other Macs share.
+    var keepsApart = false
 
     private static let session: URLSession = {
         let settings = URLSessionConfiguration.ephemeral
@@ -57,6 +60,7 @@ struct Server: Sendable {
         var request = URLRequest(url: url)
         request.httpMethod = method
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if keepsApart { request.setValue("1", forHTTPHeaderField: "X-Filgruvan-Keeps-Apart") }
         return request
     }
 

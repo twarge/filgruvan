@@ -705,6 +705,10 @@ pub struct Session {
     pub id: String,
     pub kind: String,
     pub user: User,
+    /// Whether this request is from a Mac that has its own choice of what to keep
+    /// downloaded, and so isn't to hear of the one that others share.
+    #[serde(skip)]
+    pub keeps_apart: bool,
 }
 
 impl Session {
@@ -726,7 +730,7 @@ impl Session {
                             groups: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
                             is_admin: r.get(7)?,
                         };
-                        Ok((Session { id: r.get(0)?, kind: r.get(1)?, user }, r.get::<_, i64>(2)?))
+                        Ok((Session { id: r.get(0)?, kind: r.get(1)?, user, keeps_apart: false }, r.get::<_, i64>(2)?))
                     })
                     .optional()?;
                 let (session, used) = found.ok_or(Error::SignedOut)?;
@@ -771,7 +775,9 @@ impl FromRequestParts<App> for Session {
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self> {
         let bearer = parts.headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
         if let Some(token) = bearer.and_then(|v| v.strip_prefix("Bearer ")) {
-            return Self::find(app, token).await;
+            let session = Self::find(app, token).await?;
+            let keeps_apart = parts.headers.contains_key("x-filgruvan-keeps-apart");
+            return Ok(Self { keeps_apart, ..session });
         }
         let token = read_cookie(app, &parts.headers, "filgruvan-session").ok_or(Error::SignedOut)?;
         // A page elsewhere can make a browser send the cookie, but not this.

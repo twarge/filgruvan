@@ -98,7 +98,7 @@ targets:
             - Identifier: $(PRODUCT_BUNDLE_IDENTIFIER).kept
               BadgeImageType: com.apple.icon-decoration.badge.pinned
               Category: Badge
-              Label: Kept on your Macs
+              Label: Kept downloaded
           # Asked before something happens that changes who can see it. Items that
           # this Mac knew before there was a zone don't match until they change.
           NSFileProviderUserInteractions:

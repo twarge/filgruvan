@@ -8,6 +8,7 @@ A study from 22 December 2026, at commit `d34f1ab`, and what was built since.
 | Web | Built: menu, marks, and a list under *Your devices* |
 | Finder | Built: [the two commands](../mac/Sources/Files/Keeping.swift), the policy and a pin beside the name |
 | Mac app | Built: [size check](../mac/Sources/App/KeptFolders.swift) and [list](../mac/Sources/App/KeptSection.swift) in the account window, shown while there is something to choose |
+| Sync or not | Built since: [a switch on each Mac, and one on the server](#a-choice-for-one-mac), both on at first |
 | iPhone and iPad | Left out: the choice is for Macs, and iOS has no such policy |
 
 Links to code in the study point at lines that have moved since. [What is different from the plan](#built-differently) and [what was tried in Finder](#tried-in-finder) come first.
@@ -22,6 +23,23 @@ Links to code in the study point at lines that have moved since. [What is differ
 | *Remove Download* always offered | Only where something is here, or is kept | The rule can use `isDownloaded` (*tested*) |
 
 *Remove Download* on a Mac that leaves a folder out only removes the files there. The keeping goes on elsewhere.
+
+### A choice for one Mac
+
+Syncing takes both: the server (`sync_kept_folders`, on by default) and the Mac (*Sync kept folders with my other Macs*, on by default). If either is off, a Mac is *apart* and has its own choice.
+
+| | How |
+|---|---|
+| Where the choice is | On the Mac, in [the same lists](../mac/Sources/Shared/KeptHere.swift) that say what it goes along with, plus what it leaves out inside a kept folder |
+| Sizes | The server still counts. The Mac sends its choices with `POST /api/keeps`, and they aren't stored |
+| The others' choice | The Mac sends a header (`x-filgruvan-keeps-apart`), and the server says nothing of it |
+| Going apart | It goes on with what it keeps at that moment, exceptions included. Nothing is removed, and the other Macs notice nothing |
+| Coming back | `PUT /api/keeps` adds its choices to the others'. If they disagree about a folder, it is kept. What this Mac left out before, it still leaves out |
+| Turned off on the server | What was synced stays stored and can be read, but not changed. Each Mac starts from it, also one that was away that day. A new Mac starts with nothing |
+| The session ends without the user's doing | The choice stays on the Mac for when they sign in again. *Sign Out* forgets it, and the switch with it |
+| No connection | The switch is remembered and takes effect with the next one |
+
+An app from before this goes on as it was on a server that is off, but its two commands fail there.
 
 ### Tried in Finder
 
@@ -238,6 +256,7 @@ A choice that was taken back stays as null, so that other Macs hear of it. It go
 |---|---|
 | `PUT /api/items/{id}/keep` with `true`, `false` or `null` | Sets this person's choice, and clears their others inside. A choice that only repeats the folder's isn't stored |
 | `GET /api/keeps` | This person's kept folders, each with path, number of files and size. Leaves out what they can't see |
+| `POST /api/keeps`, `PUT /api/keeps` | [Added since](#a-choice-for-one-mac): the same for a Mac's own choices, and adding those to the shared ones |
 | `keep` on each item, only if set | This person's own choice for it |
 
 Viewers may use it, as it changes nothing for others.

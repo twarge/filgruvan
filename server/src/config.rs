@@ -31,6 +31,10 @@ pub struct Config {
     /// Timelines also tell what happened to a file where its reader can't see.
     #[serde(default)]
     pub full_timelines: bool,
+    /// Whether what someone keeps downloaded is the same on all their Macs. If
+    /// not, each Mac keeps a list of its own.
+    #[serde(default = "yes")]
+    pub sync_kept_folders: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -154,5 +158,6 @@ mod tests {
         // It says that these are what they are anyway.
         assert_eq!(format!("{:?}", config.retention), format!("{:?}", Retention::default()));
         assert_eq!(config.desktop_and_documents, Offer::default());
+        assert!(config.sync_kept_folders);
     }
 }

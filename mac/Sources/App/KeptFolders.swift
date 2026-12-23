@@ -40,6 +40,12 @@ final class KeptFolders {
     var needsChoice: Bool { isAsking || folders.contains { !$0.isTaken } }
     private(set) var disk: Disk?
     private(set) var problem: String?
+    /// Whether the server lets this person's Macs share what they keep. None
+    /// until it said so, or if it is too old for anything else.
+    private(set) var isOffered: Bool?
+    /// Whether this Mac's user wants it to have its own choice.
+    private(set) var wantsApart: Bool
+    var isSynced: Bool { isOffered != false && !wantsApart }
     private let place: String
     private let copies: any Copies
     private let here: KeptHere
@@ -53,6 +59,7 @@ final class KeptFolders {
 
     init(_ place: String, _ copies: any Copies, here: KeptHere = .shared, disk: @escaping @Sendable () -> Disk? = Disk.now) {
         (self.place, self.copies, self.here, measure) = (place, copies, here, disk)
+        wantsApart = here.wantsApart(place)
     }
 
     // MARK: Looking
@@ -88,17 +95,51 @@ final class KeptFolders {
         again = nil
     }
 
-    func forget() {
+    /// What was chosen for this Mac alone stays if the session ended without
+    /// its user's doing.
+    func forget(isOver: Bool = false) {
         stop()
-        here.forget(place: place)
-        (folders, isAsking, problem, requested) = ([], false, nil, [])
+        if isOver { here.pause(place: place) } else { here.forget(place: place) }
+        (folders, isAsking, problem, requested, isOffered) = ([], false, nil, [], nil)
+        wantsApart = here.wantsApart(place)
+    }
+
+    /// Whether this Mac shares its choice with the others. Without a connection
+    /// it is remembered, and becomes so with the next one.
+    func sync(_ isOn: Bool, _ server: Server) async {
+        here.want(apart: !isOn, place)
+        wantsApart = !isOn
+        await look(server)
+    }
+
+    /// Makes it so, and returns what is then to be here.
+    private func whatIsKept(_ server: Server) async throws -> [Kept]? {
+        var server = server
+        server.keepsApart = false
+        let offered = try await server.syncsKept()
+        try Task.checkCancellation()
+        isOffered = offered
+        let isApart = offered.map { !$0 || wantsApart } ?? here.isApart(place)
+        if isApart, !here.isApart(place) {
+            let all = try await server.kept() ?? []
+            try Task.checkCancellation()
+            here.part(from: all, in: place)
+        }
+        while !isApart, here.isApart(place) {
+            let own = here.choices(in: place)
+            let all = try await server.share(own)
+            try Task.checkCancellation()
+            // Finder's menu may have changed them meanwhile.
+            if own == here.choices(in: place) { here.join(all, in: place) }
+        }
+        return isApart ? try await server.kept(by: here.choices(in: place)) : try await server.kept()
     }
 
     private func update(_ server: Server) async {
         guard !Task.isCancelled else { return }
         last = .now
         do {
-            if let kept = try await server.kept() { try await use(kept) }
+            if let kept = try await whatIsKept(server) { try await use(kept) }
             problem = nil
         } catch where Task.isCancelled {
         } catch {
@@ -112,7 +153,9 @@ final class KeptFolders {
         // Signed out meanwhile, nothing may be decided any more.
         try Task.checkCancellation()
         show(kept, all)
-        here.drop(here.taken(in: place).subtracting(kept.map(\.item.id)), in: place)
+        // While apart, this is the only one who knows. What is in the trash now
+        // may come back.
+        if !here.isApart(place) { here.drop(here.taken(in: place).subtracting(kept.map(\.item.id)), in: place) }
         decide()
         try await fetch(all)
     }

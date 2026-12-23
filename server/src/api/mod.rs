@@ -46,8 +46,13 @@ pub fn routes() -> Router<App> {
 async fn with_access<T: Send + 'static>(
     app: &App, session: &Session, work: impl FnOnce(&Connection, &Access) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    let id = session.id.clone();
-    app.db.run(move |tx| work(tx, &Access::of(tx, &Session::user(tx, &id)?)?)).await
+    let (id, apart) = (session.id.clone(), session.keeps_apart);
+    app.db
+        .run(move |tx| {
+            let access = Access::of(tx, &Session::user(tx, &id)?)?;
+            work(tx, &if apart { access.keeping(Default::default()) } else { access })
+        })
+        .await
 }
 
 async fn me(State(app): State<App>, session: Session) -> Result<Json<Value>> {
@@ -67,6 +72,7 @@ async fn me(State(app): State<App>, session: Session) -> Result<Json<Value>> {
         "part_size": crate::store::CHUNK,
         "trash_days": app.config.retention.trash_days,
         "logo": logo,
+        "sync_kept_folders": app.config.sync_kept_folders,
         "desktop_and_documents": { "offer": app.config.desktop_and_documents, "folder": own },
     })))
 }

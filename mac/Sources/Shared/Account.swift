@@ -29,7 +29,7 @@ struct Account: Codable, Sendable, Equatable {
 
     var id: String { place ?? user.id }
     var name: String { title ?? address.host() ?? "Filer" }
-    var server: Server { Server(address: address, token: token) }
+    var server: Server { Server(address: address, token: token, keepsApart: KeptHere.shared.isApart(id)) }
     /// The name, and the server's address too if the name doesn't say it.
     var fullName: String { title == nil || name.localizedCaseInsensitiveContains(host) ? name : "\(name) (\(host))" }
 

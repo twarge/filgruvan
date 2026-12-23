@@ -11,9 +11,8 @@ final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
     init(_ item: Item, _ here: KeptHere) {
         self.item = item
         attributes = Attributes(item.attributes)
-        // What this Mac leaves out isn't kept, whatever its folder is.
         #if os(macOS)
-        isKept = item.trashed == nil ? item.keep.map { $0 && here.contains(item.id) } : nil
+        isKept = item.trashed == nil ? here.choice(for: item) : nil
         #else
         // The choice is for Macs.
         isKept = nil

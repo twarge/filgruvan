@@ -285,6 +285,13 @@ exception for that.
 - **Time.** macOS decides when to download. It usually starts within a minute or
   two, but can wait longer on a busy Mac. Open the folder to get it at once.
 - **Finder's *Download Now*** gets files for this Mac and keeps nothing.
+- **A list for one Mac.** Turn off *Sync kept folders with my other Macs* in the
+  account window, and the two commands are about this Mac only. It starts with
+  what it keeps now, and nothing is removed. Turn it on again, and what either
+  this Mac or the others keep is kept on all.
+- **A list for each Mac on a server.** Set `sync_kept_folders = false` in
+  `filgruvan.toml` and restart the server. The switch is then off for everyone,
+  and the website has no *Keep on my Macs*.
 
 Filgruvan has to be open for a choice made elsewhere to arrive. The server and
 the Macs both need a version that can do this.

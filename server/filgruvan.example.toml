@@ -35,6 +35,12 @@ full_timelines = false
 # this back to "off" stops nobody who has turned it on already.
 desktop_and_documents = "off"
 
+# Let the folders that someone keeps downloaded be the same on all their Macs.
+# They can turn this off for a Mac of theirs, but not on if it is off here:
+# each Mac then keeps a list of its own, and the website offers no choice.
+# Changing this removes nothing from any Mac.
+sync_kept_folders = true
+
 # Use a certificate trusted by your Macs (P-256, P-384 or RSA).
 # Omit this section only if a local reverse proxy terminates HTTPS and
 # forwards requests to 127.0.0.1. The proxy then controls TLS settings.

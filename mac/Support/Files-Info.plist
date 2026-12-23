@@ -126,7 +126,7 @@
 				<key>Identifier</key>
 				<string>$(PRODUCT_BUNDLE_IDENTIFIER).kept</string>
 				<key>Label</key>
-				<string>Kept on your Macs</string>
+				<string>Kept downloaded</string>
 			</dict>
 		</array>
 		<key>NSFileProviderUserInteractions</key>

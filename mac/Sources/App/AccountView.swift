@@ -102,6 +102,7 @@ private struct AccountsView: View {
                     LabeledContent("Status", value: sync.words)
                     if sync.state == .disabled { EnableHint().environment(sync) }
                     FoldersRow(sync: sync)
+                    KeepingRow(sync: sync)
                 }
                 if sync.keeping.needsChoice { KeptSection(sync: sync, title: "Kept Downloaded") }
             } else {
@@ -110,6 +111,7 @@ private struct AccountsView: View {
                         AccountRow(sync: sync, signIn: signIn) { renaming = sync } leave: { leave(sync) }
                         if sync.state == .disabled { EnableHint().environment(sync) }
                         FoldersRow(sync: sync)
+                        KeepingRow(sync: sync)
                     }
                     if sync.keeping.needsChoice { KeptSection(sync: sync, title: "Kept Downloaded from \(sync.account.name)") }
                 }
@@ -225,6 +227,29 @@ private struct FoldersRow: View {
             defer { isBusy = false }
             do { try await sync.keepFolders(isOn) } catch { problem = error.localizedDescription }
         }
+    }
+}
+
+/// Whether this Mac and the others keep the same folders downloaded. Not there
+/// at all if the server is too old to leave a choice.
+struct KeepingRow: View {
+    let sync: Sync
+    private var keeping: KeptFolders { sync.keeping }
+
+    var body: some View {
+        if let isOffered = keeping.isOffered, sync.state != .ended {
+            Toggle("Sync kept folders with my other Macs", isOn: Binding(get: { keeping.isSynced }, set: { isOn in
+                Task { await keeping.sync(isOn, sync.account.server) }
+            }))
+            .disabled(!isOffered)
+            Text(words(isOffered)).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private func words(_ isOffered: Bool) -> String {
+        if !isOffered { return "On this server, each Mac has its own. “Keep Downloaded” in Finder is for this Mac only." }
+        if keeping.isSynced { return "What you keep downloaded on one is downloaded on all." }
+        return "“Keep Downloaded” in Finder is for this Mac only."
     }
 }
 

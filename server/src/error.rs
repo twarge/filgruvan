@@ -12,6 +12,8 @@ pub enum Error {
     /// Not signed in, or no longer.
     SignedOut,
     Forbidden(&'static str),
+    /// What is kept downloaded is up to each Mac here.
+    KeepsNotSynced,
     NotFound,
     Invalid(String),
     /// It took days, or was never this person's.
@@ -38,6 +40,7 @@ impl std::fmt::Display for Error {
         match self {
             Self::SignedOut => f.write_str("Sign in to continue."),
             Self::Forbidden(why) => f.write_str(why),
+            Self::KeepsNotSynced => f.write_str("On this server, each Mac has its own choice of what to keep downloaded."),
             Self::NotFound => f.write_str("That item isn’t here any more, or isn’t shared with you."),
             Self::Invalid(why) => f.write_str(why),
             Self::UploadGone => f.write_str("That upload is no longer there. Start it again."),
@@ -78,6 +81,7 @@ impl IntoResponse for Error {
         let (status, code) = match &self {
             Self::SignedOut => (S::UNAUTHORIZED, "signed_out"),
             Self::Forbidden(_) => (S::FORBIDDEN, "forbidden"),
+            Self::KeepsNotSynced => (S::FORBIDDEN, "keeps_not_synced"),
             Self::NotFound => (S::NOT_FOUND, "not_found"),
             Self::Invalid(_) => (S::BAD_REQUEST, "invalid"),
             Self::UploadGone => (S::GONE, "upload_gone"),

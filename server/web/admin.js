@@ -1,7 +1,7 @@
 // Managing the server, and one's own devices.
 
 import { api, attempt, button, confirm, count, date, dialog, empty, h, icon, menu, meter, quiet, size, toast } from "./ui.js";
-import { glyph, keep } from "./files.js";
+import { glyph, keep, syncsKept } from "./files.js";
 import { loadSpaces, logoAddress, render, state, toggle } from "./app.js";
 import { face, roles, sort } from "./share.js";
 
@@ -224,11 +224,11 @@ function sessionTable(sessions, withPerson) {
 export const devices = async () => page("Signed-in devices", null, sessionTable(await api("GET", "/api/admin/sessions"), true));
 
 export const myDevices = async () => {
-  const [sessions, kept] = await Promise.all([api("GET", "/api/sessions"), api("GET", "/api/keeps")]);
+  const [sessions, kept] = await Promise.all([api("GET", "/api/sessions"), syncsKept() ? api("GET", "/api/keeps") : []]);
   return page("Your devices", null,
     h("p", { className: "soft" }, "Every Mac and browser signed in as you. Sign out any you don’t recognize."), h("br"), sessionTable(sessions, false),
     h("br"), h("br"), h("h2", {}, "Kept on your Macs"),
-    h("p", { className: "soft" }, kept.length ? "Every Mac signed in as you downloads these before you open them, if they fit." : "Choose “Keep on my Macs” for a folder, and every Mac signed in as you downloads it before you open it."), h("br"),
+    h("p", { className: "soft" }, !syncsKept() ? "On this server, each Mac has its own choice. In Finder, right-click a folder and choose “Keep Downloaded”." : kept.length ? "Every Mac signed in as you downloads these before you open them, unless they don’t fit or that Mac has its own choice." : "Choose “Keep on my Macs” for a folder, and every Mac signed in as you downloads it before you open it."), h("br"),
     kept.length > 0 && keptTable(kept));
 };
 

@@ -122,6 +122,70 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         #expect(here.taken(in: "b") == ["3"])
     }
 
+    // MARK: A Mac with its own choice
+
+    @Test func partingChangesNothingHere() {
+        let here = memory()
+        // This Mac goes along with f, but for x in it, and not with g.
+        here.take(["f", "ended"], in: "a")
+        here.decline(["g"], in: "a")
+        here.tell(["f", "ended"], in: "a")
+        let all = [kept("f", 1, except: ["x"]), kept("g", 1, except: ["y"])]
+        here.part(from: all, in: "a")
+        #expect(here.isApart("a") && !here.isApart("b") && here.choices(in: "a") == ["f": true, "x": false])
+        #expect(here.untold(in: "a") == ["f", "x", "g", "y", "ended"], "the system took some of them for left out")
+        here.tell(here.untold(in: "a"), in: "a")
+        #expect(here.untold(in: "a").isEmpty)
+        // The server doesn't say any more what others do.
+        #expect(FileItem(item("f"), here).contentPolicy == .downloadEagerlyAndKeepDownloaded)
+        #expect(FileItem(item("x"), here).contentPolicy == .downloadLazily)
+        for id in ["g", "y"] { #expect(FileItem(item(id), here).contentPolicy == .inherited) }
+        #expect(FileItem(item("f", trashed: 1), here).contentPolicy == .inherited)
+
+        here.choose(["f": nil, "x": nil, "z": true, "w": false], in: "a")
+        #expect(here.choices(in: "a") == ["z": true, "w": false] && here.untold(in: "a") == ["f", "x", "z", "w"])
+        here.choose(["w": true, "z": false], in: "a")
+        #expect(here.choices(in: "a") == ["z": false, "w": true])
+
+        here.join([kept("w", 1), kept("g", 1)], in: "a")
+        #expect(!here.isApart("a") && here.taken(in: "a") == ["w"] && here.declined(in: "a") == ["g"])
+        #expect(here.untold(in: "a").isSuperset(of: ["w", "z", "g"]))
+        #expect(FileItem(item("z"), here).contentPolicy == .inherited && FileItem(item("w", true), here).decorations?.count == 1)
+    }
+
+    @Test func whatIsOnlyKnownHereOutlivesTheSession() {
+        let here = memory()
+        here.take(["1"], in: "a")
+        here.pause(place: "a")
+        #expect(here.taken(in: "a").isEmpty, "the server knows")
+        here.take(["1"], in: "a")
+        here.want(apart: true, "a")
+        here.part(from: [kept("1", 1, except: ["2"])], in: "a")
+        here.pause(place: "a")
+        #expect(here.wantsApart("a") && here.isApart("a") && here.choices(in: "a") == ["1": true, "2": false])
+        #expect(here.untold(in: "a") == ["1"])
+        here.forget(place: "a")
+        #expect(!here.wantsApart("a") && !here.isApart("a") && here.choices(in: "a").isEmpty)
+    }
+
+    @Test func withoutAServerTheWishIsRemembered() async {
+        let here = memory()
+        let folders = KeptFolders("a", FakeCopies(), here: here)
+        #expect(folders.isSynced && folders.isOffered == nil)
+        await folders.sync(false, nowhere)
+        #expect(!folders.isSynced && here.wantsApart("a") && !here.isApart("a") && folders.problem != nil)
+        #expect(!KeptFolders("a", FakeCopies(), here: here).isSynced, "also the next time")
+    }
+
+    @Test func nothingIsForgottenWhileApart() async throws {
+        let copies = FakeCopies(), here = memory()
+        here.take(["f", "g"], in: "a")
+        here.part(from: [kept("f", 1), kept("g", 1)], in: "a")
+        let folders = KeptFolders("a", copies, here: here, disk: disk(200, of: 1000))
+        try await folders.use([kept("f", 1)])
+        #expect(here.taken(in: "a") == ["f", "g"] && !folders.needsChoice, "it may be in the trash, and come back")
+    }
+
     // MARK: Remove Download
 
     private static let tree = [
@@ -160,8 +224,9 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
 
     // MARK: Whether it fits
 
-    private func kept(_ id: String, _ gigabytes: Int64, files: Int = 10) -> Kept {
-        Kept(item: item(id, true), path: [.init(id: "own", name: "Ann"), .init(id: id, name: id, keep: true)], files: files, bytes: gigabytes * 1_000_000_000)
+    private func kept(_ id: String, _ gigabytes: Int64, files: Int = 10, except: [String] = []) -> Kept {
+        let path = [Kept.Step(id: "own", name: "Ann"), .init(id: id, name: id, keep: true)]
+        return Kept(item: item(id, true), path: path, files: files, bytes: gigabytes * 1_000_000_000, except: except)
     }
     private func disk(_ free: Int64, of total: Int64) -> @Sendable () -> KeptFolders.Disk? {
         { KeptFolders.Disk(free: free * 1_000_000_000, total: total * 1_000_000_000) }
@@ -248,8 +313,8 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         }
     }
 
-    private func world() async throws -> World {
-        let account = try #require(Live.other("ACCOUNT")), copies = FakeCopies()
+    private func world(_ which: String = "ACCOUNT") async throws -> World {
+        let account = try #require(Live.other(which)), copies = FakeCopies()
         let driver = FilesExtension(account: { account }, temporaryFolder: { .temporaryDirectory }, copies: { copies })
         let own = try #require(try await driver.list(.rootContainer).first).id
         let folder = try await driver.create(Live.item("Kept \(UUID().uuidString)", in: own, .folder)).item
@@ -345,6 +410,96 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         try await act(w.driver, "keep", w.folder.id)
         #expect(here.contains(w.folder.id) && !here.declined(in: w.place).contains(w.folder.id))
         try await act(w.driver, "remove", w.folder.id)
+    }
+
+    private let roomy: @Sendable () -> KeptFolders.Disk? = { .init(free: 900_000_000_000, total: 1_000_000_000_000) }
+
+    /// What the system is told of an item now.
+    private func policy(_ w: World, _ id: String) async throws -> NSFileProviderContentPolicy {
+        FileItem(try await w.driver.see(id), here).contentPolicy
+    }
+
+    @Test func aMacGoesItsOwnWayAndComesBack() async throws {
+        let w = try await world(), other = try await world()
+        defer { here.forget(place: w.place) }
+        // Kept on all Macs but for one folder in it. The other one isn't wanted here.
+        try await w.server.keep(w.folder.id, true)
+        try await w.server.keep(w.inner.id, false)
+        try await w.server.keep(other.folder.id, true)
+        here.decline([other.folder.id], in: w.place)
+        let folders = KeptFolders(w.place, w.copies, here: here, disk: roomy)
+        await folders.look(w.server)
+        #expect(folders.isOffered == true && folders.isSynced && here.contains(w.folder.id))
+
+        await folders.sync(false, w.server)
+        #expect(folders.problem == nil && here.isApart(w.place) && !folders.needsChoice)
+        #expect(here.choices(in: w.place)[w.folder.id] == true && here.choices(in: w.place)[w.inner.id] == false)
+        #expect(try await policy(w, w.folder.id) == .downloadEagerlyAndKeepDownloaded)
+        #expect(try await policy(w, w.inner.id) == .downloadLazily)
+        #expect(try await policy(w, other.folder.id) == .inherited)
+        #expect(folders.folders.first { $0.id == w.folder.id }?.kept.files == 0)
+        #expect(!folders.folders.contains { $0.id == other.folder.id })
+
+        // What is chosen here stays here, and what is chosen elsewhere there.
+        try await act(w.driver, "keep", w.folder.id)
+        #expect(here.choices(in: w.place)[w.inner.id] == nil && here.contains(w.folder.id), "about all that is in it")
+        await folders.look(w.server)
+        #expect(folders.folders.first { $0.id == w.folder.id }?.kept.files == 1)
+        try await act(w.driver, "keep", w.file.id)
+        #expect(!here.contains(w.file.id), "its folder says so already")
+        try await act(w.driver, "remove", w.file.id)
+        #expect(here.choices(in: w.place)[w.file.id] == false && !w.copies.ids.contains(w.file.id))
+        try await act(w.driver, "keep", other.inner.id)
+        var shared = w.server
+        shared.keepsApart = false
+        let theirs = try #require(try await shared.kept())
+        #expect(theirs.first { $0.item.id == w.folder.id }?.except == [w.inner.id])
+        try await shared.keep(w.folder.id, false)
+        await folders.look(w.server)
+        #expect(here.contains(w.folder.id))
+
+        // Back again: what either keeps is kept.
+        await folders.sync(true, w.server)
+        #expect(folders.problem == nil && !here.isApart(w.place) && folders.isSynced)
+        let all = try #require(try await w.driver.server().kept())
+        #expect(all.first { $0.item.id == w.folder.id }?.except == [w.file.id])
+        #expect(all.contains { $0.item.id == other.folder.id })
+        #expect(here.contains(w.folder.id) && !here.contains(other.folder.id), "still not wanted here")
+        #expect(try await policy(w, w.folder.id) == .downloadEagerlyAndKeepDownloaded)
+        for id in [w.folder.id, other.folder.id] { try await shared.keep(id, false) }
+    }
+
+    @Test func removingWhileApartIsForThisMacOnly() async throws {
+        let w = try await world()
+        defer { here.forget(place: w.place) }
+        try await w.server.keep(w.folder.id, true)
+        let folders = KeptFolders(w.place, w.copies, here: here, disk: roomy)
+        await folders.look(w.server)
+        await folders.sync(false, w.server)
+        let since = try await cursor(w.server)
+        try await act(w.driver, "remove", w.folder.id)
+        #expect(!here.contains(w.folder.id) && w.copies.ids.isEmpty)
+        #expect(try await w.server.kept()?.contains { $0.item.id == w.folder.id } == true)
+        #expect(try await w.changes(since).map(\.id).contains(w.folder.id), "the system hears of it")
+        #expect(try await policy(w, w.folder.id) == .inherited)
+        try await w.server.keep(w.folder.id, false)
+    }
+
+    /// The second server leaves it to each Mac.
+    @Test func theServerCanLeaveItToEachMac() async throws {
+        let w = try await world("SECOND")
+        defer { here.forget(place: w.place) }
+        // Finder's menu, before the app has heard of it.
+        try await act(w.driver, "keep", w.folder.id)
+        #expect(here.isApart(w.place) && here.contains(w.folder.id))
+        #expect(try await w.server.kept()?.contains { $0.item.id == w.folder.id } == false)
+        try await act(w.driver, "remove", w.inner.id)
+        #expect(here.choices(in: w.place) == [w.folder.id: true, w.inner.id: false])
+        let folders = KeptFolders(w.place, w.copies, here: here, disk: roomy)
+        await folders.look(w.server)
+        #expect(folders.isOffered == false && !folders.isSynced && folders.folders.map(\.id) == [w.folder.id] && !folders.needsChoice)
+        await folders.sync(true, w.server)
+        #expect(!folders.isSynced && here.isApart(w.place) && folders.problem == nil)
     }
 
     /// The server has nothing new to say then.

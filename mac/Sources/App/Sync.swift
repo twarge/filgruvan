@@ -169,7 +169,13 @@ final class Sync: Identifiable {
     }
 
     func signOut(mayLose: Bool = false) async throws {
-        guard !isGone else { return }
+        guard !isGone else {
+            #if os(macOS)
+            // Nobody comes back for these.
+            keeping.forget()
+            #endif
+            return
+        }
         await stop()
         do {
             #if os(macOS)
@@ -185,7 +191,7 @@ final class Sync: Identifiable {
             throw error
         }
         news.forget()
-        clear()
+        clear(isOver: false)
         // Without a connection, the session ends when it expires, or when
         // someone ends it on the web.
         let server = account.server
@@ -348,7 +354,7 @@ final class Sync: Identifiable {
             // The files have to go, even if some of them can't be kept.
             isKept = try await removeFiles(mayLose: true)
             try store.forget(account)
-            clear()
+            clear(isOver: true)
         } catch {
             // The account stays, so that this is tried again next time.
             Self.log.error("The files couldn't be removed: \(error)")
@@ -356,11 +362,11 @@ final class Sync: Identifiable {
         await news.tell(.ended(id, isKept: isKept))
     }
 
-    private func clear() {
+    private func clear(isOver: Bool) {
         (state, isGone) = (.ended, true)
         (uploads, downloads, pending, pendingProblem) = (nil, nil, [], nil)
         #if os(macOS)
-        keeping.forget()
+        keeping.forget(isOver: isOver)
         #endif
         (folders, holdsFolders) = (nil, false)
     }

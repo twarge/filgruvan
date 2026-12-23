@@ -118,11 +118,16 @@ fn prepare(dir: &Path, issuer: &str, extra: &str) -> Config {
 
 impl World {
     async fn new() -> Self {
+        Self::with(|_| {}).await
+    }
+
+    async fn with(change: impl FnOnce(&mut Config)) -> Self {
         let people: &[(&str, &[&str])] =
             &[("Ann", &["users", "admins"]), ("Bob", &["users"]), ("Eve", &["strangers"]), ("Cat", &["users", "design"]), ("Dan", &["users"])];
         let idp = Idp::start(0, people).await;
         let dir = tempfile::tempdir().unwrap();
-        let config = prepare(dir.path(), &idp.issuer, "");
+        let mut config = prepare(dir.path(), &idp.issuer, "");
+        change(&mut config);
         let lock = Lock::take(&config).unwrap();
         let base = format!("http://{}", config.listen);
         let app = app::start(config, lock).unwrap();
@@ -1202,8 +1207,44 @@ async fn what_someone_keeps_downloaded_follows_them() {
     assert_eq!(bob.get("/api/keeps").await.ok(), json!([]));
     assert_eq!(bob.call("PUT", &keep, json!({ "keep": true })).await.status, 404);
     assert_eq!(laptop.call("PUT", &keep, json!({})).await.status, 422, "it has to be said");
+
+    // A Mac with choices of its own hears nothing of these.
+    let me = laptop.get("/api/me").await.ok();
+    assert_eq!(me["sync_kept_folders"], true);
+    let apart = [("authorization", desktop.credential.1.as_str()), ("x-filgruvan-keeps-apart", "1")];
+    let seen = send("GET", &format!("{}/api/items/{folder}", w.base), &apart, "").await.ok();
+    assert_eq!((&seen["keep"], &seen["path"][1]["keep"]), (&Value::Null, &Value::Null));
+    let own = desktop.space("My Files").await;
+    let kept = desktop.call("POST", "/api/keeps", json!({ "choices": { &own: true, folder: false } })).await.ok();
+    assert_eq!((&kept[0]["id"], &kept[0]["files"], &kept[0]["except"]), (&json!(own), &json!(0), &json!([folder])));
+    let private = bob.space("My Files").await;
+    for method in ["POST", "PUT"] {
+        let kept = desktop.call(method, "/api/keeps", json!({ "choices": { &private: true } })).await.ok();
+        assert!(kept.as_array().unwrap().iter().all(|k| k["id"] != private.as_str()), "{method}");
+    }
+    assert_eq!(laptop.get("/api/keeps").await.ok()[0]["id"], folder, "still there");
+    let kept = desktop.call("PUT", "/api/keeps", json!({ "choices": { &own: true } })).await.ok();
+    assert_eq!((kept.as_array().unwrap().len(), &kept[0]["id"]), (1, &json!(own)));
+    desktop.call("PUT", &format!("/api/items/{own}/keep"), json!({ "keep": false })).await.ok();
+
     assert_eq!(desktop.call("PUT", &keep, json!({ "keep": null })).await.ok()["keep"], Value::Null);
     assert_eq!(laptop.get("/api/keeps").await.ok(), json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_can_leave_it_to_each_mac_what_to_keep_downloaded() {
+    let w = World::with(|config| config.sync_kept_folders = false).await;
+    let mac = w.mac("ann").await;
+    let own = mac.space("My Files").await;
+    assert_eq!(mac.get("/api/me").await.ok()["sync_kept_folders"], false);
+    for (path, body) in [(format!("/api/items/{own}/keep"), json!({ "keep": true })), ("/api/keeps".into(), json!({ "choices": { &own: true } }))] {
+        let answer = mac.call("PUT", &path, body).await;
+        assert_eq!((answer.status, answer.code().as_str()), (403, "keeps_not_synced"));
+    }
+    // What was chosen before can still be asked for, so that each Mac goes on from there.
+    assert_eq!(mac.get("/api/keeps").await.ok(), json!([]));
+    let kept = mac.call("POST", "/api/keeps", json!({ "choices": { &own: true } })).await.ok();
+    assert_eq!(kept[0]["id"], own.as_str());
 }
 
 /// TLS with an ordinary client, and with ones that insist on the unapproved.

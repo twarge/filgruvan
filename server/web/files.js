@@ -50,8 +50,8 @@ export async function folder(id) {
     h("a", { className: "quiet", href: `/history/${id}`, title: "History", "aria-label": "History" }, icon("clock")),
     shares(item) && quiet(shares(item), "share", () => share(item)),
     // At the top there is no list that it could be renamed in.
-    quiet(keeping(isKept(item)), "mac", () => keep(item)),
-    isKept(item) && h("span", { className: "tag" }, "Kept on your Macs"),
+    syncsKept() && quiet(keeping(isKept(item)), "mac", () => keep(item)),
+    syncsKept() && isKept(item) && h("span", { className: "tag" }, "Kept on your Macs"),
     item.is_share && !item.parent && editor && quiet("Rename…", "pencil", () => rename(item)),
     editor && button("New folder", newFolder, { icon: "plus" }),
     editor && button("Upload", chooseFiles, { icon: "upload", kind: "main" }),
@@ -96,7 +96,7 @@ function row(item, onselect) {
     ondragend: () => { dragging = null; } },
     h("td", { className: "check" }, box),
     h("td", {}, h("div", { className: "name" }, glyph(item), named(item, editor), item.is_share && h("span", { className: "tag" }, "Shared"),
-      item.keep !== undefined && h("span", { className: "tag" }, item.keep ? "Kept on your Macs" : "Not kept"))),
+      syncsKept() && item.keep !== undefined && h("span", { className: "tag" }, item.keep ? "Kept on your Macs" : "Not kept"))),
     h("td", { className: "w-date soft" }, date(item.modified)),
     h("td", { className: "w-size end soft num" }, isFile(item) ? size(item.size) : "—"),
     h("td", { className: "act" }, quiet(`Actions for ${item.name}`, "more", (e) => actions(e.currentTarget, item))));
@@ -108,6 +108,8 @@ const canMove = (item) => item.role === "editor" && !item.fixed;
 /** What sharing is called for this item, if there is any. */
 const shares = (item) => item.can_share ? "Share with…" : item.is_share && "Sharing…";
 
+/** Whether someone's Macs share what they keep downloaded. If not, the choice is made on each Mac. */
+export const syncsKept = () => state.me.sync_kept_folders;
 /** Whether someone's Macs download it before it is opened: what they chose for it, or for the nearest folder around it. */
 const isKept = (item) => item.keep ?? (item.path ?? here.path).findLast((step) => step.keep !== undefined)?.keep ?? false;
 const keeping = (kept) => kept ? "Stop keeping on my Macs" : "Keep on my Macs";
@@ -124,7 +126,7 @@ const actions = (at, item) => menu(at, [
   isFolder(item) && ["Browse history", "clock", () => go(`/history/${item.id}`)],
   shares(item) && [shares(item), "share", () => share(item)],
   ["Copy link", "link", () => copyLink(item)],
-  item.kind !== "link" && [keeping(isKept(item)), "mac", () => keep(item)],
+  item.kind !== "link" && syncsKept() && [keeping(isKept(item)), "mac", () => keep(item)],
   item.role === "editor" && ["Rename…", "pencil", () => rename(item)],
   canMove(item) && ["Move…", "move", () => move([item])],
   canMove(item) && null,

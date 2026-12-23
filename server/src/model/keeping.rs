@@ -24,6 +24,13 @@ pub(super) fn changed(db: &Connection, access: &Access, since: i64, limit: usize
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+impl Access {
+    /// The same, with other choices than the ones that this person's Macs share.
+    pub fn keeping(self, choices: BTreeMap<String, bool>) -> Self {
+        Self { keeps: choices, ..self }
+    }
+}
+
 fn save(db: &Connection, access: &Access, id: &str, keep: Option<bool>) -> Result<()> {
     let old: Option<bool> = access.keeps.get(id).copied();
     if old != keep {
@@ -62,6 +69,8 @@ pub struct Kept {
     /// large they are together.
     pub files: u64,
     pub bytes: u64,
+    /// Items in it that aren't to be downloaded.
+    pub except: Vec<String>,
 }
 
 /// All that this person wants downloaded, as far as they can see it.
@@ -71,10 +80,18 @@ pub fn kept(db: &Connection, access: &Access) -> Result<Vec<Kept>> {
         "WITH RECURSIVE down(id) AS (
              SELECT ?1 UNION ALL SELECT n.id FROM nodes n JOIN down ON n.parent = down.id
              WHERE n.trashed_at IS NULL AND NOT EXISTS (
-                 SELECT 1 FROM keeps k WHERE k.user = ?2 AND k.node = n.id AND k.keep IS NOT NULL))
+                 SELECT 1 FROM json_each(?2) WHERE value = n.id))
          SELECT count(*), coalesce(sum(v.size), 0) FROM down JOIN nodes n ON n.id = down.id
          LEFT JOIN versions v ON v.id = n.version WHERE n.kind != 'folder'",
     )?;
+    let chosen = serde_json::to_string(&access.keeps.keys().collect::<Vec<_>>()).unwrap();
+    let mut except: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for id in access.keeps.iter().filter(|(_, keep)| !**keep).map(|(id, _)| id) {
+        let around = path(db, access, id)?.into_iter().rev().skip(1).find(|step| step.keep.is_some());
+        if let Some(around) = around {
+            except.entry(around.id).or_default().push(id.clone());
+        }
+    }
     let mut all = vec![];
     for id in access.keeps.iter().filter(|(_, keep)| **keep).map(|(id, _)| id) {
         let item = match item(db, access, id) {
@@ -84,11 +101,42 @@ pub fn kept(db: &Connection, access: &Access) -> Result<Vec<Kept>> {
         if is_gone(db, id)? {
             continue;
         }
-        let (files, bytes) = sum.query_row((id, &access.user.id), |r| Ok((r.get(0)?, r.get(1)?)))?;
-        all.push(Kept { path: path(db, access, id)?, item, files, bytes });
+        let (files, bytes) = sum.query_row((id, &chosen), |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let except = except.remove(id).unwrap_or_default();
+        all.push(Kept { path: path(db, access, id)?, item, files, bytes, except });
     }
     all.sort_by_cached_key(|kept| kept.path.iter().map(|step| super::name_key(&step.name)).collect::<Vec<_>>());
     Ok(all)
+}
+
+/// Adds the choices of a Mac that had its own. What is to be downloaded by
+/// either is from now on. Those for what isn't there any more, or can't be
+/// seen, are passed over.
+pub fn merge(db: &Connection, access: &Access, more: &BTreeMap<String, bool>) -> Result<Vec<Kept>> {
+    let mut paths: BTreeMap<&String, Vec<Step>> = BTreeMap::new();
+    for id in access.keeps.keys().chain(more.keys()) {
+        match item(db, access, id) {
+            Err(Error::NotFound) => {}
+            item => {
+                item?;
+                if !is_gone(db, id)? {
+                    paths.insert(id, path(db, access, id)?);
+                }
+            }
+        }
+    }
+    let says = |choices: &BTreeMap<String, bool>, path: &[Step]| {
+        path.iter().rev().find_map(|step| choices.get(&step.id).copied()).unwrap_or(false)
+    };
+    let either = |path: &[Step]| says(&access.keeps, path) || says(more, path);
+    for (id, path) in &paths {
+        // Where one of the two chose nothing, what it says is what it says for
+        // the next choice up.
+        let above = path[..path.len() - 1].iter().rposition(|step| paths.contains_key(&step.id));
+        let around = above.is_some_and(|at| either(&path[..=at]));
+        save(db, access, id, Some(either(path)).filter(|keep| *keep != around))?;
+    }
+    kept(db, &Access::of(db, &access.user)?)
 }
 
 #[cfg(test)]
@@ -171,6 +219,48 @@ mod tests {
         w.ann(|db, a| update(db, a, &folder.id, &Patch { name: Some("New".into()), ..Patch::default() })).unwrap();
         let page = w.ann(|db, a| changes(db, a, &since, 9)).unwrap();
         assert_eq!(page.changed.iter().map(|i| (i.name.as_str(), i.keep)).collect::<Vec<_>>(), [("New", None)]);
+    }
+
+    #[test]
+    fn a_mac_can_have_its_own_choices_and_add_them_later() {
+        let w = World::new();
+        let [a, b] = ["A", "B"].map(|name| w.folder(&w.own, name));
+        let inner = w.folder(&a.id, "Inner");
+        let deep = w.folder(&inner.id, "Deep");
+        let hers = w.folder(&w.own, "Hers");
+        for folder in [&a, &b, &inner, &deep, &hers] {
+            w.file(&folder.id, "file");
+        }
+        let private = w.as_user(&w.bob, spaces).unwrap().into_iter().find(|s| !s.shared).unwrap().id;
+        let own = |all: &[(&String, bool)]| all.iter().map(|(id, keep)| ((*id).clone(), *keep)).collect::<BTreeMap<_, _>>();
+        let names = |all: Vec<Kept>| all.into_iter().map(|k| (k.item.name, k.files, k.except)).collect::<Vec<_>>();
+        w.keep(&w.ann, &hers.id, Some(true));
+        // What it would be, and nothing is stored.
+        let mine = own(&[(&a.id, true), (&inner.id, false), (&private, true), (&"gone".into(), true)]);
+        let apart = |choices: &BTreeMap<String, bool>| {
+            let choices = choices.clone();
+            w.db.run_blocking(|tx| kept(tx, &Access::of(tx, &w.ann)?.keeping(choices))).unwrap()
+        };
+        assert_eq!(names(apart(&mine)), [("A".into(), 1, vec![inner.id.clone()])]);
+        assert_eq!(w.kept(&w.ann), [("Hers".into(), 1, 10)]);
+        // Both together.
+        let both = w.ann(|db, x| merge(db, x, &mine)).unwrap();
+        assert_eq!(names(both), [("A".into(), 1, vec![inner.id.clone()]), ("Hers".into(), 1, vec![])]);
+        let since = w.ann(cursor).unwrap();
+        w.ann(|db, x| merge(db, x, &mine)).unwrap();
+        assert_eq!(follow(&w, &w.ann, since, 9), (vec![], vec![]), "nothing new the second time");
+        // Whatever one of them keeps is kept, also inside what the other leaves out.
+        let both = w.ann(|db, x| merge(db, x, &own(&[(&deep.id, true)]))).unwrap();
+        assert_eq!(names(both), [("A".into(), 1, vec![inner.id.clone()]), ("Deep".into(), 1, vec![]), ("Hers".into(), 1, vec![])]);
+        let both = w.ann(|db, x| merge(db, x, &own(&[(&inner.id, true), (&deep.id, false)]))).unwrap();
+        assert_eq!(names(both), [("A".into(), 3, vec![]), ("Hers".into(), 1, vec![])], "one choice says it all");
+        let both = w.ann(|db, x| merge(db, x, &own(&[(&w.own, true), (&b.id, false), (&a.id, false)]))).unwrap();
+        assert_eq!(names(both), [("Ann".into(), 4, vec![b.id.clone()])]);
+        // What is in the trash meanwhile stays as it was.
+        w.ann(|db, x| update(db, x, &b.id, &trashed(true))).unwrap();
+        w.ann(|db, x| merge(db, x, &own(&[(&b.id, true)]))).unwrap();
+        w.ann(|db, x| update(db, x, &b.id, &trashed(false))).unwrap();
+        assert_eq!(w.ann(|db, x| item(db, x, &b.id)).unwrap().keep, Some(false));
     }
 
     #[test]
