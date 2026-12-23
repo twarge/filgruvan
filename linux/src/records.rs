@@ -195,6 +195,12 @@ impl Records {
         Ok(())
     }
 
+    /// From now on, the latest notes may be gone after a power cut. They stay
+    /// in order, and nothing is lost if only this program stops.
+    pub fn hurry(&self) -> Result<()> {
+        Ok(self.db.pragma_update(None, "synchronous", "NORMAL")?)
+    }
+
     // MARK: Server
 
     /// One step of what the server told. `unlisted` are folders whose contents

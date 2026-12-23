@@ -24,7 +24,10 @@ use std::{
         unix::{ffi::OsStrExt, fs::FileExt},
     },
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -95,6 +98,9 @@ pub struct Disk {
     device: u64,
     pub fuse: Fuse,
     pub watch: Option<Arc<Watch>>,
+    /// When all goes, what is removed needn't be flushed each time. After a
+    /// power cut, some of it is there again and is looked at once more.
+    pub is_leaving: AtomicBool,
 }
 
 impl Disk {
@@ -139,7 +145,7 @@ impl Disk {
         }
         let aside = openat(&own, "aside", FOLDER, Mode::empty()).map_err(|_| missing("has lost a part that Filer needs"))?;
         let device = look_at(&top)?.device;
-        Ok(Self { root: root.to_owned(), top, aside, device, fuse: Fuse::default(), watch: None })
+        Ok(Self { root: root.to_owned(), top, aside, device, fuse: Fuse::default(), watch: None, is_leaving: AtomicBool::new(false) })
     }
 
     /// Whether the folder is still where it was.
@@ -305,8 +311,10 @@ impl Disk {
             move_to(&self.aside, OsStr::new(aside), &folder, name)?;
             return Err(Error::Moved);
         }
-        fsync(&self.aside)?;
-        fsync(&folder)?;
+        if !self.is_leaving.load(Ordering::Relaxed) {
+            fsync(&self.aside)?;
+            fsync(&folder)?;
+        }
         self.fuse.step()
     }
 

@@ -10,13 +10,18 @@ use crate::{
     sync::Engine,
     transfer,
 };
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::Ordering,
+};
 
 /// Returns where the files are that were never sent, if there are any.
 pub async fn leave(engine: &mut Engine) -> Result<Option<PathBuf>> {
     let work = engine.work.clone();
     // If this is cut off, it goes on the next time.
     work.records().set("leaving", "1")?;
+    work.records().hurry()?;
+    work.disk.is_leaving.store(true, Ordering::Relaxed);
     engine.clear_old(true)?;
     let (synced, items) = {
         let records = work.records();
@@ -24,15 +29,21 @@ pub async fn leave(engine: &mut Engine) -> Result<Option<PathBuf>> {
     };
     let seen = seen::look(&work.disk, &synced, &items)?;
     let mut left = false;
-    for node in seen.nodes.iter().skip(1).rev() {
+    for (index, node) in seen.nodes.iter().enumerate().skip(1).rev() {
+        (engine.tell)(index);
         let was = node.id.as_ref().map(|id| &synced[id]);
         let gone = match was {
             _ if node.inside => continue,
             Some(_) if node.kind.is_folder() && node.shut.is_none() => work.disk.remove_folder(&node.path),
-            Some(was) if node.shut.is_none() => match transfer::is_unchanged(&work, &node.path, &node.look, was).await {
-                Ok(true) => transfer::take_away(&work, &node.path, &node.look, was),
-                Ok(false) => Err(Error::Moved),
-                Err(e) => Err(e),
+            // Looked at once more: a file with several names shows it when one
+            // of them goes.
+            Some(was) if node.shut.is_none() => match work.disk.look(&node.path)?.filter(|now| now.inode == node.look.inode) {
+                Some(now) => match transfer::is_unchanged(&work, &node.path, &now, was).await {
+                    Ok(true) => transfer::take_away(&work, &node.path, &now, was),
+                    Ok(false) => Err(Error::Moved),
+                    Err(e) => Err(e),
+                },
+                None => Err(Error::Moved),
             },
             _ => Err(Error::Moved),
         };

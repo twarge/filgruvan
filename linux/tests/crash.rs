@@ -11,6 +11,7 @@ use filer::server::Fuse;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    sync::Mutex,
     time::Duration,
 };
 
@@ -41,7 +42,8 @@ async fn agree(computers: &mut [Computer], log: &[String]) {
             let done = computer.sync().await;
             assert!(done.problems.is_empty(), "{done:?}\n{}\n{}", log.join("\n"), computer.dump());
         }
-        if computers.windows(2).all(|pair| pair[0].tree() == pair[1].tree()) {
+        // The trees don't say what is in a package.
+        if computers.windows(2).all(|pair| pair[0].tree() == pair[1].tree() && all_texts(&pair[0]) == all_texts(&pair[1])) {
             return;
         }
     }
@@ -272,22 +274,30 @@ async fn chaos(seed: u64) {
 }
 
 /// `FILER_SEEDS=100-200` tries others.
-#[tokio::test(flavor = "multi_thread")]
-async fn anything_at_any_time() {
+#[test]
+fn anything_at_any_time() {
     let seeds = std::env::var("FILER_SEEDS").unwrap_or_else(|_| "0-12".into());
     let (from, to) = seeds.split_once('-').unwrap();
-    let mut running = tokio::task::JoinSet::new();
-    let mut failed = vec![];
-    for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
-        if running.len() == 6
-            && let Some(Err(e)) = running.join_next().await
-        {
-            failed.push(e);
+    let left = Mutex::new(from.parse::<u64>().unwrap()..to.parse().unwrap());
+    let failed = Mutex::new(vec![]);
+    std::thread::scope(|scope| {
+        for _ in 0..6 {
+            scope.spawn(|| {
+                while let Some(seed) = { left.lock().unwrap().next() } {
+                    // Its server ends with it.
+                    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+                    let done = runtime.block_on(async {
+                        tokio::time::timeout(Duration::from_secs(120), tokio::spawn(chaos(seed))).await
+                    });
+                    if !matches!(done, Ok(Ok(()))) {
+                        eprintln!("seed {seed} {}", if done.is_ok() { "failed" } else { "never ended" });
+                        failed.lock().unwrap().push(seed);
+                    }
+                    runtime.shutdown_background();
+                }
+            });
         }
-        running.spawn(chaos(seed));
-    }
-    while let Some(done) = running.join_next().await {
-        failed.extend(done.err());
-    }
-    assert!(failed.is_empty(), "{} failed", failed.len());
+    });
+    let failed = failed.into_inner().unwrap();
+    assert!(failed.is_empty(), "seeds that failed: {failed:?}");
 }

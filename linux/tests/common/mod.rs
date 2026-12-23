@@ -354,7 +354,7 @@ impl Computer {
             let kept = fs::read_dir(self.home.path().join("Filer/.filer/aside")).unwrap().count();
             match done.again.filter(|again| *again < Duration::from_secs(1)) {
                 Some(again) if begun.elapsed() < Duration::from_secs(20) => tokio::time::sleep(again).await,
-                Some(_) => panic!("never done: {done:?}"),
+                Some(_) => panic!("never done: {done:?}\n{:#?}\n{}", self.tree(), self.dump()),
                 None => {
                     assert_eq!(kept, 0, "something is left aside");
                     return done;

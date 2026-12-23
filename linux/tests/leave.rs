@@ -16,7 +16,7 @@ fn texts(root: &Path) -> Vec<(PathBuf, String)> {
         if path.is_dir() {
             found.extend(texts(&path));
         } else {
-            found.push((path.clone(), fs::read_to_string(&path).unwrap()));
+            found.push((path.clone(), String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned()));
         }
     }
     found.sort();
@@ -46,6 +46,7 @@ async fn with_unsent(world: &World) -> Computer {
     a.write("Trip/plan.txt", "by train");
     a.write("Done/old.txt", "sent");
     a.write("sent.txt", "sent too");
+    fs::hard_link(a.at("sent.txt"), a.at("Done/same.txt")).unwrap();
     a.sync_well().await;
     a.write("Trip/plan.txt", "by boat");
     a.write("Trip/new.txt", "never sent");

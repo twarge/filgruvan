@@ -8,6 +8,7 @@ use filer::{
     sync::Settings,
 };
 use std::{
+    io::IsTerminal,
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
     time::Duration,
@@ -56,7 +57,7 @@ enum What {
 async fn main() -> ExitCode {
     let filter = tracing_subscriber::EnvFilter::try_from_env("FILER_LOG").unwrap_or_else(|_| "filer=info".into());
     // The journal has its own clock.
-    tracing_subscriber::fmt().with_env_filter(filter).with_target(false).without_time().with_writer(std::io::stderr).init();
+    tracing_subscriber::fmt().with_env_filter(filter).with_target(false).without_time().with_ansi(std::io::stderr().is_terminal()).with_writer(std::io::stderr).init();
     let done = match Arguments::parse().what {
         What::SignIn { address, folder, code } => start(&address, folder, code).await,
         What::Status => status(),
@@ -160,7 +161,7 @@ fn status() -> Result<()> {
 fn answer(what: &str) -> Result<()> {
     let waiting: Vec<_> = Account::all()?.into_iter().filter(|account| account.ended.is_none() && account.status().held > 0).collect();
     if waiting.is_empty() {
-        println!("Nothing is waiting for that.");
+        println!("Nothing is waiting for an answer now. See: filer status");
     }
     for account in waiting {
         records::request(&account.records(), what)?;

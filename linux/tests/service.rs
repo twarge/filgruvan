@@ -124,7 +124,7 @@ async fn from_sign_in_to_sign_out() {
 
     home.serve();
     home.until("the first file", || is(home.at("Filer/My Files/first.txt"), "from the server")).await;
-    home.until("a status", || home.run(&["status"]) .1.contains("Up to date")).await;
+    home.until("a status", || home.run(&["status"]).1.contains("Up to date")).await;
     assert!(home.run(&["run"]).1.contains("running already"));
 
     // Both ways, and soon: much sooner than the regular look.
@@ -148,7 +148,7 @@ async fn from_sign_in_to_sign_out() {
     // The latest is sent before all goes.
     fs::write(home.at("Filer/My Files/last.txt"), "just now").unwrap();
     let (code, text) = home.run(&["sign-out"]);
-    assert!(code == 0 && text.contains("Signed out."), "{text}\n{}", home.log());
+    assert!(code == 0 && text.contains("Signed out.") && !text.contains("never sent"), "{text}\n{}", home.log());
     assert!(!home.at("Filer").exists() && !kept.exists(), "{text}\n{}", home.log());
     let tree = there.tree().await;
     assert!(["meanwhile.txt", "last.txt", "a/b/new.txt"].iter().all(|name| tree.contains_key(*name)), "{tree:?}");

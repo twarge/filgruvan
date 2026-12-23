@@ -22,6 +22,10 @@ use tokio::{net::UnixDatagram, sync::Notify, task::JoinHandle};
 const REGULARLY: Duration = Duration::from_secs(600);
 /// …and if not all folders can be watched.
 const OFTEN: Duration = Duration::from_secs(60);
+/// What has to go on before this isn't done yet.
+const SOON: Duration = Duration::from_secs(5);
+
+const LEAVING: &str = "Signing out";
 
 fn seconds() -> i64 {
     crate::disk::now() / 1_000_000_000
@@ -98,7 +102,10 @@ async fn serve(mut account: Account, lock: Lock, news: Arc<Notify>) {
                         if left > 0 && last.elapsed() > Duration::from_secs(1) {
                             *last = Instant::now();
                             let mut status = shown.lock().unwrap();
-                            (status.state, status.left) = ("Syncing".into(), left);
+                            status.left = left;
+                            if status.state != LEAVING {
+                                status.state = "Syncing".into();
+                            }
                             shower.show(&status);
                         }
                     });
@@ -129,14 +136,23 @@ async fn serve(mut account: Account, lock: Lock, news: Arc<Notify>) {
         let wait = match done {
             Ok(outcome) => {
                 pause = Duration::from_secs(1);
-                let state = if outcome.problems.is_empty() && outcome.held == 0 { "Up to date" } else { "Something needs you" };
+                // Something was saved just now, or there is more than fits into
+                // one round.
+                let is_done = outcome.again.is_none_or(|again| again >= SOON);
+                let state = if !is_done {
+                    "Syncing"
+                } else if outcome.problems.is_empty() && outcome.held == 0 {
+                    "Up to date"
+                } else {
+                    "Something needs you"
+                };
                 show(&|status| {
                     *status = Status {
                         state: state.into(),
                         left: 0,
                         held: outcome.held,
                         problems: outcome.problems.clone(),
-                        synced: Some(seconds()),
+                        synced: if is_done { Some(seconds()) } else { status.synced },
                         is_unwatched,
                     };
                 });
@@ -145,7 +161,7 @@ async fn serve(mut account: Account, lock: Lock, news: Arc<Notify>) {
             Err(e) if e.is("signed_out") => break Some("The server ended the session.".to_owned()),
             Err(e) => {
                 tracing::info!("{e}");
-                show(&|status| status.state = e.to_string());
+                show(&|status| (status.state, status.left) = (e.to_string(), 0));
                 // It may be another disk that is there when it is back.
                 if matches!(e, Error::Stop(_)) {
                     engine = None;
@@ -161,7 +177,7 @@ async fn serve(mut account: Account, lock: Lock, news: Arc<Notify>) {
             break None;
         }
         // Someone who writes all the time mustn't keep the computer busy.
-        let rest = Duration::from_millis(500).max(begun.elapsed().min(Duration::from_secs(6)) * 5);
+        let rest = Duration::from_millis(500).max(begun.elapsed().min(Duration::from_secs(1)) * 5);
         _ = tokio::time::timeout(wait, news.notified()).await;
         tokio::time::sleep(rest.min(wait)).await;
         if asked_to_leave(&account) {
@@ -171,7 +187,7 @@ async fn serve(mut account: Account, lock: Lock, news: Arc<Notify>) {
     if let Some(listening) = listening {
         listening.abort();
     }
-    show(&|status| status.state = "Signing out".into());
+    show(&|status| *status = Status { state: LEAVING.into(), ..Status::default() });
     let done = match &mut engine {
         Some(engine) => part(&mut account, engine, ended).await,
         None => abandon(&mut account).await,
@@ -202,14 +218,28 @@ pub async fn abandon(account: &mut Account) -> Result<()> {
     account.clear()
 }
 
+/// Syncs until all is sent. What was saved just now has to be left alone for
+/// a moment first. A file that is written to all the time isn't waited for.
+async fn send_the_rest(engine: &mut Engine) -> Result<()> {
+    let mut waited = 0;
+    while let Some(wait) = engine.settle().await?.again
+        && wait < SOON
+        && waited < 15
+    {
+        waited += u32::from(!wait.is_zero());
+        tokio::time::sleep(wait).await;
+    }
+    Ok(())
+}
+
 /// Ends an account here. `why` if it wasn't asked for here.
 pub async fn part(account: &mut Account, engine: &mut Engine, why: Option<String>) -> Result<()> {
     if let Some(why) = &why {
         engine.work.records().set("ended", why)?;
-    } else if engine.work.records().get("leaving")?.is_none() {
-        if let Err(e) = engine.settle().await {
-            tracing::warn!("the latest changes couldn’t be sent: {e}");
-        }
+    } else if engine.work.records().get("leaving")?.is_none()
+        && let Err(e) = send_the_rest(engine).await
+    {
+        tracing::warn!("the latest changes couldn’t be sent: {e}");
     }
     let why = engine.work.records().get("ended")?;
     let unsent = leave(engine).await?;
