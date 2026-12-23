@@ -289,7 +289,8 @@ impl Work<'_> {
         check_quota(db, &into.home, past.size)?;
         let name = free_name(db, &into.id, &past.name)?;
         let id = insert(db, into, &name, past.kind, executable.unwrap_or(current.executable), &details)?;
-        put_version(db, &id, &contents_of_version(db, &past.id, version)?, self.user, past.modified)?;
+        let contents = contents_of_version(db, &past.id, version)?;
+        put_version(db, &id, &contents, self.user, past.modified, Source::Copy(&past.id))?;
         self.done.restored += 1;
         Ok(Some(id))
     }

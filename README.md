@@ -13,6 +13,7 @@ files on a UniFi NAS.
   restore individual files or the whole folder, much like Time Machine.
 - **Keep folders downloaded** on all your Macs, for work without a connection.
   A new Mac gets them by itself if they fit.
+- **Timeline** lists when a single file was changed and by whom.
 - **Share** any folder with people or groups, to view or to edit. It appears
   beside *My Files* in their Finder and stays shared when someone renames it.
 - **On the web**, browse, upload, preview, share and restore files. Admins
@@ -238,6 +239,28 @@ exception for that.
 Filgruvan has to be open for a choice made elsewhere to arrive. The server and
 the Macs both need a version that can do this.
 [How it works](docs/keep-downloaded.md)
+
+## Seeing who changed a file
+
+In Finder, right-click a file or package and choose *Timeline of Changes…*.
+On the web, choose *Timeline of changes* in the file's menu. It lists who
+changed the contents and when, the newest first, and who added, renamed,
+moved, deleted or restored the file. Saves by one person with less than ten
+minutes between them share a line, for up to an hour.
+
+You can open or restore any version that Filgruvan still keeps. The list itself
+stays complete for as long as the file exists, also after old versions are
+gone. For files older than this feature, it shows what the server still knew
+when it was updated, and says since when it is complete.
+
+In a shared file's timeline, people don't see renames, moves and trips to the
+Trash that happened where they can't see, as before it was shared. Set
+`full_timelines = true` in `filgruvan.toml` and restart the server to show
+them to everyone who sees the file.
+
+The times are the server's. Where the file has a clearly different date of its
+own, as after working offline, you see that too. For a package, the list
+doesn't say which files inside changed.
 
 ## Going back in time
 

@@ -47,6 +47,14 @@ struct FilgruvanApp: App {
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .handlesExternalEvents(matching: [])
+
+        Window("Timeline", id: "timeline") {
+            FileTimelineView().environment(servers)
+        }
+        .defaultSize(width: 520, height: 560)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .handlesExternalEvents(matching: [])
     }
 }
 
@@ -74,6 +82,9 @@ private struct MenuBarLabel: View {
             }
             .onChange(of: servers.toShare?.turn, initial: true) {
                 if servers.toShare != nil { show("share", openWindow) }
+            }
+            .onChange(of: servers.toFollow?.turn, initial: true) {
+                if servers.toFollow != nil { show("timeline", openWindow) }
             }
     }
 }

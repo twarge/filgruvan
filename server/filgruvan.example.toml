@@ -23,6 +23,12 @@ master_key = "master.key"
 # Apple's module. Check Overview for the macOS version's certificate status.
 require_fips = true
 
+# Whether the timeline of a shared file also tells everyone who sees the file
+# of its renames, moves and trips to the Trash from before it was shared, or
+# in places they can't see. That includes its old names, but not the names of
+# folders they can't see. Changes of the contents always show.
+full_timelines = false
+
 # Use a certificate trusted by your Macs (P-256, P-384 or RSA).
 # Omit this section only if a local reverse proxy terminates HTTPS and
 # forwards requests to 127.0.0.1. The proxy then controls TLS settings.

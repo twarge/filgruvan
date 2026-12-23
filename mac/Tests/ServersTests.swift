@@ -357,6 +357,12 @@ final class MemoryStore: AccountStore {
         #expect(servers.shown == nil, "better nothing than something of another server")
         servers.open(URL(string: "filgruvan://history/all")!)
         #expect(servers.past?.item == nil && servers.shown === servers.active.first)
+        servers.open(AppLink(.timeline, item: item, server: second.id).url)
+        #expect(servers.toFollow?.item == item && servers.timelineOn === second && servers.past?.item == nil)
+        servers.open(AppLink(.timeline, item: item, server: "gone").url)
+        #expect(servers.timelineOn == nil)
+        servers.open(AppLink(.timeline, item: nil, server: second.id).url)
+        #expect(servers.toFollow?.server == "gone", "only one file has a timeline")
         for sync in servers.all { await sync.stop() }
     }
 }

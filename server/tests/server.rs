@@ -672,6 +672,7 @@ async fn each_route_asks_who_may() {
         ("GET", "/api/items/{id}/fork", file.clone(), none(), VIEW),
         ("GET", "/api/items/{id}/manifest", package.clone(), none(), VIEW),
         ("GET", "/api/items/{id}/parts/{object}", format!("{package}/parts/{object}"), none(), VIEW),
+        ("GET", "/api/items/{id}/timeline", file.clone(), none(), VIEW),
         ("GET", "/api/items/{id}/versions", file.clone(), none(), VIEW),
         ("GET", "/api/items/{id}/sharing", plans.clone(), none(), VIEW),
         ("PUT", "/api/items/{id}/keep", plans.clone(), json!({ "keep": true }), VIEW),
