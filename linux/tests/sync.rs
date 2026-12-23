@@ -499,6 +499,39 @@ async fn deletes_what_another_has_replaced() {
     assert_eq!(a.tree().len(), 2, "{:?}", a.tree());
 }
 
+/// A new folder here has the name that the file in it was given elsewhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn moves_into_a_folder_that_has_its_new_name() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    there.write("file", "file").await;
+    let mut a = world.computer("Ann").await;
+    a.sync_well().await;
+    there.mv("file", "plan").await;
+    fs::create_dir(a.at("plan")).unwrap();
+    a.mv("file", "plan/file");
+    a.sync_well().await;
+    assert_eq!(a.read("plan/file"), "file");
+    assert_eq!(a.tree(), there.tree().await);
+}
+
+/// The same the other way round, and one folder deeper.
+#[tokio::test(flavor = "multi_thread")]
+async fn follows_into_a_folder_that_has_its_old_name() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    there.write("plan", "file").await;
+    let mut a = world.computer("Ann").await;
+    a.sync_well().await;
+    there.mv("plan", "aside").await;
+    there.folder("plan").await;
+    there.folder("plan/deep").await;
+    there.mv("aside", "plan/deep/file").await;
+    a.sync_well().await;
+    assert_eq!(a.read("plan/deep/file"), "file");
+    assert_eq!(a.tree(), there.tree().await);
+}
+
 /// The server only takes a deletion of what was seen. One that is refused is
 /// looked at anew.
 #[tokio::test(flavor = "multi_thread")]

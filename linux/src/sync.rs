@@ -777,7 +777,13 @@ impl Engine {
                 let holder = view.seen.by_id.get(&there.id);
                 let was = &view.synced[&there.id];
                 if there.parent != was.parent || there.name != was.served {
-                    // It gets this name here only now. `follow` makes room.
+                    // It gets this name here only now, and `follow` makes
+                    // room. Unless it was moved here as well: that comes
+                    // first, and may be into this very folder.
+                    if holder.is_some_and(|node| view.is_moved(*node)) {
+                        stuck.push((path.clone(), there.id.clone()));
+                    }
+                    self.waiting.push(path);
                     return Ok(Step::Nothing);
                 }
                 if holder.is_some_and(|node| !view.is_moved(*node)) {
@@ -975,7 +981,7 @@ impl Engine {
             let done = match view.seen.by_id.get(&id).copied() {
                 Some(at) => self.follow_move(view, at, &item, &folder, &mut stuck),
                 None if view.synced.contains_key(&id) => Ok(Step::Nothing),
-                None => self.follow_new(view, &item, &folder).map(|made| match made {
+                None => self.follow_new(view, &item, &folder, &mut stuck).map(|made| match made {
                     Some(path) => {
                         paths.insert(id.clone(), path);
                         Step::Done
@@ -1029,9 +1035,7 @@ impl Engine {
             let other = view.seen.nodes.iter().position(|node| node.path == to);
             match other.map(|other| (other, &view.seen.nodes[other])) {
                 Some((other, there)) if there.id.is_some() => {
-                    let id = there.id.as_ref().unwrap();
-                    let is_leaving = view.item(id).is_none_or(|i| i.parent != view.synced[id].parent || i.name != view.synced[id].served);
-                    if is_leaving {
+                    if is_leaving(view, other) {
                         stuck.push(other);
                         return Ok(Step::Nothing);
                     }
@@ -1079,8 +1083,15 @@ impl Engine {
     }
 
     /// A folder or link that this computer doesn't have yet.
-    fn follow_new(&mut self, view: &View, item: &Item, folder: &Path) -> Result<Option<PathBuf>> {
+    fn follow_new(&mut self, view: &View, item: &Item, folder: &Path, stuck: &mut Vec<usize>) -> Result<Option<PathBuf>> {
         if item.kind.has_contents() {
+            return Ok(None);
+        }
+        // What has this name here may be on its way into this very folder.
+        let place = folder.join(names::local(&item.name, &item.id));
+        let other = view.seen.nodes.iter().position(|node| node.path == place && node.id.is_some());
+        if let Some(other) = other.filter(|other| item.parent.is_some() && is_leaving(view, *other) && !view.is_moved(*other)) {
+            stuck.push(other);
             return Ok(None);
         }
         let (path, name) = self.free_place(view, item, folder)?;
@@ -1379,6 +1390,14 @@ enum Fate {
     Stay,
     /// Until something else is done.
     Wait,
+}
+
+/// Whether the server has this somewhere else by now.
+fn is_leaving(view: &View, node: usize) -> bool {
+    view.seen.nodes[node].id.as_ref().is_some_and(|id| {
+        let was = &view.synced[id];
+        view.item(id).is_none_or(|item| item.parent != was.parent || item.name != was.served)
+    })
 }
 
 /// Whether something that is gone here can go there: only if all that is in it
