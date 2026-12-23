@@ -270,7 +270,7 @@ The task named some of these as open. They are in the app:
 
 | Limit | Finding |
 |---|---|
-| **"Filgruvan - Twinleaf" in Finder** | No setting for it was found in the headers or documentation. An app with a single drive shows only its own name (tested in an earlier study). One small app per server would give exact names, but fixes them when it is built, and people must sign in and click *Enable* again. Not worth it |
+| **"Filgruvan - Twinleaf" in Finder** | No setting for it was found in the headers or documentation. An app with a single drive shows only its own name (tested in an earlier study). The part in front is the app's *localized* display name (tested, by the name of the folder that macOS makes in `~/Library/CloudStorage`), so it can differ from the name in the store and by language. One small app per server would give exact names, but fixes them when it is built, and people must sign in and click *Enable* again. Not worth it |
 | **Renaming a drive can crash macOS's file service** | Apple's fault, for Apple to mend. Report it with the crash logs through Feedback Assistant. An app can also [ask macOS to collect details](https://developer.apple.com/documentation/fileprovider/nsfileprovidermanager/requestdiagnosticcollection(for:errorreason:completionhandler:)) for Apple, but only on beta versions of macOS (read) |
 | **macOS doesn't say who removed a download** | Nothing public says so, up to the 27.3 SDK. A command of Filgruvan's own, as on `claude/keep-downloaded`, stays the answer |
 
