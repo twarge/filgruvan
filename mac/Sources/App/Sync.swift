@@ -57,6 +57,10 @@ final class Sync: Identifiable {
     private(set) var pendingProblem: String?
     /// Whether nothing of the account is left on this Mac.
     private(set) var isGone = false
+    /// Whether the server takes this Mac's Desktop and Documents, and has them.
+    private(set) var folders: DesktopAndDocuments?
+    private(set) var holdsFolders = false
+    @ObservationIgnored private var hasAskedForFolders = false
     private var place: any Place
     private let finder: any Finder
     private let store: any AccountStore
@@ -129,6 +133,8 @@ final class Sync: Identifiable {
     /// may have the new name then, but not the place. Asking again puts that right.
     func rename(_ name: String) async throws {
         guard state != .ended else { return }
+        // Their paths would change with the name, and macOS may crash over it.
+        if holdsFolders { throw Account.BadName(errorDescription: "This drive holds your Desktop and Documents. Turn that off to rename it.") }
         let renamed = finder.place(for: account.at(account.place, named: name))
         do {
             do {
@@ -156,6 +162,10 @@ final class Sync: Identifiable {
         guard !isGone else { return }
         await stop()
         do {
+            #if os(macOS)
+            // Desktop and Documents have to have somewhere else to be.
+            if try await finder.places().contains(where: { $0.id == id && $0.holdsFolders }) { try await place.giveFoldersBack() }
+            #endif
             // First the files: once signed out, nothing more could be sent.
             try await removeFiles(mayLose: mayLose)
             try store.forget(account)
@@ -194,6 +204,10 @@ final class Sync: Identifiable {
         downloads = place.progress(.downloading).map(Transfer.init)
         var wait = 1
         state = .connecting
+        hasAskedForFolders = false
+        #if os(macOS)
+        await lookForFolders()
+        #endif
         while !Task.isCancelled {
             let started = Date.now
             do {
@@ -231,7 +245,65 @@ final class Sync: Identifiable {
         }
         await lookAtPending()
         await news.lookForShares()
+        #if os(macOS)
+        await lookAtFolders()
+        #endif
     }
+
+    #if os(macOS)
+    // MARK: Desktop and Documents
+
+    /// Asks once per start whether the server takes them, and always whether
+    /// it has them, as that can change in macOS too.
+    private func lookAtFolders() async {
+        if !hasAskedForFolders, let found = try? await DesktopAndDocuments.ask(account.server) {
+            (folders, hasAskedForFolders) = (found, true)
+        }
+        await lookForFolders()
+        guard state == .connected, let folders else { return }
+        // If it has them, macOS has to go on thinking that it may.
+        let takes = folders.offer != .off || holdsFolders
+        if takes != account.takesFolders {
+            do { try await letFolders(takes) } catch { Self.log.error("macOS wasn't told of Desktop and Documents: \(error)") }
+        }
+        // Only one place can have them.
+        let isTaken = (try? await finder.places())?.contains(where: \.holdsFolders) ?? true
+        if folders.offer == .suggest, !isTaken { await news.suggestFolders() }
+    }
+
+    private func lookForFolders() async {
+        guard let places = try? await finder.places() else { return }
+        holdsFolders = places.first { $0.id == id }?.holdsFolders ?? false
+    }
+
+    private func letFolders(_ takes: Bool) async throws {
+        var new = account
+        new.takesFolders = takes
+        let place = finder.place(for: new)
+        try await place.add()
+        guard state != .ended else { return }
+        (account, self.place) = (new, place)
+    }
+
+    /// Only ever after someone asked for it. macOS then asks them as well.
+    func keepFolders(_ isOn: Bool) async throws {
+        do {
+            if isOn {
+                guard let folders, folders.offer != .off else { return }
+                if account.takesFolders != true { try await letFolders(true) }
+                try await place.takeFolders(into: folders.folder)
+            } else {
+                try await place.giveFoldersBack()
+            }
+        } catch CocoaError.userCancelled {
+            // They thought better of it.
+        } catch {
+            await lookForFolders()
+            throw error
+        }
+        await lookForFolders()
+    }
+    #endif
 
     /// Whether the user lets the system show these files.
     private func isEnabled() async -> Bool {
@@ -252,6 +324,9 @@ final class Sync: Identifiable {
         news.forget()
         var isKept = false
         do {
+            #if os(macOS)
+            if holdsFolders { try? await place.giveFoldersBack() }
+            #endif
             // The files have to go, even if some of them can't be kept.
             isKept = try await removeFiles(mayLose: true)
             try store.forget(account)
@@ -266,6 +341,7 @@ final class Sync: Identifiable {
     private func clear() {
         (state, isGone) = (.ended, true)
         (uploads, downloads, pending, pendingProblem) = (nil, nil, [], nil)
+        (folders, holdsFolders) = (nil, false)
     }
 
     // MARK: What is still to be synced

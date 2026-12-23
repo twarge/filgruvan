@@ -13,6 +13,8 @@ struct KnownPlace: Sendable, Equatable {
     /// Whether the user lets the system show it. A new place has to be turned
     /// on once, and can be turned off at any time.
     var isEnabled = true
+    /// Whether this Mac's Desktop and Documents are in it.
+    var holdsFolders = false
     /// Whose it is: an account's `ownPlace`. None if an older version made it.
     var owner: String?
 }
@@ -25,6 +27,11 @@ struct KnownPlace: Sendable, Equatable {
     /// in the folder that is returned. Throws `Unsent` if some can't be, unless
     /// they may be lost.
     func remove(mayLose: Bool) async throws -> URL?
+    #if os(macOS)
+    /// Moves this Mac's Desktop and Documents into that folder. macOS asks first.
+    func takeFolders(into folder: String) async throws
+    func giveFoldersBack() async throws
+    #endif
     func progress(_ kind: Progress.FileOperationKind) -> Progress?
     /// Has the system ask what changed on the server.
     func refresh() async throws
@@ -39,27 +46,53 @@ struct SystemFinder: Finder {
         try await NSFileProviderManager.domains().map {
             #if os(macOS)
             let owner = $0.userInfo?[Account.owner] as? String
+            let holdsFolders = !$0.replicatedKnownFolders.isEmpty
             #else
             // iOS keeps nothing with a place but its identifier, which says it too.
-            let owner: String? = nil
+            let (owner, holdsFolders): (String?, Bool) = (nil, false)
             #endif
-            return KnownPlace(id: $0.identifier.rawValue, name: $0.displayName, isEnabled: $0.userEnabled, owner: owner)
+            return KnownPlace(
+                id: $0.identifier.rawValue, name: $0.displayName, isEnabled: $0.userEnabled, holdsFolders: holdsFolders, owner: owner)
         }
     }
 
-    func place(for account: Account) -> any Place { SystemPlace(domain: account.domain) }
+    func place(for account: Account) -> any Place { SystemPlace(domain: account.domain, takesFolders: account.takesFolders) }
 }
 
 private struct SystemPlace: Place {
     let domain: NSFileProviderDomain
+    let takesFolders: Bool?
     let manager: NSFileProviderManager?
 
-    init(domain: NSFileProviderDomain) { (self.domain, manager) = (domain, NSFileProviderManager(for: domain)) }
+    init(domain: NSFileProviderDomain, takesFolders: Bool?) {
+        (self.domain, self.takesFolders, manager) = (domain, takesFolders, NSFileProviderManager(for: domain))
+    }
 
-    func add() async throws { try await NSFileProviderManager.add(domain) }
+    func add() async throws {
+        #if os(macOS)
+        // While it has Desktop and Documents, macOS must never hear that it can't.
+        let known = try await NSFileProviderManager.domains().first { $0.identifier == domain.identifier }
+        let holds = known?.replicatedKnownFolders.isEmpty == false
+        let before = known?.supportedKnownFolders ?? []
+        domain.supportedKnownFolders = holds || takesFolders == true ? DesktopAndDocuments.both : takesFolders == nil ? before : []
+        #endif
+        try await NSFileProviderManager.add(domain)
+    }
 
     #if os(macOS)
     func remove(mayLose: Bool) async throws -> URL? { try await NSFileProviderManager.remove(domain, mode: .preserveDirtyUserData) }
+
+    func takeFolders(into folder: String) async throws {
+        guard let manager else { throw NSFileProviderError(.providerNotFound) }
+        try await manager.claimKnownFolders(
+            DesktopAndDocuments.locations(in: folder),
+            localizedReason: "Keep your Desktop and Documents in sync with Filgruvan and reach them from your other devices and on the web.")
+    }
+
+    func giveFoldersBack() async throws {
+        guard let manager else { throw NSFileProviderError(.providerNotFound) }
+        try await manager.releaseKnownFolders(DesktopAndDocuments.both, localizedReason: "Filgruvan no longer syncs your Desktop and Documents.")
+    }
     #else
     func remove(mayLose: Bool) async throws -> URL? {
         // Someone may have taken it away already, and all that was in it.

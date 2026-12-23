@@ -4,7 +4,7 @@ import UserNotifications
 /// told can show on a locked screen, so no file is ever named, only a folder
 /// that is shared with them.
 struct Notice: Equatable, Sendable {
-    enum Kind: String, Sendable { case shared, stuck, conflict, ended, deletions }
+    enum Kind: String, Sendable { case shared, stuck, conflict, ended, deletions, folders }
 
     let kind: Kind
     /// The account that it is about.
@@ -49,6 +49,12 @@ struct Notice: Equatable, Sendable {
         Notice(
             kind: .deletions, server: server, files: files, since: since, until: until, title: "Did you mean to delete \(files.formatted()) files?",
             body: "They leave everyone’s Mac, but are kept for a while in the trash on the web.")
+    }
+
+    static func folders(_ server: String) -> Notice {
+        Notice(
+            kind: .folders, server: server, title: "Keep your Desktop and Documents in Filgruvan?",
+            body: "Then you also have them on your other devices and on the web. Click to turn it on.")
     }
 
     static func stillDeleted(_ notice: Notice) -> Notice {
@@ -174,6 +180,15 @@ final class News {
         }
     }
 
+    private var suggested: String { "suggested.\(account().id)" }
+
+    /// Says once that the server would take Desktop and Documents.
+    func suggestFolders() async {
+        guard notifier != nil, !settings.bool(forKey: suggested) else { return }
+        settings.set(true, forKey: suggested)
+        await tell(.folders(account().id))
+    }
+
     // MARK: Files
 
     func lookForConflicts() async {
@@ -204,5 +219,6 @@ final class News {
     func forget() {
         look(at: 0) { 0 }
         settings.removeObject(forKey: key)
+        settings.removeObject(forKey: suggested)
     }
 }

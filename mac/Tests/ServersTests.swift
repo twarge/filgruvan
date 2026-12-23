@@ -76,13 +76,25 @@ final class MemoryStore: AccountStore {
                 throw CocoaError(code)
             }
             let place = KnownPlace(id: id, name: name, owner: owner)
-            if let index = finder.known.firstIndex(where: { $0.id == id }) { finder.known[index] = place } else { finder.known.append(place) }
+            if let index = finder.known.firstIndex(where: { $0.id == id }) {
+                finder.known[index] = KnownPlace(id: id, name: name, holdsFolders: finder.known[index].holdsFolders, owner: owner)
+            } else { finder.known.append(place) }
         }
 
         func remove(mayLose: Bool) async throws -> URL? {
             try ask("remove")
             finder.known.removeAll { $0.id == id }
             return nil
+        }
+
+        func takeFolders(into folder: String) async throws {
+            try ask("take \(folder)")
+            for index in finder.known.indices { finder.known[index].holdsFolders = finder.known[index].id == id }
+        }
+
+        func giveFoldersBack() async throws {
+            try ask("give")
+            for index in finder.known.indices where finder.known[index].id == id { finder.known[index].holdsFolders = false }
         }
 
         func progress(_ kind: Progress.FileOperationKind) -> Progress? { kind == .uploading ? finder.transfers[id] : nil }

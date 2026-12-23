@@ -24,7 +24,7 @@ async fn main() -> Result<(), String> {
     fs::set_permissions(dir.join("secret"), fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
     let settings = format!(
         "public_url = \"http://localhost:{port}\"\nlisten = \"127.0.0.1:{port}\"\ndata = \"data\"\nstorage = \"nas\"\n\
-         master_key = \"master.key\"\nrequire_fips = false\n[sign_in]\nissuer = \"{}\"\nclient_id = \"{}\"\n\
+         master_key = \"master.key\"\ndesktop_and_documents = \"suggest\"\nrequire_fips = false\n[sign_in]\nissuer = \"{}\"\nclient_id = \"{}\"\n\
          client_secret_file = \"secret\"\nuser_group = \"filgruvan-users\"\nadmin_group = \"filgruvan-admins\"\n",
         idp.issuer,
         idp::CLIENT

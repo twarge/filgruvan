@@ -255,7 +255,10 @@ async fn signing_in_is_only_through_the_provider() {
     let ann = w.browser("ann").await;
     let me = ann.get("/api/me").await.ok();
     assert_eq!((&me["user"]["name"], &me["user"]["is_admin"]), (&json!("Ann"), &json!(true)));
-    assert_eq!(w.mac("bob").await.get("/api/me").await.ok()["user"]["name"], "Bob");
+    let bob = w.mac("bob").await;
+    let me = bob.get("/api/me").await.ok();
+    assert_eq!(me["user"]["name"], "Bob");
+    assert_eq!(me["desktop_and_documents"], json!({ "offer": "off", "folder": bob.space("My Files").await }));
 
     // Known to Pocket ID, but in none of our groups.
     let refused = w.visit("/auth/login", "eve").await;

@@ -182,7 +182,7 @@ final class Servers {
         case .shared, .conflict:
             if let item = notice.item, await !sync.showInFinder(item) { await sync.openInFinder() }
         case .stuck: open("status")
-        case .ended: open("account")
+        case .ended, .folders: open("account")
         case .deletions:
             if !putBack {
                 #if os(macOS)
@@ -243,7 +243,9 @@ extension Account {
     var typed: String { address.scheme == "https" ? address.absoluteString.replacing("https://", with: "") : address.absoluteString }
 
     func at(_ place: String?, named title: String?) -> Account {
-        Account(address: address, token: token, user: user, place: place, title: title)
+        var new = self
+        (new.place, new.title) = (place, title)
+        return new
     }
 
     /// The same, with a place that is no one else's.

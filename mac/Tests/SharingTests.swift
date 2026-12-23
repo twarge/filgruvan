@@ -75,7 +75,7 @@ import Testing
         let servers = Servers(finder: FakeFinder([.init(id: bob.id, name: "x")]), store: store, notifier: notifier, settings: settings, conflicts: conflicts)
         let key = "shares.\(bob.id)"
         try await until("the app has looked") { settings.stringArray(forKey: key)?.contains(old.id) == true }
-        #expect(notifier.told.isEmpty, "what was there before is no news")
+        #expect(!notifier.told.contains { $0.kind == .shared }, "what was there before is no news")
 
         let (new, sharing) = try await folder(.editor)
         try await until("told") { notifier.told.contains { $0.item == new.id } }

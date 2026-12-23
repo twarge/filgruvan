@@ -1,6 +1,6 @@
 //! `filgruvan.toml`. `filgruvan.example.toml` explains each setting.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     fs,
     net::SocketAddr,
@@ -20,6 +20,9 @@ pub struct Config {
     pub master_key: PathBuf,
     pub tls: Option<TlsFiles>,
     pub sign_in: SignIn,
+    /// Whether Macs may keep their Desktop and Documents folders here.
+    #[serde(default)]
+    pub desktop_and_documents: Offer,
     #[serde(default)]
     pub retention: Retention,
     /// Refuse to start on Linux unless OpenSSL is in FIPS mode.
@@ -44,6 +47,16 @@ pub struct SignIn {
     /// Only members of this group, or of the next, may sign in.
     pub user_group: String,
     pub admin_group: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Offer {
+    #[default]
+    Off,
+    Allow,
+    /// The app also tells people once that they can.
+    Suggest,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -137,5 +150,6 @@ mod tests {
         assert!(config.require_fips && config.tls.is_some() && config.is_https());
         // It says that these are what they are anyway.
         assert_eq!(format!("{:?}", config.retention), format!("{:?}", Retention::default()));
+        assert_eq!(config.desktop_and_documents, Offer::default());
     }
 }

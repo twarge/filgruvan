@@ -28,6 +28,19 @@ import Testing
             conflicts: Conflicts(folder: nil))
     }
 
+    @Test func suggestsDesktopAndDocumentsOnce() async {
+        let settings = UserDefaults(suiteName: "test.\(UUID().uuidString)")!
+        let account = Account(address: URL(string: "http://localhost:1")!, token: "", user: .init(id: "a", name: "Ann", email: ""))
+        func news() -> News { News(notifier, settings: settings, conflicts: Conflicts(folder: nil)) { account } }
+        await news().suggestFolders()
+        await news().suggestFolders()
+        #expect(notifier.told.map(\.kind) == [.folders])
+        // It is all new after signing out.
+        news().forget()
+        await news().suggestFolders()
+        #expect(notifier.told.count == 2)
+    }
+
     private func stuck(_ count: Int) -> [Pending] { (0..<count).map { Pending(id: "\($0)", name: "secret \($0)", isFolder: false, isStuck: true) } }
 
     @Test func whatStaysStuckIsToldOnce() async throws {

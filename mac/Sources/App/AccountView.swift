@@ -101,12 +101,14 @@ private struct AccountsView: View {
                     }
                     LabeledContent("Status", value: sync.words)
                     if sync.state == .disabled { EnableHint().environment(sync) }
+                    FoldersRow(sync: sync)
                 }
             } else {
                 ForEach(servers.all) { sync in
                     Section {
                         AccountRow(sync: sync, signIn: signIn) { renaming = sync } leave: { leave(sync) }
                         if sync.state == .disabled { EnableHint().environment(sync) }
+                        FoldersRow(sync: sync)
                     }
                 }
             }
@@ -146,8 +148,8 @@ private struct AccountsView: View {
             isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), presenting: leaving
         ) { sync in
             Button("Sign Out") { signOut(sync) }
-        } message: { _ in
-            Text("Your files stay on the server and leave this Mac. Changes that haven’t been uploaded are kept in a folder here.")
+        } message: { sync in
+            Text("Your files stay on the server and leave this Mac\(sync.holdsFolders ? ", also those in Desktop and Documents" : ""). Changes that haven’t been uploaded are kept in a folder here.")
         }
     }
 
@@ -195,6 +197,31 @@ private struct AccountRow: View {
                     Button("Sign Out…", action: leave)
                 }
             }
+        }
+    }
+}
+
+/// Whether this Mac's Desktop and Documents are on that server. Not there at
+/// all if the server doesn't take them.
+private struct FoldersRow: View {
+    let sync: Sync
+    @State private var isBusy = false
+    @State private var problem: String?
+
+    var body: some View {
+        if sync.holdsFolders || sync.state == .connected && ![nil, .off].contains(sync.folders?.offer) {
+            Toggle("Keep Desktop and Documents here", isOn: Binding(get: { sync.holdsFolders }, set: change)).disabled(isBusy)
+            Text(problem ?? "They go to My Files, and all your Macs that do this share the same two folders. First move Git repositories and databases elsewhere, as syncing can damage them.")
+                .font(.callout)
+                .foregroundStyle(problem == nil ? Color.secondary : .orange)
+        }
+    }
+
+    private func change(_ isOn: Bool) {
+        (isBusy, problem) = (true, nil)
+        Task {
+            defer { isBusy = false }
+            do { try await sync.keepFolders(isOn) } catch { problem = error.localizedDescription }
         }
     }
 }

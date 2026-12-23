@@ -200,6 +200,21 @@ break off and start again later. The drive's folder in `~/Library/CloudStorage`
 is renamed too, so update any script that uses its path. *Use Default* brings
 back the name taken from the address.
 
+### Keep Desktop and Documents in Filgruvan
+
+On macOS 15 or later, a Mac can keep both folders in *My Files*. Allow it on
+the server with `desktop_and_documents = "allow"` in `filgruvan.toml`, or with
+`"suggest"` to have the app mention it once. Each person then turns on *Keep
+Desktop and Documents here* under *Account…*, and macOS asks them to confirm.
+It takes both folders or neither, and iCloud must not have them.
+
+All Macs of one person share the same two folders. Move Git repositories and
+databases elsewhere first, see [Limitations](#limitations). While it is on, the
+drive can't be renamed. Signing out turns it off.
+
+**It is off by default because it hasn't been tried with real folders yet.** Try it
+with a spare Mac or macOS account and a backup before you allow it.
+
 ## Sharing a folder
 
 In Finder, right-click a folder in *My Files* and choose *Share with…*. On the

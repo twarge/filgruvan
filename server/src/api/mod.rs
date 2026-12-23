@@ -46,14 +46,21 @@ async fn with_access<T: Send + 'static>(
     app.db.run(move |tx| work(tx, &Access::of(tx, &Session::user(tx, &id)?)?)).await
 }
 
-async fn me(State(app): State<App>, session: Session) -> Json<Value> {
-    Json(json!({
+async fn me(State(app): State<App>, session: Session) -> Result<Json<Value>> {
+    let user = session.user.id.clone();
+    // Everyone has one, for as long as they can sign in.
+    let own: String = app
+        .db
+        .run(move |tx| Ok(tx.query_row("SELECT id FROM spaces WHERE owner = ?1", [user], |r| r.get(0))?))
+        .await?;
+    Ok(Json(json!({
         "user": session.user,
         "session": session.id,
         "server": env!("CARGO_PKG_VERSION"),
         "part_size": crate::store::CHUNK,
         "trash_days": app.config.retention.trash_days,
-    }))
+        "desktop_and_documents": { "offer": app.config.desktop_and_documents, "folder": own },
+    })))
 }
 
 #[derive(Serialize)]
