@@ -34,7 +34,7 @@ function logo(theme) {
 
 export async function overview() {
   const o = await api("GET", "/api/admin/overview");
-  const { crypto, storage, sign_in, counts } = o;
+  const { crypto, storage, sign_in, counts, texts } = o;
   const backUp = button("Back up now", async () => {
     backUp.disabled = true;
     if (await attempt(() => api("POST", "/api/admin/backup"))) toast("The database is backed up to the NAS.");
@@ -67,7 +67,8 @@ export async function overview() {
       h("p", { className: "soft" }, "Takes the place of Filgruvan’s icon and name at the top left. PNG, SVG, JPEG or WebP, up to 1 MB. A wide one with a transparent background looks best.")),
     h("section", { className: "card" }, h("h2", {}, "In use"),
       h("dl", {}, h("dt", {}, "People"), h("dd", { className: "num" }, counts.users.toLocaleString()), h("dt", {}, "Macs"), h("dd", { className: "num" }, counts.macs.toLocaleString()),
-        h("dt", {}, "Files"), h("dd", { className: "num" }, counts.files.toLocaleString()), h("dt", {}, "Running since"), h("dd", {}, date(o.started)), h("dt", {}, "Version"), h("dd", {}, o.server)),
+        h("dt", {}, "Files"), h("dd", { className: "num" }, counts.files.toLocaleString()),
+        h("dt", {}, "Searched by contents"), h("dd", {}, `${count(texts.read, "file")}${texts.waiting ? `, ${texts.waiting.toLocaleString()} more wait for a Mac to read them` : ""}`), h("dt", {}, "Running since"), h("dd", {}, date(o.started)), h("dt", {}, "Version"), h("dd", {}, o.server)),
       h("p", { className: "soft" }, `Keeps the last ${count(o.retention.versions, "version")} of each file, and the trash for ${count(o.retention.trash_days, "day")}.`))));
 }
 
@@ -244,7 +245,7 @@ const keptTable = (kept) => h("table", {},
 const DONE = {
   share: "Shared", unshare: "Ended a share", create_group: "Made a group", change_group: "Changed a group", delete_group: "Deleted a group",
   sign_in: "Signed in", sign_out: "Signed out", sign_in_refused: "Was refused", session_ended: "Session ended", end_session: "Signed out a device",
-  download: "Downloaded", trash: "Moved to trash", restore: "Put back", delete: "Deleted for good", empty_trash: "Emptied the trash", restore_version: "Restored a version", restore_past: "Restored from history",
+  download: "Downloaded", read_text: "Read for the search", trash: "Moved to trash", restore: "Put back", delete: "Deleted for good", empty_trash: "Emptied the trash", restore_version: "Restored a version", restore_past: "Restored from history",
   create_space: "Made a space", rename_space: "Renamed a space", share_space: "Changed sharing", set_quota: "Changed a limit", delete_space: "Deleted a space", delete_user: "Removed a person", back_up: "Backed up", set_logo: "Changed the logo", remove_logo: "Removed a logo",
 };
 

@@ -18,6 +18,8 @@ files on a UniFi NAS.
 - **Share** any folder with people or groups, to view or to edit. It appears
   beside *My Files* in their Finder and stays shared when someone renames it.
 - **Siri and Shortcuts** find a file by name, open it and copy its link.
+- **Search** by name and by what documents say, on the web, in Finder and in
+  Spotlight (from macOS 26), also for files that aren't downloaded.
 - **On the web**, search as you type, browse, upload, preview, share and restore files. Admins
   can manage users, groups, shared folders and spaces, quotas and devices,
   review activity and check storage, encryption and backups.
@@ -385,7 +387,12 @@ The iPhone and iPad app signs in and puts your files in the Files app, where
 there. While the app is closed, no notifications come and changes from other
 devices can take a while to show.
 
-Search looks at names, not at what is in files ([why](docs/content-search.md)). Filgruvan runs one server at a time without failover.
+Search finds words in PDF, Word, `.odt`, `.rtf`, plain text and Markdown files. A Mac takes
+the text out of documents, so one that came from a browser is found by name only until the
+app on an editor's Mac has read it. The activity list records that. Scans, spreadsheets,
+slides and code are found by name ([more](docs/content-search.md)).
+
+Filgruvan runs one server at a time without failover.
 The activity list records whole downloads and omits individual byte ranges
 requested when a media player seeks through a file.
 

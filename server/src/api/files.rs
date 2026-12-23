@@ -419,7 +419,7 @@ async fn upload_small(State(app): State<App>, session: Session, body: Bytes) -> 
     Ok(Json(json!({ "id": done.id, "hash": done.hash })))
 }
 
-async fn store_small(app: &App, session: &Session, body: Bytes) -> Result<NewObject> {
+pub(super) async fn store_small(app: &App, session: &Session, body: Bytes) -> Result<NewObject> {
     let (id, size) = (new_id(), body.len() as u64);
     let hash = model::content_hash((size > 0).then(|| sha256(&body)).as_ref().map(|h| &h[..]));
     // Known to the database first, so that nothing stays behind unnoticed.
@@ -611,6 +611,9 @@ struct ContentQuery {
     version: Option<String>,
     /// Show it in the browser, if it is of a kind that is safe to.
     inline: Option<String>,
+    /// A Mac takes its text out, and nobody looks at it.
+    #[serde(default)]
+    text: bool,
 }
 
 async fn content(
@@ -623,7 +626,8 @@ async fn content(
     let (item, object, size) = with_access(&app, &session, move |db, a| {
         let found = model::contents(db, a, &id, version.as_deref())?;
         if !ranged {
-            db::audit(db, Some(&user), "download", &found.0.name, &client.0)?;
+            let action = if q.text { "read_text" } else { "download" };
+            db::audit(db, Some(&user), action, &found.0.name, &client.0)?;
         }
         Ok(found)
     })

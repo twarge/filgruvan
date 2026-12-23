@@ -6,6 +6,7 @@ mod files;
 mod keeping;
 mod logo;
 mod sharing;
+mod texts;
 
 use crate::{
     app::App,
@@ -35,6 +36,7 @@ pub fn routes() -> Router<App> {
         .route("/api/sessions/{id}", delete(end_session))
         .route("/api/events", get(events))
         .merge(files::routes())
+        .merge(texts::routes())
         .merge(sharing::routes())
         .merge(keeping::routes())
         .merge(admin::routes())
@@ -46,13 +48,17 @@ pub fn routes() -> Router<App> {
 async fn with_access<T: Send + 'static>(
     app: &App, session: &Session, work: impl FnOnce(&Connection, &Access) -> Result<T> + Send + 'static,
 ) -> Result<T> {
+    let who = who(session);
+    app.db.run(move |tx| work(tx, &who(tx)?)).await
+}
+
+/// What this person may see, once there is a connection to ask.
+fn who(session: &Session) -> impl FnOnce(&Connection) -> Result<Access> + Send + 'static {
     let (id, apart) = (session.id.clone(), session.keeps_apart);
-    app.db
-        .run(move |tx| {
-            let access = Access::of(tx, &Session::user(tx, &id)?)?;
-            work(tx, &if apart { access.keeping(Default::default()) } else { access })
-        })
-        .await
+    move |db| {
+        let access = Access::of(db, &Session::user(db, &id)?)?;
+        Ok(if apart { access.keeping(Default::default()) } else { access })
+    }
 }
 
 async fn me(State(app): State<App>, session: Session) -> Result<Json<Value>> {

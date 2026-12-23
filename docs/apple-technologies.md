@@ -189,7 +189,7 @@ macOS takes both folders or neither. They go into *My Files*, which only their o
 | | Mac | iPhone and iPad |
 |---|---|---|
 | Files the device knows | macOS indexes them itself | iOS should as well. Not tried |
-| Files it has never seen | From macOS 26, Spotlight asks the server, by name | Not in Spotlight: Apple has [no such search](https://developer.apple.com/documentation/fileprovider/nsfileprovidersearching) for iOS (read, SDK 27.3) |
+| Files it has never seen | From macOS 26, Spotlight asks the server, by name and [by contents](content-search.md) | Not in Spotlight: Apple has [no such search](https://developer.apple.com/documentation/fileprovider/nsfileprovidersearching) for iOS (read, SDK 27.3) |
 | Words inside files | Only of downloaded files | Not tried |
 | Siri, Shortcuts | Find, open, copy a link, sync status | The same |
 
@@ -204,7 +204,7 @@ macOS takes both folders or neither. They go into *My Files*, which only their o
 
 1. *Built.* **A few actions with App Intents, and files as an entity.** Find a file, open it, copy its link, and "Is everything synced?". The entity looks files up on the server when someone asks, so no list of names has to sit on the device. This gives most on the iPhone, where the server can't be searched otherwise except on the web. One set of code for both. 250–400 lines. Shortcuts can pass results on to Apple's or other models, but only if the user builds that.
 2. *Built since, in a simpler way:* the server keeps [one ordered index](../server/src/db.rs) of the names, and a search takes at most 40 ms among 500,000. **An index of names on the server**, once it is slow. A search now [reads every name](../server/src/model.rs) that the person may see. SQLite's FTS5 with its *trigram* tokenizer finds parts of words as well, but nothing shorter than three letters, so the present search has to stay for those. It is in the SQLite that the server is built with. Measure first, with as many files as are expected. 100–200 lines.
-3. **Words inside files, only if people ask for it.** Studied since, with another answer to the catch: [Searching what is in files](content-search.md). Also with FTS5. The Mac that uploads a file would take out its text, as it makes the thumbnail, so that the server never opens files from users. Results follow the same rules of access. **The catch:** files are encrypted on the server's storage. The index would hold their words readable in the database, unless that is encrypted too. 500–800 lines.
+3. *Built since,* with another answer to the catch: [Searching what is in files](content-search.md). **Words inside files, only if people ask for it.** Also with FTS5. The Mac that uploads a file would take out its text, as it makes the thumbnail, so that the server never opens files from users. Results follow the same rules of access. **The catch:** files are encrypted on the server's storage. The index would hold their words readable in the database, unless that is encrypted too. 500–800 lines.
 
 **Not** a copy of all names in each device's own index (Core Spotlight), and no search by meaning, see [what to leave out](#what-to-leave-out).
 

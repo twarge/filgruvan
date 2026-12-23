@@ -27,6 +27,7 @@ pub mod history;
 pub mod keeping;
 pub mod package;
 pub mod sharing;
+pub mod texts;
 pub mod timeline;
 
 use timeline::{Source, note};
@@ -598,13 +599,23 @@ pub fn search(db: &Connection, access: &Access, text: &str, limit: usize) -> Res
          AND zone IN (SELECT value FROM json_each(?)) {conditions} ORDER BY modified_at DESC LIMIT ?"
     ))?;
     let ids = access.ids();
+    not_in_trash(db, access, limit, |most| {
+        let values = [&ids].into_iter().chain(&words).map(|v| v as &dyn ToSql).chain([&most as &dyn ToSql]);
+        let rows = query.query_map(params_from_iter(values), |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    })
+}
+
+/// The first of what `ask` finds, which is an item and its folder, without
+/// what is in the trash with a folder.
+fn not_in_trash(
+    db: &Connection, access: &Access, limit: usize, mut ask: impl FnMut(usize) -> rusqlite::Result<Vec<(String, String)>>,
+) -> Result<Vec<Found>> {
     // Whether a folder is in the trash, by itself or with another.
     let mut gone: HashMap<String, bool> = HashMap::new();
     let (mut found, mut most) = (vec![], limit * 2);
     loop {
-        let values = [&ids].into_iter().chain(&words).map(|v| v as &dyn ToSql).chain([&most as &dyn ToSql]);
-        let rows = query.query_map(params_from_iter(values), |r| Ok((r.get(0)?, r.get(1)?)))?;
-        let rows: Vec<(String, String)> = rows.collect::<rusqlite::Result<_>>()?;
+        let rows = ask(most)?;
         for (id, parent) in &rows {
             if found.len() == limit {
                 break;
@@ -1319,7 +1330,7 @@ fn release<'a>(db: &Connection, objects: impl IntoIterator<Item = &'a String>) -
     let mut query = db.prepare_cached(
         "UPDATE objects SET dropped_at = ?2 WHERE id = ?1 AND dropped_at IS NULL
          AND NOT EXISTS (SELECT 1 FROM versions WHERE object = ?1) AND NOT EXISTS (SELECT 1 FROM uses WHERE object = ?1)
-         AND NOT EXISTS (SELECT 1 FROM pictures WHERE object = ?1)",
+         AND NOT EXISTS (SELECT 1 FROM pictures WHERE object = ?1) AND NOT EXISTS (SELECT 1 FROM texts WHERE object = ?1)",
     )?;
     let now = now();
     for id in objects {

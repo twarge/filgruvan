@@ -99,6 +99,15 @@ main { padding: 16px 24px 80px; min-width: 0; }
 .results { transition: opacity .2s; }
 [aria-busy] .results { opacity: .5; transition-delay: .4s; }
 .more { padding: 14px 10px; }
+.switch { display: inline-flex; align-items: center; gap: 8px; margin: -4px 0 14px; cursor: pointer; }
+.switch input { appearance: none; width: 32px; height: 19px; padding: 2px; border-radius: 10px; background: var(--soft); cursor: pointer; transition: background .15s; }
+.switch input::before { content: ""; display: block; width: 15px; height: 15px; border-radius: 50%; background: #fff; transition: translate .15s; }
+.switch input:checked { background: var(--red); }
+.switch input:checked::before { translate: 13px; }
+.inside h2 { margin: 26px 0 8px 10px; }
+.inside .name { min-height: 41px; }
+.line { margin: -4px 0 9px 28px; white-space: normal; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.45; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.line mark { background: none; color: var(--ink); font-weight: 600; }
 .when { padding: 8px 12px; border-radius: 10px; background: var(--ground); }
 .when b { text-align: center; }
 

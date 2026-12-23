@@ -734,6 +734,111 @@ async fn a_picture_stays_with_its_contents() {
     assert_eq!(objects().await, 0, "something was left behind");
 }
 
+/// What files say, as Macs send it and people look for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_are_found_by_what_they_say() {
+    let w = World::new().await;
+    let (ann, bob) = (w.mac("ann").await, w.mac("bob").await);
+    let own = ann.space("My Files").await;
+    // The index follows a moment later.
+    let find = async |who: &Person<'_>, asked: &str, many: usize| {
+        for _ in 0..200 {
+            let found = who.get(&format!("/api/search/text?lines=true&q={asked}")).await.ok();
+            if found["complete"] == true && found["found"].as_array().unwrap().len() == many {
+                return found["found"].clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("“{asked}” isn't found {many} times");
+    };
+    let missing = async |who: &Person<'_>| {
+        let missing = who.get("/api/texts/missing").await.ok();
+        missing.as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+
+    // A document waits for a Mac. Plain text doesn't, and data never counts.
+    let file = ann.put(&own, "Contract.PDF", b"%PDF").await;
+    let note = ann.put(&own, "note.txt", "Lunch with Nordvik on Friday".as_bytes()).await;
+    ann.put(&own, "data.txt", b"1.5, 2.5, 3.5, nordvik, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 10.5").await;
+    ann.put(&own, "code.rs", b"let nordvik = lunch();").await;
+    assert_eq!(missing(&ann).await, ["Contract.PDF"]);
+    assert!(missing(&bob).await.is_empty());
+    let found = find(&ann, "nordvik", 1).await;
+    assert_eq!((&found[0]["id"], &found[0]["line"]), (&json!(note), &json!(["Lunch with ", "Nordvik", " on Friday"])));
+
+    let revision = ann.get(&format!("/api/items/{file}")).await.ok()["content_rev"].as_i64().unwrap();
+    let path = |revision: i64| format!("/api/items/{file}/text?revision={revision}");
+    let send = async |revision: i64, text: &'static str| ann.raw("PUT", &path(revision), &[], text).await.status;
+    assert_eq!(send(revision - 1, "old").await, 200);
+    assert_eq!(missing(&ann).await, ["Contract.PDF"], "that was of other contents");
+    assert_eq!(ann.raw("PUT", &path(revision), &[], &b"\xff"[..]).await.status, 400);
+    assert_eq!(send(revision, "The merger with Nordvik closes in May.").await, 200);
+    assert_eq!(send(revision, "Something false.").await, 200);
+    assert!(missing(&ann).await.is_empty());
+    find(&ann, "nordvik", 2).await;
+    find(&ann, "nordv%20merg", 1).await;
+    find(&ann, "false", 0).await;
+    find(&bob, "nordvik", 0).await;
+    // No line for Finder.
+    assert!(ann.get("/api/search/text?q=merger").await.ok()["found"][0].get("line").is_none());
+
+    // Nothing of it can be read on the server's disk or the NAS.
+    let mut folders = vec![w.dir.path().to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                folders.push(entry.path());
+            } else {
+                let data = fs::read(entry.path()).unwrap().to_ascii_lowercase();
+                assert!(!data.windows(7).any(|part| part == b"nordvik"), "{:?}", entry.path());
+            }
+        }
+    }
+
+    // Not in the trash, nor in a folder that is there.
+    let folder = ann.call("POST", "/api/folders", json!({ "parent": own, "name": "F" })).await.ok()["id"].clone();
+    ann.call("PATCH", &format!("/api/items/{file}"), json!({ "parent": folder })).await.ok();
+    let trash = async |on: bool| ann.call("PATCH", &format!("/api/items/{}", folder.as_str().unwrap()), json!({ "trashed": on })).await.ok();
+    trash(true).await;
+    find(&ann, "merger", 0).await;
+    trash(false).await;
+    find(&ann, "merger", 1).await;
+
+    // Whoever it is shared with, for as long as that is so.
+    let people = ann.get("/api/people").await.ok();
+    let bobs = people.as_array().unwrap().iter().find(|p| p["name"] == "Bob").unwrap()["principal"].clone();
+    let share = format!("/api/items/{}/sharing", folder.as_str().unwrap());
+    let with = |role: Value| json!({ "kind": "user", "principal": bobs, "role": role });
+    ann.call("PUT", &share, with(json!("viewer"))).await.ok();
+    find(&bob, "merger", 1).await;
+    assert_eq!(bob.raw("PUT", &path(revision), &[], "x").await.status, 403);
+    ann.call("PUT", &share, with(json!(null))).await.ok();
+    find(&bob, "merger", 0).await;
+
+    // New contents say something else. The old ones still say it when they come back.
+    ann.upload(b"%PDF 2", json!({ "item": file, "base": revision })).await.ok();
+    find(&ann, "merger", 0).await;
+    assert_eq!(missing(&ann).await, ["Contract.PDF"]);
+    let old = ann.get(&format!("/api/items/{file}/versions")).await.ok()[1]["id"].as_str().unwrap().to_owned();
+    ann.call("POST", &format!("/api/items/{file}/versions/{old}/restore"), json!({})).await.ok();
+    find(&ann, "merger", 1).await;
+
+    // A text goes when its contents do.
+    let texts = async || w.app.db.run(|tx| Ok(tx.query_row("SELECT count(*) FROM texts", (), |r| r.get::<_, i64>(0))?)).await.unwrap();
+    assert_eq!(texts().await, 1);
+    for item in ann.get(&format!("/api/items/{own}/children")).await.ok()["items"].as_array().unwrap() {
+        ann.call("DELETE", &format!("/api/items/{}?for_good=true", item["id"].as_str().unwrap()), json!({})).await.ok();
+    }
+    find(&ann, "nordvik", 0).await;
+    w.app.db.run(|tx| Ok(tx.execute("UPDATE objects SET dropped_at = 1 WHERE dropped_at IS NOT NULL", ())?)).await.unwrap();
+    for _ in 0..2 {
+        w.app.tidy().await.unwrap();
+    }
+    let objects = w.app.db.run(|tx| Ok(tx.query_row("SELECT count(*) FROM objects", (), |r| r.get::<_, i64>(0))?)).await.unwrap();
+    assert_eq!((texts().await, objects), (0, 0), "something was left behind");
+}
+
 fn routes(files: &[&str]) -> std::collections::BTreeSet<String> {
     let paths = files.iter().flat_map(|text| text.split("route(\"").skip(1));
     paths.map(|rest| rest.split('"').next().unwrap().to_owned()).collect()
@@ -855,7 +960,10 @@ async fn each_route_asks_who_may() {
     for (who, status) in [(&admin, 404), (&outsider, 404), (&viewer, 403), (&editor, 200)] {
         let answer = who.raw("PUT", &format!("/api/items/{into}/picture?revision=1"), &[], PNG).await;
         assert_eq!(answer.status, status);
+        let answer = who.raw("PUT", &format!("/api/items/{into}/text?revision=1"), &[], "Secret plans").await;
+        assert_eq!(answer.status, status);
     }
+    covered.insert("/api/items/{id}/text".to_owned());
 
     // Moving, in and out.
     for (who, status) in [(&admin, 404), (&outsider, 404), (&viewer, 403), (&editor, 200)] {
@@ -880,7 +988,7 @@ async fn each_route_asks_who_may() {
     covered.extend(["/api/uploads/{id}", "/api/uploads/{id}/parts/{part}", "/api/uploads/{id}/finish"].map(str::to_owned));
 
     // Lists only have what one may see.
-    for path in ["/api/spaces", "/api/trash", "/api/trash?all=true", "/api/search?q=secret", "/api/search?q=budget", "/api/changes?since=", "/api/deletions?since=0", "/api/keeps"] {
+    for path in ["/api/spaces", "/api/trash", "/api/trash?all=true", "/api/search?q=secret", "/api/search?q=budget", "/api/search/text?q=second&lines=true", "/api/texts/missing", "/api/changes?since=", "/api/deletions?since=0", "/api/keeps"] {
         for who in [&admin, &outsider] {
             let answer = who.get(path).await;
             let text = String::from_utf8_lossy(&answer.body).to_lowercase();
@@ -905,7 +1013,7 @@ async fn each_route_asks_who_may() {
     // `events_arrive_when_something_visible_changes` has this one.
     covered.extend(["/api/events", "/api/{*unknown}"].map(str::to_owned));
     let all = [include_str!("../src/api/mod.rs"), include_str!("../src/api/files.rs"), include_str!("../src/api/sharing.rs"),
-        include_str!("../src/api/keeping.rs"), include_str!("../src/api/logo.rs")];
+        include_str!("../src/api/keeping.rs"), include_str!("../src/api/logo.rs"), include_str!("../src/api/texts.rs")];
     let all = routes(&all).into_iter().filter(|route| !route.starts_with("/api/admin/")).collect::<std::collections::BTreeSet<_>>();
     assert_eq!(all.difference(&covered).collect::<Vec<_>>(), Vec::<&String>::new(), "routes without a check here");
 }

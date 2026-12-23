@@ -268,6 +268,20 @@ CREATE TRIGGER IF NOT EXISTS picture_dropped AFTER DELETE ON pictures BEGIN
 END;
 ";
 
+/// What documents say, taken out by the Macs, to search in. An empty one is of
+/// a file that says nothing. Like the pictures, it needs no version of its own.
+const TEXTS: &str = "
+CREATE TABLE IF NOT EXISTS texts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,  -- in the order they came
+    contents TEXT NOT NULL UNIQUE REFERENCES objects(id) ON DELETE CASCADE,  -- a version's object
+    object TEXT NOT NULL REFERENCES objects(id)
+);
+CREATE INDEX IF NOT EXISTS texts_by_object ON texts(object);
+CREATE TRIGGER IF NOT EXISTS text_dropped AFTER DELETE ON texts BEGIN
+    UPDATE objects SET dropped_at = 0 WHERE id = old.object;
+END;
+";
+
 /// All that a search by name reads, see `model::search`. Like the pictures, it
 /// needs no version of its own.
 const NAMES: &str = "
@@ -316,6 +330,7 @@ impl Db {
             let seq = if version == VERSION { seq(&connection)? } else { -1 };
             if seq >= 0 {
                 connection.execute_batch(PICTURES)?;
+                connection.execute_batch(TEXTS)?;
                 connection.execute_batch(NAMES)?;
             }
             Ok::<_, rusqlite::Error>((connection, seq))
@@ -432,7 +447,7 @@ mod tests {
         let db = Db::open(&path, Some("store")).unwrap();
         db.run_blocking(|tx| {
             set_meta(tx, "kept", "as it was")?;
-            Ok(tx.execute_batch("DROP TABLE pictures; DROP INDEX nodes_by_name")?)
+            Ok(tx.execute_batch("DROP TABLE pictures; DROP TABLE texts; DROP INDEX nodes_by_name")?)
         })
         .unwrap();
         let indexed = |db: &Db| db.run_blocking(|tx| Ok(tx.prepare("SELECT id FROM nodes INDEXED BY nodes_by_name WHERE parent IS NOT NULL AND trashed_at IS NULL").is_ok())).unwrap();

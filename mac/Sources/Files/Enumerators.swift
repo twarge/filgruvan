@@ -115,7 +115,8 @@ final class ChangeEnumerator: NSObject, NSFileProviderEnumerator, Sendable {
 }
 
 #if os(macOS)
-/// Finds files by name that were never on this Mac, for Finder's search.
+/// Finds files that were never on this Mac, for Finder and Spotlight: by name,
+/// and by what they say.
 @available(macOS 26, *)
 final class SearchEnumerator: NSObject, NSFileProviderSearchEnumerator {
     private let server: Server
@@ -130,14 +131,27 @@ final class SearchEnumerator: NSObject, NSFileProviderSearchEnumerator {
         let (observer, server, text) = (Handed(observer), server, text)
         task = Task {
             do {
+                async let texts = Self.inside(server, text)
                 let found = try await server.call("GET", "/api/search", query: ["q": text], as: [Item].self)
+                // The system ends an extension that names more.
                 let most = observer.value.maximumNumberOfResultsPerPage
-                observer.value.didEnumerate(found.prefix(most).map(FileItem.init))
+                let names = found.prefix(most)
+                // They are quicker, and more likely what is meant.
+                if !names.isEmpty { observer.value.didEnumerate(names.map(FileItem.init)) }
+                let known = Set(names.map(\.id))
+                let more = await texts.filter { !known.contains($0.id) }.prefix(most - names.count)
+                if !more.isEmpty { observer.value.didEnumerate(more.map(FileItem.init)) }
                 observer.value.finishEnumerating(upTo: nil)
             } catch {
                 observer.value.finishEnumeratingWithError(providerError(error))
             }
         }
+    }
+
+    /// Nothing from an older server. The names count without this.
+    private static func inside(_ server: Server, _ text: String) async -> [Item] {
+        struct Answer: Decodable, Sendable { let found: [Item] }
+        return (try? await server.call("GET", "/api/search/text", query: ["q": text], as: Answer.self))?.found ?? []
     }
 }
 #endif

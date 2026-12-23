@@ -11,4 +11,5 @@ pub mod keys;
 pub mod model;
 pub mod serve;
 pub mod store;
+pub mod words;
 pub mod zip;

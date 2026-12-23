@@ -1,6 +1,42 @@
 # Searching what is in files
 
-A study from 23 December 2026, at commit `f53ba01`. Nothing of it is built. Searching by name is, also as you type.
+A study from 23 December 2026, and what was built after it the same day. The study advised to wait. The owner wanted it, so that Spotlight finds what isn't downloaded.
+
+## What is built
+
+| | |
+|---|---|
+| **On the website** | A switch, *Search file contents*, on the page of results. Below the names it lists files that say what was typed, with a line around the words. The browser remembers the switch |
+| **In Finder and Spotlight** | On macOS 26 and later, macOS hands the server what someone types. The answer has names first, then files that say it, also if they were never on that Mac |
+| **What is searched** | PDF, Word (`.docx`), `.odt` and `.rtf`; plain text and Markdown. **Only language:** no spreadsheets, code, archives or pictures. A text that is mostly numbers or data is left out as well |
+| **Who takes the text out** | The Mac that saves a file, right after it. The app does the rest in the background: files from a browser or an iPhone, and those from before. Plain text the server reads by itself |
+| **Where it is** | Each text is encrypted on the NAS, as a file is. The index of words is only in the server's memory, and is made again when the server starts |
+
+### Where it differs from the study below
+
+- **No hourly copy of the index.** The server reads all texts again when it starts, in the background. Until that is done, the page says that some files may be missing. This is one thing less to encrypt, and to purge.
+- **Texts come after the save, not with it**, so nobody waits for one.
+- **The app downloads documents that have no text**, up to 100 MB each, unless the Mac is in Low Power Mode. The audit log calls this *Read for the search*, not *Downloaded*.
+- **A file that ends the app twice** is left without a text, so that it can't do so forever.
+
+### What to know
+
+- **Words are found by their beginning**: *merg* finds *merger*, *erger* doesn't. All words have to be in the text, in any order and place. Chinese, Japanese and Thai are found by any part.
+- **A file that says nothing** isn't found by contents: a scan, a locked PDF, and an old `.doc`.
+- **Files that only people without a Mac may change** wait until someone with one may.
+- *Overview* says how many files can be searched, and how many wait for a Mac.
+- **It is quick:** among 50,000 made-up texts of 200 words, a query took at most 60 ms of computing, and the index 12 MB (tested, in SQLite alone).
+- **Not tried yet: Spotlight itself.** That the extension answers with what files say is tested, by calling it as macOS would. Whether Spotlight and Finder show results whose names don't have the word has to be seen on a Mac with this version of the app and the server.
+- **The index can't get into swap** if the server runs with the [service file](../deploy/linux/filgruvan.service) from here, which forbids that. A server set up before needs the new file.
+- **Still to come, if people ask:** PowerPoint, mail, Pages, scans, "these words in this order", and text in Siri's *Find a file*.
+
+The code: [`words.rs`](../server/src/words.rs), [`texts.rs`](../server/src/model/texts.rs) and [its routes](../server/src/api/texts.rs); on the Mac [`Texts.swift`](../mac/Sources/Shared/Texts.swift) and [`MissingTexts.swift`](../mac/Sources/App/MissingTexts.swift).
+
+---
+
+# The study
+
+It stays as it was written, before anything was built.
 
 ## Short answer
 
