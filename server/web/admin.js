@@ -34,7 +34,7 @@ function logo(theme) {
 
 export async function overview() {
   const o = await api("GET", "/api/admin/overview");
-  const { crypto, storage, sign_in, counts } = o;
+  const { crypto, storage, sign_in, counts, texts } = o;
   const backUp = button("Back up now", async () => {
     backUp.disabled = true;
     if (await attempt(() => api("POST", "/api/admin/backup"))) toast("The database is backed up to the NAS.");
@@ -67,7 +67,9 @@ export async function overview() {
       h("p", { className: "soft" }, "Takes the place of Filgruvan’s icon and name at the top left. PNG, SVG, JPEG or WebP, up to 1 MB. A wide one with a transparent background looks best.")),
     h("section", { className: "card" }, h("h2", {}, "In use"),
       h("dl", {}, h("dt", {}, "People"), h("dd", { className: "num" }, counts.users.toLocaleString()), h("dt", {}, "Macs"), h("dd", { className: "num" }, counts.macs.toLocaleString()),
-        h("dt", {}, "Files"), h("dd", { className: "num" }, counts.files.toLocaleString()), h("dt", {}, "Running since"), h("dd", {}, date(o.started)), h("dt", {}, "Version"), h("dd", {}, o.server)),
+        h("dt", {}, "Files"), h("dd", { className: "num" }, counts.files.toLocaleString()),
+        h("dt", {}, "Searched by contents"), h("dd", {}, `${count(texts.read, "file")}${texts.waiting ? `, ${texts.waiting.toLocaleString()} still to be read` : ""}`,
+          texts.trouble && h("p", { className: "soft" }, `Some documents can’t be read now: ${texts.trouble}.`)), h("dt", {}, "Running since"), h("dd", {}, date(o.started)), h("dt", {}, "Version"), h("dd", {}, o.server)),
       h("p", { className: "soft" }, `Keeps the last ${count(o.retention.versions, "version")} of each file, and the trash for ${count(o.retention.trash_days, "day")}.`))));
 }
 

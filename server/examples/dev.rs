@@ -8,8 +8,8 @@
 #[allow(dead_code)]
 mod idp;
 
-use filgruvan::{app, config::Config, db::Db, keys::MasterKeys, serve, store::Store};
-use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+use filgruvan::{app, config::Config, db::Db, keys::MasterKeys, reader, serve, store::Store};
+use std::{fs, os::unix::{fs::PermissionsExt, net::UnixListener}, path::Path};
 
 #[tokio::main]
 async fn main() -> Result<(), String> {
@@ -24,10 +24,16 @@ async fn main() -> Result<(), String> {
     fs::create_dir_all(dir.join("nas")).map_err(|e| e.to_string())?;
     fs::write(dir.join("secret"), idp::SECRET).map_err(|e| e.to_string())?;
     fs::set_permissions(dir.join("secret"), fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    // Here the documents are your own, so what reads them may be this program.
+    // For PDF it needs Poppler's pdftotext. The path may not be long.
+    let socket = std::env::temp_dir().join(format!("filgruvan-{port}.sock"));
+    _ = fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket).map_err(|e| e.to_string())?;
+    std::thread::spawn(move || listener.incoming().flatten().for_each(|asked| _ = reader::answer(&asked, &asked)));
     let settings = format!(
         "public_url = \"http://localhost:{port}\"\nlisten = \"127.0.0.1:{port}\"\ndata = \"data\"\nstorage = \"nas\"\n\
          master_key = \"master.key\"\ndesktop_and_documents = \"suggest\"\nrequire_fips = false\n\
-         sync_kept_folders = {synced}\n[sign_in]\nissuer = \"{}\"\nclient_id = \"{}\"\n\
+         sync_kept_folders = {synced}\ndocument_reader = {socket:?}\n[sign_in]\nissuer = \"{}\"\nclient_id = \"{}\"\n\
          client_secret_file = \"secret\"\nuser_group = \"filgruvan-users\"\nadmin_group = \"filgruvan-admins\"\n",
         idp.issuer,
         idp::CLIENT

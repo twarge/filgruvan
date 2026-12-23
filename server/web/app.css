@@ -40,6 +40,7 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 body { margin: 0; min-height: 100dvh; }
 h1, h2, h3, p { margin: 0; }
 h1 { font-size: 20px; font-weight: 650; letter-spacing: -.01em; }
@@ -94,7 +95,19 @@ main { padding: 16px 24px 80px; min-width: 0; }
 .crumbs a:hover, .crumbs a.over { background: var(--hover); color: var(--ink); }
 .crumbs h1 { font-size: inherit; padding: 2px 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .crumbs i { color: var(--soft); font-style: normal; font-weight: 400; }
-.search { width: 220px; }
+.search { width: 220px; margin: 4px 0 4px auto; }
+.results { transition: opacity .2s; }
+[aria-busy] .results { opacity: .5; transition-delay: .4s; }
+.more { padding: 14px 10px; }
+.switch { display: inline-flex; align-items: center; gap: 8px; margin: -4px 0 14px; cursor: pointer; }
+.switch input { appearance: none; width: 32px; height: 19px; padding: 2px; border-radius: 10px; background: var(--soft); cursor: pointer; transition: background .15s; }
+.switch input::before { content: ""; display: block; width: 15px; height: 15px; border-radius: 50%; background: #fff; transition: translate .15s; }
+.switch input:checked { background: var(--red); }
+.switch input:checked::before { translate: 13px; }
+.inside h2 { margin: 26px 0 8px 10px; }
+.inside .name { min-height: 41px; }
+.line { margin: -4px 0 9px 28px; white-space: normal; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.45; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.line mark { background: none; color: var(--ink); font-weight: 600; }
 .when { padding: 8px 12px; border-radius: 10px; background: var(--ground); }
 .when b { text-align: center; }
 
@@ -121,6 +134,7 @@ tr.over td { background: var(--red-wash); box-shadow: inset 0 0 0 1px var(--red)
 .empty h2 { color: var(--ink); }
 .empty .button { margin-top: 8px; color: var(--ink); }
 .empty .button.main { color: #fff; }
+[data-into] { min-height: calc(100dvh - 100px); }
 .drop { outline: 2px dashed var(--red); outline-offset: -8px; border-radius: 12px; }
 
 /* Pages that explain */
@@ -205,13 +219,21 @@ dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; flex-wrap:
 .door .note { text-align: left; }
 .code { margin: 6px 0; font: 600 26px/1.4 ui-monospace, monospace; letter-spacing: .04em; user-select: all; }
 
+/* Buttons go below, so that the search stays where it is when they leave. */
+@media (max-width: 1080px) {
+  .crumbs ~ :not(.search) { order: 1; }
+}
+@media (min-width: 761px) and (max-width: 1080px) {
+  .crumbs:has(~ .search) { flex-basis: calc(100% - 240px); }
+}
 @media (max-width: 760px) {
   .frame { grid-template-columns: minmax(0, 1fr); }
   .side { position: fixed; inset: 0 auto 0 0; width: 270px; z-index: 3; translate: -100% 0; transition: translate .18s; box-shadow: none; visibility: hidden; }
   .open .side { translate: 0 0; box-shadow: var(--shadow); visibility: visible; }
   .menu-toggle { display: inline-grid; }
   main { padding: 10px 14px 80px; }
-  .search { width: 100%; order: 9; }
+  .search { width: 100%; }
+  .bar h1:has(~ .search) { flex-basis: calc(100% - 50px); }
   .crumbs { flex-basis: calc(100% - 50px); }
   .crumbs ~ .button { flex: 1; }
   .when b { display: none; }

@@ -9,6 +9,7 @@ use crate::{
     keys::MasterKeys,
     model,
     store::{Store, StoreError},
+    words::Words,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -24,6 +25,7 @@ pub struct Inner {
     pub config: Config,
     pub db: Db,
     pub store: Store,
+    pub words: Words,
     pub provider: Provider,
     pub token_key: Key,
     pub crypto: crate::crypto::Status,
@@ -91,6 +93,7 @@ pub fn start(config: Config, lock: Lock) -> std::result::Result<App, String> {
     }
     Ok(Arc::new(Inner {
         provider: Provider::new(&config)?,
+        words: Words::open(&config.database())?,
         db,
         store,
         token_key,

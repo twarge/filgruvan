@@ -71,6 +71,7 @@ async fn overview(State(app): State<App>, _: Admin) -> Result<Json<Value>> {
         "server": env!("CARGO_PKG_VERSION"),
         "started": app.started,
         "counts": counts,
+        "texts": app.words.counts().await?,
         "crypto": app.crypto,
         "storage": storage,
         "storage_path": app.config.storage,

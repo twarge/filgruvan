@@ -20,8 +20,10 @@ files on a UniFi NAS.
 - **Share** any folder with people or groups, to view or to edit. It appears
   beside *My Files* in their Finder and stays shared when someone renames it.
 - **Siri and Shortcuts** find a file by name, open it and copy its link.
+- **Search** by name and by what documents say, on the web, in Finder and in
+  Spotlight (from macOS 26), also for files that aren't downloaded.
 - **On Linux**, a small service keeps `~/Filer` in sync, with or without a desktop.
-- **On the web**, browse, upload, preview, share and restore files. Admins
+- **On the web**, search as you type, browse, upload, preview, share and restore files. Admins
   can manage users, groups, shared folders and spaces, quotas and devices,
   review activity and check storage, encryption and backups.
 - **Sign in** with a passkey through [Pocket ID](https://pocket-id.org).
@@ -129,7 +131,7 @@ The last three options have the server wait for the NAS when the machine starts.
 Then build and install, with [Rust](https://rustup.rs):
 
 ```bash
-sudo apt install build-essential pkg-config libssl-dev nfs-common
+sudo apt install build-essential pkg-config libssl-dev nfs-common poppler-utils
 ```
 ```bash
 make server && sudo deploy/linux/install.sh
@@ -442,7 +444,12 @@ On Linux, there are no marks in the file manager, notifications or choice of fol
 yet, and files aren't downloaded on demand. Sharing and history are on the web
 there. Mac tags stay as they are on the server but can't be seen.
 
-Filgruvan has no full-text search. It runs one server at a time without failover.
+Search finds words in PDF, Word, `.odt`, `.rtf`, plain text and Markdown files. Scans,
+spreadsheets, slides and code are found by name ([more](docs/content-search.md)). On a server
+that runs on a Mac, PDF, Word, `.odt` and `.rtf` files are too: only Linux has the locked-down
+service that reads them.
+
+Filgruvan runs one server at a time without failover.
 The activity list records whole downloads and omits individual byte ranges
 requested when a media player seeks through a file.
 

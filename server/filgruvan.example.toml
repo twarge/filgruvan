@@ -41,6 +41,11 @@ desktop_and_documents = "off"
 # Changing this removes nothing from any Mac.
 sync_kept_folders = true
 
+# The search by contents has PDF and Word files read by a separate service,
+# which listens here. The Linux installer sets it up. Without it, those files
+# are found by name only.
+document_reader = "/run/filgruvan-reader.sock"
+
 # Use a certificate trusted by your Macs (P-256, P-384 or RSA).
 # Omit this section only if a local reverse proxy terminates HTTPS and
 # forwards requests to 127.0.0.1. The proxy then controls TLS settings.

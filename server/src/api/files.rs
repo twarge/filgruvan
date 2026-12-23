@@ -468,21 +468,10 @@ async fn store_small(app: &App, session: &Session, body: Bytes) -> Result<NewObj
     let sql = "INSERT INTO uploads (id, user, size, created_at, hash) VALUES (?1, ?2, ?3, ?4, ?5)";
     app.db.run(move |tx| Ok(tx.execute(sql, row)?)).await?;
     let object = id.clone();
-    app.io(move |store| write_whole(store, &object, &body)).await?;
+    app.io(move |store| store.write_whole(&object, &body)).await?;
     let done = id.clone();
     app.db.run(move |tx| Ok(tx.execute("UPDATE uploads SET state = 1 WHERE id = ?1", [done])?)).await?;
     Ok(NewObject { id, size, hash: Some(hash) })
-}
-
-fn write_whole(store: &crate::store::Store, id: &str, data: &[u8]) -> std::result::Result<(), crate::store::StoreError> {
-    if store.space()?.free < 1 << 30 {
-        return Err(crate::store::StoreError::Full);
-    }
-    let object = store.create(id, data.len() as u64)?;
-    for (index, chunk) in data.chunks(CHUNK as usize).enumerate() {
-        object.write_chunk(index as u64, chunk)?;
-    }
-    store.commit(object, id)
 }
 
 #[derive(Deserialize)]
@@ -644,7 +633,7 @@ async fn commit_package(State(app): State<App>, session: Session, Json(q): Json<
     let size = app
         .io(move |store| {
             let list = serde_json::to_vec(&list).unwrap();
-            write_whole(store, &object, &list).map(|()| list.len() as u64)
+            store.write_whole(&object, &list).map(|()| list.len() as u64)
         })
         .await?;
     let (user, keep, save) = (session.user.clone(), app.config.retention.versions, key.clone());

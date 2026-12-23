@@ -93,7 +93,7 @@ Wait for pending work and confirm the newest files in a browser. Copy anything u
 | Upload stuck | Open **Sync Status…**, read the error and retry after checking access, free space, server quota and excluded names. Preserve unsent work before signing out. |
 | Changes appear only on the web | Leave the app running, reconnect, confirm the right account and open the affected folder. Check a second file to distinguish a single conflict from a connection issue. |
 | File won't open offline | Reconnect, check parent exclusions and account download switches, then open the file fully and repeat the disconnected test. |
-| Search misses a document | Search by filename. Content search is unavailable. Try the folder directly or search on the web. |
+| Search misses a document | Search by filename, or try the folder directly. Only PDF, Word, `.odt`, `.rtf`, plain text and Markdown files are found by what they say, a moment after they arrive. **Overview** on the web says if the server can't read documents. |
 | Multiple people cannot open files | Ask the operator to check storage, the service and sign-in. Report the time, account, operation, affected device and error text. |
 
 ## Inside sync

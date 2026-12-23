@@ -3,6 +3,7 @@
 import { api, attempt, button, date, h, icon, menu, quiet } from "./ui.js";
 import * as files from "./files.js";
 import { past } from "./past.js";
+import { hush, search, settle } from "./search.js";
 import * as admin from "./admin.js";
 
 export const state = { me: null, spaces: [] };
@@ -13,7 +14,7 @@ const PAGES = [
   [/^\/history\/(\w+)$/, past],
   [/^\/open\/(\w+)$/, files.open],
   [/^\/trash$/, files.trash],
-  [/^\/search$/, files.search],
+  [/^\/search$/, search],
   [/^\/devices$/, admin.myDevices],
   [/^\/admin$/, admin.overview, true],
   [/^\/admin\/people$/, admin.people, true],
@@ -38,20 +39,21 @@ export async function render() {
     else if (page[1] === files.folder) go("/");
     return;
   }
-  const top = scrollY;
-  show(content.title, content.body);
+  const top = scrollY, held = document.activeElement;
+  show(content.title, typeof content.body === "function" ? content.body() : content.body, held);
+  hush();
   scrollTo(0, content.keep ? top : 0);
 }
 
-export function go(path, replace = false) {
-  history[replace ? "replaceState" : "pushState"](null, "", path);
+export function go(path, replace = false, note = null) {
+  history[replace ? "replaceState" : "pushState"](note, "", path);
   return render();
 }
 
 /** The button that opens the sidebar on a narrow screen. */
 export const toggle = () => quiet("Menu", "menu", (e) => { e.stopPropagation(); document.body.classList.toggle("open"); }, { className: "quiet menu-toggle" });
 
-function show(title, body) {
+function show(title, body, held = document.activeElement) {
   document.title = title === "Filgruvan" ? title : `${title} – Filgruvan`;
   document.body.classList.remove("open");
   const { me, spaces } = state;
@@ -78,8 +80,31 @@ function show(title, body) {
       h("span", { className: "grow" }, h("div", {}, me.user.name), h("div", { className: "soft" }, me.user.email)))));
   const main = h("main", {}, body);
   main.addEventListener("click", () => document.body.classList.remove("open"));
+  const frame = h("div", { className: "frame" }, side, main);
+  const field = document.querySelector(".frame .search"), next = frame.querySelector(".search");
+  if (field && next && field === held) {
+    swapAround(field, next);
+    settle(field);
+    return;
+  }
   document.querySelector(".frame, .door")?.remove();
-  document.body.prepend(h("div", { className: "frame" }, side, main));
+  document.body.prepend(frame);
+  // Perhaps in a row of results that is there again.
+  if (held?.isConnected && held !== document.body) held.focus({ preventScroll: true });
+}
+
+/** Shows the page that `next` is in, but with `node` in its place. That is
+ * never taken out: it would lose its focus, and what an input method has begun. */
+function swapAround(node, next) {
+  while (!node.matches(".frame")) {
+    const all = [...next.parentNode.childNodes], at = all.indexOf(next);
+    for (const other of [...node.parentNode.childNodes]) if (other !== node) other.remove();
+    node.before(...all.slice(0, at));
+    node.after(...all.slice(at + 1));
+    [node, next] = [node.parentNode, next.parentNode];
+    for (const name of node.getAttributeNames()) node.removeAttribute(name);
+    for (const name of next.getAttributeNames()) node.setAttribute(name, next.getAttribute(name));
+  }
 }
 
 /** The organisation's own logo, if it has one. */
@@ -126,6 +151,8 @@ function listen() {
     // Never pull a page out from under someone's hands.
     if (!document.querySelector("dialog, .menu") && !files.busy()) render();
   });
+  // Connected again, perhaps after a search that failed.
+  events.addEventListener("ready", () => { if (document.querySelector("[data-failed]")) render(); });
   events.onerror = () => {
     // A closed stream was refused: perhaps the session ended.
     if (events.readyState === EventSource.CLOSED) setTimeout(() => attempt(async () => { await api("GET", "/api/me"); listen(); }), 5000);

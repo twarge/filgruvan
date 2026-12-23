@@ -35,8 +35,9 @@ RestrictNamespaces=yes
 RestrictSUIDSGID=yes
 SystemCallArchitectures=native
 UMask=0077
-# Keep keys out of crash files.
+# Keep keys, and the words of files, out of crash files and swap.
 LimitCORE=0
+MemorySwapMax=0
 
 [Install]
 WantedBy=multi-user.target

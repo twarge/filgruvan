@@ -2,12 +2,14 @@
 
 import { api, ask, attempt, button, confirm, count, date, dialog, empty, h, icon, menu, quiet, size, toast } from "./ui.js";
 import { go, render, state, toggle } from "./app.js";
+import { searchField } from "./search.js";
 import { share } from "./share.js";
 
 let here = null;
 let chosen = new Map();
 let dragging = null;
 export const current = () => here;
+export const nowhere = () => { here = null; };
 export const busy = () => chosen.size > 0 || dragging !== null;
 
 export const content = (item, query = "") => `/api/items/${item.id}/content${query}`;
@@ -25,7 +27,7 @@ const GLYPHS = { folder: "folder", space: "folder", package: "package", link: "a
 const picture = (item) => h("img", { className: "small", src: `/api/items/${item.id}/picture`, alt: "", loading: "lazy", draggable: false });
 export const glyph = (item) => item.picture ? picture(item) : icon(GLYPHS[item.kind] ?? (shownAs(item) === "image" ? "image" : "file"), isFolder(item) ? "folder" : "");
 /** An item's name, for a list. */
-const named = (item, editor, folders = "/files") => isFolder(item) ? h("a", { href: `${folders}/${item.id}` }, item.name)
+export const named = (item, editor, folders = "/files") => isFolder(item) ? h("a", { href: `${folders}/${item.id}` }, item.name)
   : isFile(item) ? h("button", { type: "button", onclick: () => details(item, editor) }, item.name)
     : h("span", { title: `A link to ${item.target}` }, item.name);
 
@@ -46,7 +48,7 @@ export async function folder(id) {
     h("h1", {}, item.name));
   const bar = h("div", { className: "bar" });
   const drawBar = () => bar.replaceChildren(toggle(), ...(chosen.size ? selection() : [
-    crumbs, searchField(),
+    crumbs,
     h("a", { className: "quiet", href: `/history/${id}`, title: "History", "aria-label": "History" }, icon("clock")),
     shares(item) && quiet(shares(item), "share", () => share(item)),
     // At the top there is no list that it could be renamed in.
@@ -56,6 +58,7 @@ export async function folder(id) {
     editor && button("New folder", newFolder, { icon: "plus" }),
     editor && button("Upload", chooseFiles, { icon: "upload", kind: "main" }),
     !editor && h("span", { className: "tag" }, "View only"),
+    searchField(),
   ]).filter(Boolean));
   drawBar();
 
@@ -64,13 +67,12 @@ export async function folder(id) {
     chosen = new Map(all.checked ? items.map((i) => [i.id, i]) : []);
     render();
   } });
-  const body = h("div", {}, bar, items.length
+  const body = h("div", { "data-into": editor ? id : null }, bar, items.length
     ? h("table", {}, h("thead", {}, h("tr", {}, h("th", { className: "check" }, all), h("th", {}, "Name"),
         h("th", { className: "w-date" }, "Modified"), h("th", { className: "w-size end" }, "Size"), h("th", { className: "act" }))),
       h("tbody", {}, rows))
     : editor ? empty("Nothing here yet", "Drop files or folders anywhere on this page, or choose them.", button("Choose files", chooseFiles, { icon: "upload", kind: "main" }))
       : empty("Nothing here yet", "Files that others add will show up here."));
-  if (editor) receive(body, id);
   return { title: item.name, body, keep: !changed };
 }
 
@@ -145,28 +147,6 @@ const selection = () => {
     quiet("Clear selection", "close", clear),
   ];
 };
-
-function searchField(value = "") {
-  const field = h("input", { type: "search", className: "search", placeholder: "Search", "aria-label": "Search all files", value,
-    onkeydown: (e) => { if (e.key === "Enter" && field.value.trim()) go(`/search?q=${encodeURIComponent(field.value.trim())}`); } });
-  return field;
-}
-
-export async function search() {
-  const text = new URLSearchParams(location.search).get("q") ?? "";
-  const found = await api("GET", `/api/search?q=${encodeURIComponent(text)}`);
-  here = null;
-  return { title: "Search", body: h("div", {},
-    h("div", { className: "bar" }, toggle(), h("h1", { className: "grow" }, `Results for “${text}”`), searchField(text)),
-    found.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", { className: "w-mid" }, "Where"), h("th", { className: "w-date" }, "Modified"), h("th", { className: "w-size end" }, "Size"))),
-      h("tbody", {}, found.map((item) => {
-        const parent = item.path.at(-2);
-        return h("tr", {}, h("td", {}, h("div", { className: "name" }, glyph(item), named(item, item.role === "editor"))),
-        h("td", { className: "w-mid soft" }, parent && h("a", { href: `/files/${parent.id}`, title: item.path.slice(0, -1).map((s) => s.name).join(" › ") }, parent.name)),
-        h("td", { className: "w-date soft" }, date(item.modified)), h("td", { className: "w-size end soft num" }, isFile(item) ? size(item.size) : "—"));
-      })))
-      : empty("Nothing found", "Search looks at the names of files and folders that you can see.")) };
-}
 
 /** A copied link: shows the file in its folder. */
 export async function open(id) {
@@ -380,20 +360,19 @@ function droppable(node, id, editor) {
   return node;
 }
 
-function receive(node, parent) {
-  node.style.minHeight = "calc(100dvh - 100px)";
-  const files = (e) => e.dataTransfer.types.includes("Files");
-  node.addEventListener("dragover", (e) => { if (files(e)) { e.preventDefault(); node.classList.add("drop"); } });
-  node.addEventListener("dragleave", (e) => { if (!node.contains(e.relatedTarget)) node.classList.remove("drop"); });
-  node.addEventListener("drop", (e) => {
-    if (!files(e)) return;
-    e.preventDefault();
-    node.classList.remove("drop");
-    // Must be read before this handler returns.
-    const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry()).filter(Boolean);
-    attempt(() => add(entries, parent));
-  });
-}
+/** The page of a folder that dropped files can go into. */
+const receiver = (e) => e.dataTransfer?.types.includes("Files") ? e.target.closest?.("[data-into]") : null;
+document.addEventListener("dragover", (e) => { const node = receiver(e); if (node) { e.preventDefault(); node.classList.add("drop"); } });
+document.addEventListener("dragleave", (e) => { const node = receiver(e); if (node && !node.contains(e.relatedTarget)) node.classList.remove("drop"); });
+document.addEventListener("drop", (e) => {
+  const node = receiver(e);
+  if (!node) return;
+  e.preventDefault();
+  node.classList.remove("drop");
+  // Must be read before this handler returns.
+  const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry()).filter(Boolean), { into } = node.dataset;
+  attempt(() => add(entries, into));
+});
 
 /** Folders that are documents to a Mac. A browser sees only some of what is in one. */
 const PACKAGES = /\.(app|band|bundle|fcpbundle|framework|graffle|imovielibrary|key|logicx|numbers|oo3|pages|photoslibrary|playground|plugin|rtfd|scriv|sparsebundle|theater|xcodeproj|xcworkspace)$/i;

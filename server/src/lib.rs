@@ -9,6 +9,8 @@ pub mod db;
 pub mod error;
 pub mod keys;
 pub mod model;
+pub mod reader;
 pub mod serve;
 pub mod store;
+pub mod words;
 pub mod zip;

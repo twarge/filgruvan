@@ -261,6 +261,18 @@ impl Store {
         Ok(())
     }
 
+    /// All of a small object at once.
+    pub fn write_whole(&self, id: &str, data: &[u8]) -> Result<()> {
+        if self.space()?.free < 1 << 30 {
+            return Err(StoreError::Full);
+        }
+        let object = self.create(id, data.len() as u64)?;
+        for (index, chunk) in data.chunks(CHUNK as usize).enumerate() {
+            object.write_chunk(index as u64, chunk)?;
+        }
+        self.commit(object, id)
+    }
+
     /// Removes an object or an upload. Removing what isn't there succeeds.
     pub fn remove(&self, id: &str) -> Result<()> {
         parse_id(id)?;

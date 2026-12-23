@@ -18,7 +18,12 @@ install -d -o filgruvan -g filgruvan -m 0700 /var/lib/filgruvan
 install -m 0755 "$binary" /usr/local/bin/filgruvan.new
 mv /usr/local/bin/filgruvan.new /usr/local/bin/filgruvan
 install -m 0644 deploy/linux/filgruvan.service /etc/systemd/system/filgruvan.service
+install -d -m 0755 /usr/local/lib/filgruvan-reader
+install -m 0644 deploy/linux/filgruvan-reader.socket deploy/linux/filgruvan-reader@.service /etc/systemd/system/
 systemctl daemon-reload
+systemctl enable --quiet filgruvan-reader.socket
+systemctl restart filgruvan-reader.socket
+command -v pdftotext >/dev/null || echo "PDFs can't be searched by contents without: sudo apt install poppler-utils"
 if systemctl is-active --quiet filgruvan; then systemctl restart filgruvan; echo "Updated and restarted."; exit; fi
 
 if [ "$(cat /proc/sys/crypto/fips_enabled 2>/dev/null)" != 1 ]; then

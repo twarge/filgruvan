@@ -18,15 +18,16 @@ use crate::{
     error::{Error, Result},
 };
 use caseless::Caseless;
-use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, params, params_from_iter};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use unicode_normalization::UnicodeNormalization;
 
 pub mod history;
 pub mod keeping;
 pub mod package;
 pub mod sharing;
+pub mod texts;
 pub mod timeline;
 
 use timeline::{Source, note};
@@ -606,31 +607,55 @@ pub struct Found {
     pub path: Vec<Step>,
 }
 
+/// What has all these words in its name, the last changed first. People see
+/// this while they type, and nothing else gets at the database meanwhile. So
+/// it reads one index, and only the zones that are theirs.
 pub fn search(db: &Connection, access: &Access, text: &str, limit: usize) -> Result<Vec<Found>> {
     let words: Vec<String> = text.split_whitespace().map(name_key).collect();
     if words.is_empty() {
         return Ok(vec![]);
     }
-    let conditions = " AND instr(n.name_key, ?) > 0".repeat(words.len());
-    let mut query = db.prepare(&format!(
-        "{ITEM} WHERE n.parent IS NOT NULL AND n.zone IN (SELECT value FROM json_each(?)) {conditions}
-         ORDER BY n.modified_at DESC LIMIT ?"
+    let conditions = " AND instr(name_key, ?) > 0".repeat(words.len());
+    let mut query = db.prepare_cached(&format!(
+        "SELECT id, parent FROM nodes INDEXED BY nodes_by_name WHERE parent IS NOT NULL AND trashed_at IS NULL
+         AND zone IN (SELECT value FROM json_each(?)) {conditions} ORDER BY modified_at DESC LIMIT ?"
     ))?;
-    // More than asked for, as some may be in the trash.
-    let values = [access.ids()].into_iter().chain(words).chain([(limit * 4).to_string()]);
-    let rows = query.query_map(params_from_iter(values), |r| access.item(r))?;
-    let mut found = vec![];
-    for item in rows.filter_map(|i| i.transpose()) {
-        let item = item?;
-        let path = path(db, access, &item.id)?;
-        if !path.iter().any(|step| step.trashed) {
-            found.push(Found { item, path });
+    let ids = access.ids();
+    not_in_trash(db, access, limit, |most| {
+        let values = [&ids].into_iter().chain(&words).map(|v| v as &dyn ToSql).chain([&most as &dyn ToSql]);
+        let rows = query.query_map(params_from_iter(values), |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    })
+}
+
+/// The first of what `ask` finds, which is an item and its folder, without
+/// what is in the trash with a folder.
+fn not_in_trash(
+    db: &Connection, access: &Access, limit: usize, mut ask: impl FnMut(usize) -> rusqlite::Result<Vec<(String, String)>>,
+) -> Result<Vec<Found>> {
+    // Whether a folder is in the trash, by itself or with another.
+    let mut gone: HashMap<String, bool> = HashMap::new();
+    let (mut found, mut most) = (vec![], limit * 2);
+    loop {
+        let rows = ask(most)?;
+        for (id, parent) in &rows {
+            if found.len() == limit {
+                break;
+            }
+            if !gone.contains_key(parent) {
+                gone.insert(parent.clone(), path(db, access, parent)?.iter().any(|step| step.trashed));
+            }
+            if !gone[parent] {
+                found.push(Found { item: item(db, access, id)?, path: path(db, access, id)? });
+            }
         }
-        if found.len() == limit {
-            break;
+        if found.len() == limit || rows.len() < most {
+            return Ok(found);
         }
+        // Too much of it is in the trash.
+        found.clear();
+        most *= 8;
     }
-    Ok(found)
 }
 
 // MARK: - Changes
@@ -1327,7 +1352,7 @@ fn release<'a>(db: &Connection, objects: impl IntoIterator<Item = &'a String>) -
     let mut query = db.prepare_cached(
         "UPDATE objects SET dropped_at = ?2 WHERE id = ?1 AND dropped_at IS NULL
          AND NOT EXISTS (SELECT 1 FROM versions WHERE object = ?1) AND NOT EXISTS (SELECT 1 FROM uses WHERE object = ?1)
-         AND NOT EXISTS (SELECT 1 FROM pictures WHERE object = ?1)",
+         AND NOT EXISTS (SELECT 1 FROM pictures WHERE object = ?1) AND NOT EXISTS (SELECT 1 FROM texts WHERE object = ?1)",
     )?;
     let now = now();
     for id in objects {
@@ -2671,5 +2696,101 @@ mod tests {
         }
         names.sort();
         assert_eq!(seen, names);
+    }
+
+    #[test]
+    fn a_search_finds_what_is_there_whatever_is_in_the_trash() {
+        let w = World::new();
+        let names = |user: &User, text: &str, limit: usize| -> Vec<String> {
+            w.as_user(user, |db, a| search(db, a, text, limit)).unwrap().into_iter().map(|f| f.item.name).collect()
+        };
+        let dated = |parent: &str, name: &str, day: i64| {
+            let details = Details { modified: Some(day), ..Details::default() };
+            w.put(&w.ann, 1, Commit { details, ..at(parent, name) }).unwrap().item
+        };
+        let (old, kept) = (w.folder(&w.team, "Old"), w.folder(&w.team, "Kept"));
+        let below = w.folder(&old.id, "Below");
+        for (name, day) in [("Plan A", 1), ("plan b", 3), ("Plån c", 2)] {
+            dated(&kept.id, name, day);
+        }
+        (0..40).for_each(|n| drop(dated(&below.id, &format!("Plan {n}"), 10 + n)));
+        assert_eq!(names(&w.bob, "plan", 2), ["Plan 39", "Plan 38"], "the last changed first");
+        w.ann(|db, a| update(db, a, &old.id, &trashed(true))).unwrap();
+        // What is in the trash doesn't crowd out the rest.
+        assert_eq!(names(&w.bob, "plan", 2), ["plan b", "Plan A"]);
+        assert_eq!(names(&w.bob, "PLA", 9), ["plan b", "Plån c", "Plan A"]);
+        assert_eq!(names(&w.bob, "a\u{30a} c", 9), ["Plån c"], "however the letter is written");
+        assert!(names(&w.bob, "below", 9).is_empty() && names(&w.bob, "old", 9).is_empty() && names(&w.bob, " ", 9).is_empty());
+        assert!(names(&w.bob, "team", 9).is_empty(), "a space is no result");
+        assert!(names(&w.bob, "%", 9).is_empty() && names(&w.bob, "p_an", 9).is_empty());
+        w.ann(|db, a| update(db, a, &old.id, &trashed(false))).unwrap();
+        assert_eq!(names(&w.bob, "plan", 99).len(), 42);
+        // Once the share ends, so does this.
+        w.db.run_blocking(|tx| Ok(tx.execute("DELETE FROM grants", ())?)).unwrap();
+        assert!(names(&w.bob, "plan", 9).is_empty());
+    }
+
+    /// Not a test: how long a search takes among many names. Run it with
+    /// `cargo test --release many_names -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn search_among_many_names() {
+        const WORDS: &str = "annual assembly bearing board budget calibration cell circuit coil contract customer design draft \
+            drawing filter final förslag housing image invoice laser letter magnet meeting minutes notes offer optics order \
+            photo plan plate pressure probe project proposal quote report review sample sensor shield sketch spectrum summary \
+            supplier test torque vacuum valve vapor vendor wafer wiring";
+        let words: Vec<&str> = WORDS.split_whitespace().collect();
+        let attributes = "x".repeat(200);
+        for many in [100_000, 500_000] {
+            let w = World::new();
+            // The same names each time.
+            let mut state = 7u64;
+            let mut some = |n: usize| {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                (state >> 33) as usize % n
+            };
+            let cache = |kib: i64| w.db.run_blocking(|tx| Ok(tx.pragma_update(None, "cache_size", -kib)?)).unwrap();
+            cache(1 << 20);
+            w.db.run_blocking(|tx| {
+                let mut folders = vec![w.own.clone(), w.team.clone()];
+                for n in 0..many {
+                    let parent = folders[some(folders.len())].clone();
+                    let (id, version) = (new_id(), new_id());
+                    let name = format!("{} {} {:05}", words[some(words.len())], words[some(words.len())], some(100_000));
+                    let is_folder = n % 12 == 0;
+                    let name = if is_folder { name } else { name + [".pdf", ".docx", ".jpg", ".txt"][some(4)] };
+                    tx.prepare_cached(
+                        "INSERT OR IGNORE INTO nodes (id, space, zone, parent, name, name_key, kind, version, seq, created_at,
+                             modified_at, attributes)
+                         SELECT ?1, space, zone, id, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9 FROM nodes WHERE id = ?2",
+                    )?
+                    .execute(params![id, parent, name, name_key(&name), if is_folder { "folder" } else { "file" },
+                        (!is_folder).then_some(&version), n as i64, some(1 << 30) as i64, attributes])?;
+                    if is_folder {
+                        folders.push(id);
+                    } else {
+                        tx.prepare_cached("INSERT INTO objects (id, size, created_at) VALUES (?1, 1, 0)")?.execute([&version])?;
+                        tx.prepare_cached("INSERT INTO versions (id, node, object, created_at, created_by) VALUES (?1, ?2, ?1, 0, 'ann')")?
+                            .execute([&version, &id])?;
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+            cache(2000); // SQLite's own choice
+            for user in [&w.ann, &w.bob] {
+                for text in ["a", "an", "annual", "annual report", "annual report pdf 77", "77123", "förslag", "nowhere"] {
+                    let mut took: Vec<_> = (0..5)
+                        .map(|_| {
+                            let since = std::time::Instant::now();
+                            let found = w.as_user(user, |db, a| search(db, a, text, 100)).unwrap().len();
+                            (since.elapsed(), found)
+                        })
+                        .collect();
+                    took.sort();
+                    println!("{many} names, {}, “{text}”: {} found in {:.1?}", user.name, took[2].1, took[2].0);
+                }
+            }
+        }
     }
 }
