@@ -119,7 +119,8 @@ pub struct Item {
     /// The folder it is in, even if this person can't see that.
     #[serde(skip)]
     within: Option<String>,
-    #[serde(skip)]
+    /// The nearest shared folder at or above it, else its space. Two items with
+    /// the same one are seen by the same people.
     zone: String,
     /// The space it lives in, and counts for.
     #[serde(skip)]

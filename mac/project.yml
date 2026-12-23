@@ -36,6 +36,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         KeychainGroup: $(AppIdentifierPrefix)com.twarge.filgruvan
+        AppGroup: $(TeamIdentifierPrefix)com.twarge.filgruvan
         CFBundleURLTypes:
           - CFBundleURLName: com.twarge.filgruvan
             CFBundleURLSchemes: [filgruvan]
@@ -69,6 +70,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         KeychainGroup: $(AppIdentifierPrefix)com.twarge.filgruvan
+        AppGroup: $(TeamIdentifierPrefix)com.twarge.filgruvan
         NSAppTransportSecurity: *ats
         NSExtension:
           NSExtensionPointIdentifier: com.apple.fileprovider-nonui
@@ -83,6 +85,84 @@ targets:
               BadgeImageType: com.twarge.filgruvan.badge.shared
               Category: FolderBadge
               Label: Shared
+          # Asked before something happens that changes who can see it. Items that
+          # this Mac knew before there was a zone don't match until they change.
+          NSFileProviderUserInteractions:
+            - ActivationRule: action == "Move" AND destinationItem.userInfo.others == "yes" AND sourceItem.userInfo.zone != nil AND sourceItem.userInfo.zone != destinationItem.userInfo.zone
+              SubInteractions:
+                - ActivationRule: sourceItemsCount == 1
+                  # Apple's header spells it both ways.
+                  SuppressionIdentifier: shown
+                  SupressionIdentifier: shown
+                  Alert:
+                    LocalizedTitle: { NSStringFormat: "Move “%@” to “%@”?", NSStringFormatValues: [firstMatchingItem.filename, destinationItem.filename] }
+                    LocalizedSubTitle: { NSStringFormat: "Everyone who can open “%@” will be able to see it.", NSStringFormatValues: [destinationItem.filename] }
+                    LocalizedRecoveryOptions: { Continue: Move }
+                - ActivationRule: sourceItemsCount > 1
+                  # Apple's header spells it both ways.
+                  SuppressionIdentifier: shown
+                  SupressionIdentifier: shown
+                  Alert:
+                    LocalizedTitle: { NSStringFormat: "Move %@ items to “%@”?", NSStringFormatValues: [matchingItemsCount, destinationItem.filename] }
+                    LocalizedSubTitle: { NSStringFormat: "Everyone who can open “%@” will be able to see them.", NSStringFormatValues: [destinationItem.filename] }
+                    LocalizedRecoveryOptions: { Continue: Move }
+            # A shared folder takes its share along.
+            - ActivationRule: action == "Move" AND sourceItem.userInfo.others == "yes" AND sourceItem.isShared == NO AND destinationItem.userInfo.others == "no"
+              SubInteractions:
+                - ActivationRule: sourceItemsCount == 1
+                  # Apple's header spells it both ways.
+                  SuppressionIdentifier: hidden
+                  SupressionIdentifier: hidden
+                  Alert:
+                    LocalizedTitle: { NSStringFormat: "Move “%@” to “%@”?", NSStringFormatValues: [firstMatchingItem.filename, destinationItem.filename] }
+                    LocalizedSubTitle: { NSStringFormat: "Others can see it where it is now. In “%@”, only you can.", NSStringFormatValues: [destinationItem.filename] }
+                    LocalizedRecoveryOptions: { Continue: Move }
+                - ActivationRule: sourceItemsCount > 1
+                  # Apple's header spells it both ways.
+                  SuppressionIdentifier: hidden
+                  SupressionIdentifier: hidden
+                  Alert:
+                    LocalizedTitle: { NSStringFormat: "Move %@ items to “%@”?", NSStringFormatValues: [matchingItemsCount, destinationItem.filename] }
+                    LocalizedSubTitle: { NSStringFormat: "Others can see them where they are now. In “%@”, only you can.", NSStringFormatValues: [destinationItem.filename] }
+                    LocalizedRecoveryOptions: { Continue: Move }
+            - ActivationRule: action == "MoveOut" AND sourceItem.userInfo.others == "yes"
+              SubInteractions:
+                - ActivationRule: sourceItemsCount == 1
+                  # Apple's header spells it both ways.
+                  SuppressionIdentifier: out
+                  SupressionIdentifier: out
+                  Alert:
+                    LocalizedTitle: { NSStringFormat: "Move “%@” out of Filgruvan?", NSStringFormatValues: [firstMatchingItem.filename] }
+                    LocalizedSubTitle: { NSStringFormat: "It goes away for everyone who can see it there. To leave it for them, hold down Option while you drag. That makes a copy.", NSStringFormatValues: [] }
+                    LocalizedRecoveryOptions: { Continue: Move }
+                - ActivationRule: sourceItemsCount > 1
+                  # Apple's header spells it both ways.
+                  SuppressionIdentifier: out
+                  SupressionIdentifier: out
+                  Alert:
+                    LocalizedTitle: { NSStringFormat: "Move %@ items out of Filgruvan?", NSStringFormatValues: [matchingItemsCount] }
+                    LocalizedSubTitle: { NSStringFormat: "They go away for everyone who can see them there. To leave them for the others, hold down Option while you drag. That makes copies.", NSStringFormatValues: [] }
+                    LocalizedRecoveryOptions: { Continue: Move }
+            - ActivationRule: action == "Trash" AND sourceItem.isShared == YES
+              SubInteractions:
+                - ActivationRule: sourceItemsCount == 1
+                  # Apple's header spells it both ways.
+                  SuppressionIdentifier: trash
+                  SupressionIdentifier: trash
+                  Alert:
+                    LocalizedTitle: { NSStringFormat: "Move the shared folder “%@” to the Trash?", NSStringFormatValues: [firstMatchingItem.filename] }
+                    LocalizedSubTitle: { NSStringFormat: "It goes away for the people it is shared with. If you put it back, they get it back too.", NSStringFormatValues: [] }
+                    LocalizedRecoveryOptions: { Continue: Move to Trash }
+                    RecoveryOptions: { Continue: true, Destructive: true }
+                - ActivationRule: sourceItemsCount > 1
+                  # Apple's header spells it both ways.
+                  SuppressionIdentifier: trash
+                  SupressionIdentifier: trash
+                  Alert:
+                    LocalizedTitle: { NSStringFormat: "Move %@ shared folders to the Trash?", NSStringFormatValues: [matchingItemsCount] }
+                    LocalizedSubTitle: { NSStringFormat: "They go away for the people they are shared with. If you put them back, those people get them back too.", NSStringFormatValues: [] }
+                    LocalizedRecoveryOptions: { Continue: Move to Trash }
+                    RecoveryOptions: { Continue: true, Destructive: true }
           NSExtensionFileProviderActions:
             - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.history
               NSExtensionFileProviderActionName: Browse History…

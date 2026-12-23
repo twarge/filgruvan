@@ -596,6 +596,13 @@ extension FilesExtension: NSFileProviderCustomAction {
     }
 }
 
+/// “Don't ask again” in the warnings that Info.plist describes. It counts for
+/// all servers.
+extension FilesExtension: NSFileProviderUserInteractionSuppressing {
+    func setInteractionSuppressed(_ isSuppressed: Bool, forIdentifier identifier: String) { Warnings().set(identifier, silent: isSuppressed) }
+    func isInteractionSuppressed(forIdentifier identifier: String) -> Bool { Warnings().silent.contains(identifier) }
+}
+
 @available(macOS 26, *)
 extension FilesExtension: NSFileProviderSearching {
     func searchEnumerator(for request: NSFileProviderStringSearchRequest) -> any NSFileProviderSearchEnumerator {

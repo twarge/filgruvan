@@ -56,7 +56,7 @@ final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
     var itemVersion: NSFileProviderItemVersion {
         NSFileProviderItemVersion(
             contentVersion: Data("\(item.contentRev)".utf8),
-            metadataVersion: Data("\(item.metaRev).\(item.contentRev).\(item.role).\(item.shared)\(item.canShare == true ? ".share" : "")\(item.fixed == true ? ".fixed" : "")\(isSharedFolder ? ".badge" : "")\(item.owner ?? "")".utf8))
+            metadataVersion: Data("\(item.metaRev).\(item.contentRev).\(item.role).\(item.shared)\(item.canShare == true ? ".share" : "")\(item.fixed == true ? ".fixed" : "")\(isSharedFolder ? ".badge" : "")\(item.owner ?? "")\(item.zone.map { ".in.\($0)" } ?? "")".utf8))
     }
 
     static func revision(of version: NSFileProviderItemVersion) -> Int64? {
@@ -91,8 +91,14 @@ final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
     var decorations: [NSFileProviderItemDecorationIdentifier]? {
         isSharedFolder && item.trashed == nil ? [.init("\(Bundle.main.bundleIdentifier ?? "").shared")] : nil
     }
-    /// For the rule in Info.plist that decides where Finder offers to share.
-    var userInfo: [AnyHashable: Any]? { item.canShare.map { ["share": $0 ? "yes" : "no"] } }
+    /// For the rules in Info.plist: where Finder offers to share, and when it
+    /// warns that a move changes who can see something.
+    var userInfo: [AnyHashable: Any]? {
+        var info = ["others": item.shared ? "yes" : "no"]
+        info["share"] = item.canShare.map { $0 ? "yes" : "no" }
+        info["zone"] = item.zone
+        return info
+    }
     var isUploaded: Bool { true }
 }
 
@@ -114,9 +120,9 @@ final class Container: NSObject, NSFileProviderItem, Sendable {
     }
     /// Files come when they are opened, and may go when space runs low.
     var contentPolicy: NSFileProviderContentPolicy { .downloadLazily }
-    var userInfo: [AnyHashable: Any]? { ["share": "no"] }
+    var userInfo: [AnyHashable: Any]? { ["share": "no", "others": "no"] }
     var itemVersion: NSFileProviderItemVersion {
-        NSFileProviderItemVersion(contentVersion: Data("1".utf8), metadataVersion: Data("3".utf8))
+        NSFileProviderItemVersion(contentVersion: Data("1".utf8), metadataVersion: Data("4".utf8))
     }
 }
 

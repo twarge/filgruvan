@@ -312,5 +312,5 @@ Versions read: nextcloud/desktop `d7c9d7e`, nextcloud/ios `77810c0`, ProtonDrive
 4. **An iPhone app:** wanted at all, and for whom? That decides between App Store, private app and TestFlight.
 5. **If so, push:** none, only for one's own servers, or a relay for everyone's?
 6. **Other people's servers:** decided. Filgruvan has the Apache License 2.0, so anyone may build it and run it. Without a relay, their copies of an iPhone app would need their own Apple account and key for push.
-7. **Desktop & Documents:** should Filgruvan ever hold them?
+7. **Desktop & Documents:** decided: yes, if possible. The switch is in the app, as macOS wants the person's consent on each Mac; the server says whether it is allowed or suggested.
 8. **An App ID for test mode**, so that tests in Finder need no click.

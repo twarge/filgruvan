@@ -113,6 +113,7 @@ private struct AccountsView: View {
     let signIn: (String) -> Void
     @Environment(Servers.self) private var servers
     @State private var login = LoginItem()
+    @State private var hasSilentWarnings = !Warnings().silent.isEmpty
     @State private var leaving: Sync?
     @State private var renaming: Sync?
     @State private var problem: String?
@@ -144,6 +145,19 @@ private struct AccountsView: View {
                 Text(login.problem ?? "Changes made elsewhere reach this Mac while Filgruvan is open.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+            }
+            if hasSilentWarnings {
+                Section {
+                    LabeledContent("Finder’s warnings") {
+                        Button("Show Again") {
+                            Warnings().showAll()
+                            hasSilentWarnings = false
+                        }
+                    }
+                    Text("Some that say when a move changes who can see your files are turned off.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
             }
             Section {
                 if let problem { Text(problem).foregroundStyle(.orange) } else if let note { Text(note).foregroundStyle(.secondary) }

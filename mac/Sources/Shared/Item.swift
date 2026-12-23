@@ -47,6 +47,9 @@ struct Item: Codable, Sendable, Equatable {
     /// It can't be moved or deleted by this person, as they can't change the
     /// folder it is in.
     var fixed: Bool?
+    /// What decides who sees it: the nearest shared folder, or the space. None
+    /// from an older server.
+    var zone: String?
 }
 
 /// What a Mac knows about a file that other systems have no word for.

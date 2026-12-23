@@ -61,6 +61,58 @@ private func item(_ change: (inout Item) -> Void = { _ in }) -> Item {
         #expect(!isOffered(FileItem(item { ($0.kind, $0.canShare, $0.trashed) = (.folder, true, 1) })))
     }
 
+    /// The warnings in Info.plist, by what they would say for each move.
+    @Test func warnsWhenAMoveChangesWhoSeesIt() throws {
+        let plist = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../Support/Files-Info.plist")
+        let info = try #require(NSDictionary(contentsOf: plist)?["NSExtension"] as? [String: Any])
+        let rules = try #require(info["NSFileProviderUserInteractions"] as? [[String: Any]])
+        func seen(_ item: any NSFileProviderItem) -> [String: Any] {
+            ["filename": item.filename, "isShared": (item as? FileItem)?.isShared ?? false, "userInfo": item.userInfo! as Any]
+        }
+        func warning(_ action: String, _ source: FileItem, to place: (any NSFileProviderItem)? = nil) throws -> String? {
+            var asked: [String: Any] = ["action": action, "sourceItem": seen(source), "sourceItemsCount": 1]
+            asked["destinationItem"] = place.map(seen)
+            func matches(_ rule: [String: Any]) throws -> Bool {
+                NSPredicate(format: try #require(rule["ActivationRule"] as? String)).evaluate(with: asked)
+            }
+            let found = try rules.filter(matches)
+            #expect(found.count < 2)
+            let inner = try (found.first?["SubInteractions"] as? [[String: Any]])?.filter(matches)
+            #expect(inner == nil || inner?.count == 1)
+            #expect((inner?.first?["Alert"] as? [String: Any])?.count ?? 3 >= 3)
+            return inner?.first?["SuppressionIdentifier"] as? String
+        }
+        func folder(_ zone: String?, _ others: Bool, isShare: Bool = false) -> FileItem {
+            FileItem(item { ($0.kind, $0.zone, $0.shared, $0.isShare) = (.folder, zone, others, isShare) })
+        }
+        func file(_ zone: String?, _ others: Bool) -> FileItem { FileItem(item { ($0.zone, $0.shared) = (zone, others) }) }
+        let own = folder("me", false), shared = folder("a", true, isShare: true), inside = folder("a", true), team = folder("t", true)
+        #expect(try warning("Move", file("me", false), to: shared) == "shown")
+        #expect(try warning("Move", file("a", true), to: team) == "shown")
+        #expect(try warning("Move", shared, to: team) == "shown")
+        #expect(try warning("Move", file("a", true), to: own) == "hidden")
+        #expect(try warning("Move", shared, to: own) == nil, "the share goes along")
+        #expect(try warning("Move", file("a", true), to: inside) == nil && warning("Move", file("me", false), to: own) == nil)
+        #expect(try warning("Copy", file("me", false), to: shared) == nil)
+        #expect(try warning("MoveOut", file("a", true)) == "out" && warning("MoveOut", file("me", false)) == nil)
+        #expect(try warning("Trash", shared) == "trash" && warning("Trash", inside) == nil && warning("Trash", own) == nil)
+        // From a server that doesn't say, or known here since before.
+        #expect(try warning("Move", file(nil, false), to: team) == nil && warning("Move", file(nil, false), to: folder(nil, true)) == nil)
+        #expect(try warning("Move", file("me", false), to: Container(.rootContainer)) == nil)
+    }
+
+    @Test func rememberedWarningsStaySilent() {
+        let name = "filgruvan-tests-\(UUID().uuidString)"
+        defer { UserDefaults().removePersistentDomain(forName: name) }
+        let warnings = Warnings(store: UserDefaults(suiteName: name))
+        warnings.set("shown", silent: true)
+        warnings.set("out", silent: true)
+        warnings.set("out", silent: false)
+        #expect(Warnings(store: UserDefaults(suiteName: name)).silent == ["shown"])
+        warnings.showAll()
+        #expect(warnings.silent.isEmpty)
+    }
+
     @Test func onlyTheSharedFolderHasABadge() throws {
         let plain = FileItem(item { $0.kind = .folder }), mine = FileItem(item { ($0.kind, $0.shared, $0.isShare) = (.folder, true, true) })
         #expect(mine.decorations?.count == 1 && mine.itemVersion.metadataVersion != plain.itemVersion.metadataVersion)

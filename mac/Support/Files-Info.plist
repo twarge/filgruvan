@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>AppGroup</key>
+	<string>$(TeamIdentifierPrefix)com.twarge.filgruvan</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
@@ -89,6 +91,319 @@
 				<string>$(PRODUCT_BUNDLE_IDENTIFIER).shared</string>
 				<key>Label</key>
 				<string>Shared</string>
+			</dict>
+		</array>
+		<key>NSFileProviderUserInteractions</key>
+		<array>
+			<dict>
+				<key>ActivationRule</key>
+				<string>action == "Move" AND destinationItem.userInfo.others == "yes" AND sourceItem.userInfo.zone != nil AND sourceItem.userInfo.zone != destinationItem.userInfo.zone</string>
+				<key>SubInteractions</key>
+				<array>
+					<dict>
+						<key>ActivationRule</key>
+						<string>sourceItemsCount == 1</string>
+						<key>Alert</key>
+						<dict>
+							<key>LocalizedRecoveryOptions</key>
+							<dict>
+								<key>Continue</key>
+								<string>Move</string>
+							</dict>
+							<key>LocalizedSubTitle</key>
+							<dict>
+								<key>NSStringFormat</key>
+								<string>Everyone who can open “%@” will be able to see it.</string>
+								<key>NSStringFormatValues</key>
+								<array>
+									<string>destinationItem.filename</string>
+								</array>
+							</dict>
+							<key>LocalizedTitle</key>
+							<dict>
+								<key>NSStringFormat</key>
+								<string>Move “%@” to “%@”?</string>
+								<key>NSStringFormatValues</key>
+								<array>
+									<string>firstMatchingItem.filename</string>
+									<string>destinationItem.filename</string>
+								</array>
+							</dict>
+						</dict>
+						<key>SuppressionIdentifier</key>
+						<string>shown</string>
+						<key>SupressionIdentifier</key>
+						<string>shown</string>
+					</dict>
+					<dict>
+						<key>ActivationRule</key>
+						<string>sourceItemsCount &gt; 1</string>
+						<key>Alert</key>
+						<dict>
+							<key>LocalizedRecoveryOptions</key>
+							<dict>
+								<key>Continue</key>
+								<string>Move</string>
+							</dict>
+							<key>LocalizedSubTitle</key>
+							<dict>
+								<key>NSStringFormat</key>
+								<string>Everyone who can open “%@” will be able to see them.</string>
+								<key>NSStringFormatValues</key>
+								<array>
+									<string>destinationItem.filename</string>
+								</array>
+							</dict>
+							<key>LocalizedTitle</key>
+							<dict>
+								<key>NSStringFormat</key>
+								<string>Move %@ items to “%@”?</string>
+								<key>NSStringFormatValues</key>
+								<array>
+									<string>matchingItemsCount</string>
+									<string>destinationItem.filename</string>
+								</array>
+							</dict>
+						</dict>
+						<key>SuppressionIdentifier</key>
+						<string>shown</string>
+						<key>SupressionIdentifier</key>
+						<string>shown</string>
+					</dict>
+				</array>
+			</dict>
+			<dict>
+				<key>ActivationRule</key>
+				<string>action == "Move" AND sourceItem.userInfo.others == "yes" AND sourceItem.isShared == NO AND destinationItem.userInfo.others == "no"</string>
+				<key>SubInteractions</key>
+				<array>
+					<dict>
+						<key>ActivationRule</key>
+						<string>sourceItemsCount == 1</string>
+						<key>Alert</key>
+						<dict>
+							<key>LocalizedRecoveryOptions</key>
+							<dict>
+								<key>Continue</key>
+								<string>Move</string>
+							</dict>
+							<key>LocalizedSubTitle</key>
+							<dict>
+								<key>NSStringFormat</key>
+								<string>Others can see it where it is now. In “%@”, only you can.</string>
+								<key>NSStringFormatValues</key>
+								<array>
+									<string>destinationItem.filename</string>
+								</array>
+							</dict>
+							<key>LocalizedTitle</key>
+							<dict>
+								<key>NSStringFormat</key>
+								<string>Move “%@” to “%@”?</string>
+								<key>NSStringFormatValues</key>
+								<array>
+									<string>firstMatchingItem.filename</string>
+									<string>destinationItem.filename</string>
+								</array>
+							</dict>
+						</dict>
+						<key>SuppressionIdentifier</key>
+						<string>hidden</string>
+						<key>SupressionIdentifier</key>
+						<string>hidden</string>
+					</dict>
+					<dict>
+						<key>ActivationRule</key>
+						<string>sourceItemsCount &gt; 1</string>
+						<key>Alert</key>
+						<dict>
+							<key>LocalizedRecoveryOptions</key>
+							<dict>
+								<key>Continue</key>
+								<string>Move</string>
+							</dict>
+							<key>LocalizedSubTitle</key>
+							<dict>
+								<key>NSStringFormat</key>
+								<string>Others can see them where they are now. In “%@”, only you can.</string>
+								<key>NSStringFormatValues</key>
+								<array>
+									<string>destinationItem.filename</string>
+								</array>
+							</dict>
+							<key>LocalizedTitle</key>
+							<dict>
+								<key>NSStringFormat</key>
+								<string>Move %@ items to “%@”?</string>
+								<key>NSStringFormatValues</key>
+								<array>
+									<string>matchingItemsCount</string>
+									<string>destinationItem.filename</string>
+								</array>
+							</dict>
+						</dict>
+						<key>SuppressionIdentifier</key>
+						<string>hidden</string>
+						<key>SupressionIdentifier</key>
+						<string>hidden</string>
+					</dict>
+				</array>
+			</dict>
+			<dict>
+				<key>ActivationRule</key>
+				<string>action == "MoveOut" AND sourceItem.userInfo.others == "yes"</string>
+				<key>SubInteractions</key>
+				<array>
+					<dict>
+						<key>ActivationRule</key>
+						<string>sourceItemsCount == 1</string>
+						<key>Alert</key>
+						<dict>
+							<key>LocalizedRecoveryOptions</key>
+							<dict>
+								<key>Continue</key>
+								<string>Move</string>
+							</dict>
+							<key>LocalizedSubTitle</key>
+							<dict>
+								<key>NSStringFormat</key>
+								<string>It goes away for everyone who can see it there. To leave it for them, hold down Option while you drag. That makes a copy.</string>
+								<key>NSStringFormatValues</key>
+								<array/>
+							</dict>
+							<key>LocalizedTitle</key>
+							<dict>
+								<key>NSStringFormat</key>
+								<string>Move “%@” out of Filgruvan?</string>
+								<key>NSStringFormatValues</key>
+								<array>
+									<string>firstMatchingItem.filename</string>
+								</array>
+							</dict>
+						</dict>
+						<key>SuppressionIdentifier</key>
+						<string>out</string>
+						<key>SupressionIdentifier</key>
+						<string>out</string>
+					</dict>
+					<dict>
+						<key>ActivationRule</key>
+						<string>sourceItemsCount &gt; 1</string>
+						<key>Alert</key>
+						<dict>
+							<key>LocalizedRecoveryOptions</key>
+							<dict>
+								<key>Continue</key>
+								<string>Move</string>
+							</dict>
+							<key>LocalizedSubTitle</key>
+							<dict>
+								<key>NSStringFormat</key>
+								<string>They go away for everyone who can see them there. To leave them for the others, hold down Option while you drag. That makes copies.</string>
+								<key>NSStringFormatValues</key>
+								<array/>
+							</dict>
+							<key>LocalizedTitle</key>
+							<dict>
+								<key>NSStringFormat</key>
+								<string>Move %@ items out of Filgruvan?</string>
+								<key>NSStringFormatValues</key>
+								<array>
+									<string>matchingItemsCount</string>
+								</array>
+							</dict>
+						</dict>
+						<key>SuppressionIdentifier</key>
+						<string>out</string>
+						<key>SupressionIdentifier</key>
+						<string>out</string>
+					</dict>
+				</array>
+			</dict>
+			<dict>
+				<key>ActivationRule</key>
+				<string>action == "Trash" AND sourceItem.isShared == YES</string>
+				<key>SubInteractions</key>
+				<array>
+					<dict>
+						<key>ActivationRule</key>
+						<string>sourceItemsCount == 1</string>
+						<key>Alert</key>
+						<dict>
+							<key>LocalizedRecoveryOptions</key>
+							<dict>
+								<key>Continue</key>
+								<string>Move to Trash</string>
+							</dict>
+							<key>LocalizedSubTitle</key>
+							<dict>
+								<key>NSStringFormat</key>
+								<string>It goes away for the people it is shared with. If you put it back, they get it back too.</string>
+								<key>NSStringFormatValues</key>
+								<array/>
+							</dict>
+							<key>LocalizedTitle</key>
+							<dict>
+								<key>NSStringFormat</key>
+								<string>Move the shared folder “%@” to the Trash?</string>
+								<key>NSStringFormatValues</key>
+								<array>
+									<string>firstMatchingItem.filename</string>
+								</array>
+							</dict>
+							<key>RecoveryOptions</key>
+							<dict>
+								<key>Continue</key>
+								<true/>
+								<key>Destructive</key>
+								<true/>
+							</dict>
+						</dict>
+						<key>SuppressionIdentifier</key>
+						<string>trash</string>
+						<key>SupressionIdentifier</key>
+						<string>trash</string>
+					</dict>
+					<dict>
+						<key>ActivationRule</key>
+						<string>sourceItemsCount &gt; 1</string>
+						<key>Alert</key>
+						<dict>
+							<key>LocalizedRecoveryOptions</key>
+							<dict>
+								<key>Continue</key>
+								<string>Move to Trash</string>
+							</dict>
+							<key>LocalizedSubTitle</key>
+							<dict>
+								<key>NSStringFormat</key>
+								<string>They go away for the people they are shared with. If you put them back, those people get them back too.</string>
+								<key>NSStringFormatValues</key>
+								<array/>
+							</dict>
+							<key>LocalizedTitle</key>
+							<dict>
+								<key>NSStringFormat</key>
+								<string>Move %@ shared folders to the Trash?</string>
+								<key>NSStringFormatValues</key>
+								<array>
+									<string>matchingItemsCount</string>
+								</array>
+							</dict>
+							<key>RecoveryOptions</key>
+							<dict>
+								<key>Continue</key>
+								<true/>
+								<key>Destructive</key>
+								<true/>
+							</dict>
+						</dict>
+						<key>SuppressionIdentifier</key>
+						<string>trash</string>
+						<key>SupressionIdentifier</key>
+						<string>trash</string>
+					</dict>
+				</array>
 			</dict>
 		</array>
 	</dict>
