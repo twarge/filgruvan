@@ -35,6 +35,9 @@ pub struct Config {
     /// not, each Mac keeps a list of its own.
     #[serde(default = "yes")]
     pub sync_kept_folders: bool,
+    /// The socket of what takes the text out of documents, for the search.
+    #[serde(default = "reader_socket")]
+    pub document_reader: PathBuf,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -90,12 +93,16 @@ fn yes() -> bool {
     true
 }
 
+fn reader_socket() -> PathBuf {
+    crate::reader::SOCKET.into()
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self, String> {
         let at = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
         let mut config: Self = toml::from_str(&fs::read_to_string(path).map_err(|e| at(&e))?).map_err(|e| at(&e))?;
         let folder = path.parent().unwrap_or(Path::new("."));
-        for file in [&mut config.data, &mut config.storage, &mut config.master_key, &mut config.sign_in.client_secret_file]
+        for file in [&mut config.data, &mut config.storage, &mut config.master_key, &mut config.sign_in.client_secret_file, &mut config.document_reader]
         {
             *file = folder.join(&*file);
         }
@@ -158,6 +165,6 @@ mod tests {
         // It says that these are what they are anyway.
         assert_eq!(format!("{:?}", config.retention), format!("{:?}", Retention::default()));
         assert_eq!(config.desktop_and_documents, Offer::default());
-        assert!(config.sync_kept_folders);
+        assert!(config.sync_kept_folders && config.document_reader == reader_socket());
     }
 }

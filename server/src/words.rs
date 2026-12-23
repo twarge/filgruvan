@@ -1,10 +1,9 @@
 //! Search by what is in files.
 //!
-//! The Macs take the text out of documents, as this server should never open
-//! what others send it. Only plain text it reads by itself. Texts are objects in
-//! the store like any other, so encrypted. An index of their words gives away
-//! nearly as much as they do, so that is only ever in memory, and made again
-//! when the server starts. See docs/content-search.md.
+//! `reader` takes the text out of documents, and plain text is read right here.
+//! Texts are objects in the store like any other, so encrypted. An index of
+//! their words gives away nearly as much as they do, so that is only ever in
+//! memory, and made again when the server starts. See docs/content-search.md.
 
 use crate::{
     app::App,
@@ -27,7 +26,7 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 /// Of one file. What comes after that isn't found.
 pub const LONGEST_TEXT: usize = 1 << 20;
-/// Documents that a Mac can take the text out of. No tables, code or data:
+/// Documents that the text is taken out of. No tables, code or data:
 /// this is for language.
 pub const DOCUMENTS: &[&str] = &[".pdf", ".docx", ".rtf", ".odt"];
 /// What needs no taking out.
@@ -186,7 +185,7 @@ fn decode(data: &[u8]) -> Option<String> {
     (!text.contains('\0')).then_some(text)
 }
 
-/// A text from the store: one that a Mac took out, or a plain text itself.
+/// A text from the store: one that was taken out, or a plain text itself.
 pub fn read(store: &Store, object: &str) -> std::result::Result<Option<String>, StoreError> {
     let object = store.open(object)?;
     if object.size == 0 {
@@ -205,6 +204,8 @@ pub struct Words {
     connection: Arc<Mutex<Connection>>,
     ready: AtomicBool,
     added: Notify,
+    /// Why documents can't be read now.
+    trouble: Mutex<Option<String>>,
 }
 
 /// How far the index has come.
@@ -224,8 +225,9 @@ struct Unread {
 pub struct Counts {
     /// Files whose words can be found.
     pub read: i64,
-    /// Documents that wait for a Mac to take their text out.
+    /// Documents that are yet to be read.
     pub waiting: i64,
+    pub trouble: Option<String>,
 }
 
 impl Words {
@@ -242,7 +244,7 @@ impl Words {
             Ok::<_, rusqlite::Error>(connection)
         };
         let connection = open().map_err(|e| format!("the index of words: {e}"))?;
-        Ok(Self { connection: Arc::new(Mutex::new(connection)), ready: AtomicBool::new(false), added: Notify::new() })
+        Ok(Self { connection: Arc::new(Mutex::new(connection)), ready: AtomicBool::new(false), added: Notify::new(), trouble: Mutex::default() })
     }
 
     /// Whether all texts were read since the server started.
@@ -267,14 +269,23 @@ impl Words {
         task.await.map_err(|e| Error::Internal(format!("a task of the index failed: {e}")))?
     }
 
+    /// Says whether that is new.
+    pub fn set_trouble(&self, trouble: Option<String>) -> bool {
+        let mut known = self.trouble.lock().unwrap_or_else(|e| e.into_inner());
+        let is_new = *known != trouble;
+        *known = trouble;
+        is_new
+    }
+
     pub async fn counts(&self) -> Result<Counts> {
+        let trouble = self.trouble.lock().unwrap_or_else(|e| e.into_inner()).clone();
         self.run(|db| {
             let waiting = format!(
                 "SELECT count(*) FROM nodes n JOIN versions v ON v.id = n.version WHERE n.trashed_at IS NULL AND {}",
                 without_text()
             );
             let one = |sql: &str| db.query_row(sql, (), |r| r.get(0));
-            Ok(Counts { read: one("SELECT count(*) FROM words.files WHERE NOT empty")?, waiting: one(&waiting)? })
+            Ok(Counts { read: one("SELECT count(*) FROM words.files WHERE NOT empty")?, waiting: one(&waiting)?, trouble })
         })
         .await
     }
@@ -285,12 +296,12 @@ fn is_called(endings: &[&str]) -> String {
     format!("({})", each.join(" OR "))
 }
 
-/// Of `nodes n` and `versions v`: a document whose text is yet to come. The
-/// largest are mostly pictures, and a lot to download for a few words.
+/// Of `nodes n` and `versions v`: a document whose text is yet to come.
 pub fn without_text() -> String {
     format!(
-        "n.kind = 'file' AND v.size BETWEEN 1 AND 100000000 AND {}
+        "n.kind = 'file' AND v.size BETWEEN 1 AND {} AND {}
          AND NOT EXISTS (SELECT 1 FROM texts t WHERE t.contents = v.object)",
+        crate::reader::LARGEST,
         is_called(DOCUMENTS)
     )
 }

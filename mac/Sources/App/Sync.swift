@@ -59,7 +59,6 @@ final class Sync: Identifiable {
     private(set) var isGone = false
     #if os(macOS)
     let keeping: KeptFolders
-    private let texts: MissingTexts
     #endif
     /// Whether the server takes this Mac's Desktop and Documents, and has them.
     private(set) var folders: DesktopAndDocuments?
@@ -84,7 +83,6 @@ final class Sync: Identifiable {
         (id, self.place) = (account.id, place)
         #if os(macOS)
         keeping = KeptFolders(account.id, place.copies)
-        texts = MissingTexts(account.id, settings)
         #endif
         news = News(notifier, settings: settings, conflicts: conflicts) { [weak self] in self?.account ?? account }
     }
@@ -101,7 +99,6 @@ final class Sync: Identifiable {
         deletions.stop()
         #if os(macOS)
         keeping.stop()
-        texts.stop()
         #endif
         listening?.cancel()
         await listening?.value
@@ -264,7 +261,6 @@ final class Sync: Identifiable {
         }
         #if os(macOS)
         keeping.lookSoon(account.server)
-        texts.lookSoon(account.server)
         #endif
         await lookAtPending()
         await news.lookForShares()
@@ -348,7 +344,6 @@ final class Sync: Identifiable {
         deletions.stop()
         #if os(macOS)
         keeping.stop()
-        texts.stop()
         #endif
         news.forget()
         var isKept = false

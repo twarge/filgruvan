@@ -246,6 +246,7 @@ pub async fn serve(app: App, stop: impl Future<Output = ()> + Send + 'static) ->
     tokio::spawn(accept(listener, tls, sender));
     tokio::spawn(background(app.clone()));
     tokio::spawn(crate::words::follow(app.clone()));
+    tokio::spawn(crate::reader::follow(app.clone()));
     tracing::info!("{} on {} ({})", app.crypto.module, app.crypto.platform, app.crypto.detail);
     tracing::info!("listening on {local}, as {}", config.public_url);
 

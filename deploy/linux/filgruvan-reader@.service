@@ -1,0 +1,55 @@
+[Unit]
+Description=Filgruvan document reader
+CollectMode=inactive-or-failed
+
+# Takes the text out of one document, which may be made to take over whatever
+# opens it. So this has no network, no files but the system's programs, no
+# rights, and little time. The server's key, files and settings aren't there.
+[Service]
+ExecStart=/usr/local/bin/filgruvan read-document
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+DynamicUser=yes
+RuntimeMaxSec=60
+MemoryMax=512M
+MemorySwapMax=0
+TasksMax=16
+LimitCORE=0
+# Nor may it write a file, not even a temporary one.
+LimitFSIZE=0
+Nice=10
+# One message for each document would be too many.
+LogLevelMax=warning
+
+# An empty folder in place of all of this machine's, and in it only this.
+RootDirectory=/usr/local/lib/filgruvan-reader
+BindReadOnlyPaths=/usr /etc/ld.so.cache
+BindReadOnlyPaths=-/lib -/lib64 -/bin
+MountAPIVFS=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateIPC=yes
+PrivateUsers=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+CapabilityBoundingSet=
+KeyringMode=private
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=none
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @network-io
+SystemCallErrorNumber=EPERM
+UMask=0077

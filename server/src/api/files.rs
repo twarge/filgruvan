@@ -419,7 +419,7 @@ async fn upload_small(State(app): State<App>, session: Session, body: Bytes) -> 
     Ok(Json(json!({ "id": done.id, "hash": done.hash })))
 }
 
-pub(super) async fn store_small(app: &App, session: &Session, body: Bytes) -> Result<NewObject> {
+async fn store_small(app: &App, session: &Session, body: Bytes) -> Result<NewObject> {
     let (id, size) = (new_id(), body.len() as u64);
     let hash = model::content_hash((size > 0).then(|| sha256(&body)).as_ref().map(|h| &h[..]));
     // Known to the database first, so that nothing stays behind unnoticed.
@@ -427,21 +427,10 @@ pub(super) async fn store_small(app: &App, session: &Session, body: Bytes) -> Re
     let sql = "INSERT INTO uploads (id, user, size, created_at, hash) VALUES (?1, ?2, ?3, ?4, ?5)";
     app.db.run(move |tx| Ok(tx.execute(sql, row)?)).await?;
     let object = id.clone();
-    app.io(move |store| write_whole(store, &object, &body)).await?;
+    app.io(move |store| store.write_whole(&object, &body)).await?;
     let done = id.clone();
     app.db.run(move |tx| Ok(tx.execute("UPDATE uploads SET state = 1 WHERE id = ?1", [done])?)).await?;
     Ok(NewObject { id, size, hash: Some(hash) })
-}
-
-fn write_whole(store: &crate::store::Store, id: &str, data: &[u8]) -> std::result::Result<(), crate::store::StoreError> {
-    if store.space()?.free < 1 << 30 {
-        return Err(crate::store::StoreError::Full);
-    }
-    let object = store.create(id, data.len() as u64)?;
-    for (index, chunk) in data.chunks(CHUNK as usize).enumerate() {
-        object.write_chunk(index as u64, chunk)?;
-    }
-    store.commit(object, id)
 }
 
 #[derive(Deserialize)]
@@ -575,7 +564,7 @@ async fn commit_package(State(app): State<App>, session: Session, Json(q): Json<
     let size = app
         .io(move |store| {
             let list = serde_json::to_vec(&list).unwrap();
-            write_whole(store, &object, &list).map(|()| list.len() as u64)
+            store.write_whole(&object, &list).map(|()| list.len() as u64)
         })
         .await?;
     let (user, keep, save) = (session.user.clone(), app.config.retention.versions, key.clone());
@@ -611,9 +600,6 @@ struct ContentQuery {
     version: Option<String>,
     /// Show it in the browser, if it is of a kind that is safe to.
     inline: Option<String>,
-    /// A Mac takes its text out, and nobody looks at it.
-    #[serde(default)]
-    text: bool,
 }
 
 async fn content(
@@ -626,8 +612,7 @@ async fn content(
     let (item, object, size) = with_access(&app, &session, move |db, a| {
         let found = model::contents(db, a, &id, version.as_deref())?;
         if !ranged {
-            let action = if q.text { "read_text" } else { "download" };
-            db::audit(db, Some(&user), action, &found.0.name, &client.0)?;
+            db::audit(db, Some(&user), "download", &found.0.name, &client.0)?;
         }
         Ok(found)
     })

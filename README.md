@@ -123,7 +123,7 @@ The last three options have the server wait for the NAS when the machine starts.
 Then build and install, with [Rust](https://rustup.rs):
 
 ```bash
-sudo apt install build-essential pkg-config libssl-dev nfs-common
+sudo apt install build-essential pkg-config libssl-dev nfs-common poppler-utils
 ```
 ```bash
 make server && sudo deploy/linux/install.sh
@@ -387,10 +387,10 @@ The iPhone and iPad app signs in and puts your files in the Files app, where
 there. While the app is closed, no notifications come and changes from other
 devices can take a while to show.
 
-Search finds words in PDF, Word, `.odt`, `.rtf`, plain text and Markdown files. A Mac takes
-the text out of documents, so one that came from a browser is found by name only until the
-app on an editor's Mac has read it. The activity list records that. Scans, spreadsheets,
-slides and code are found by name ([more](docs/content-search.md)).
+Search finds words in PDF, Word, `.odt`, `.rtf`, plain text and Markdown files. Scans,
+spreadsheets, slides and code are found by name ([more](docs/content-search.md)). On a server
+that runs on a Mac, PDF, Word, `.odt` and `.rtf` files are too: only Linux has the locked-down
+service that reads them.
 
 Filgruvan runs one server at a time without failover.
 The activity list records whole downloads and omits individual byte ranges

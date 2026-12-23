@@ -268,7 +268,7 @@ CREATE TRIGGER IF NOT EXISTS picture_dropped AFTER DELETE ON pictures BEGIN
 END;
 ";
 
-/// What documents say, taken out by the Macs, to search in. An empty one is of
+/// What documents say, taken out by `reader`, to search in. An empty one is of
 /// a file that says nothing. Like the pictures, it needs no version of its own.
 const TEXTS: &str = "
 CREATE TABLE IF NOT EXISTS texts (

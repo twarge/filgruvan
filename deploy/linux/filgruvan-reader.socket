@@ -1,0 +1,13 @@
+[Unit]
+Description=Where Filgruvan has documents read
+
+[Socket]
+ListenStream=/run/filgruvan-reader.sock
+SocketUser=filgruvan
+SocketMode=0600
+# A new reader for each document, so that none learns of another.
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

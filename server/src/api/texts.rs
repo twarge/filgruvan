@@ -1,27 +1,22 @@
-//! Search by what is in files, and the texts that Macs take out for it.
+//! Search by what is in files.
 
-use super::{files::store_small, who, with_access};
+use super::who;
 use crate::{
     app::App,
     auth::Session,
-    error::{Error, Result},
-    model::{Found, Item, texts},
-    words::{self, LONGEST_TEXT, Wanted},
+    error::Result,
+    model::{Found, texts},
+    words::{self, Wanted},
 };
 use axum::{
     Json, Router,
-    body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query, State},
-    routing::{get, put},
+    extract::{Query, State},
+    routing::get,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 pub fn routes() -> Router<App> {
-    Router::new()
-        .route("/api/search/text", get(search))
-        .route("/api/texts/missing", get(missing))
-        .route("/api/items/{id}/text", put(put_text).layer(DefaultBodyLimit::max(LONGEST_TEXT)))
+    Router::new().route("/api/search/text", get(search))
 }
 
 #[derive(Deserialize)]
@@ -72,31 +67,4 @@ async fn search(State(app): State<App>, session: Session, Query(q): Query<Search
         Said { found, line: line.unwrap_or_default() }
     });
     Ok(Json(Answer { found: futures_util::future::join_all(found).await, complete }))
-}
-
-/// Some documents that wait for a Mac to take their text out.
-async fn missing(State(app): State<App>, session: Session) -> Result<Json<Vec<Item>>> {
-    let who = who(&session);
-    app.words.run(move |db| texts::missing_texts(db, &who(db)?, 20)).await.map(Json)
-}
-
-#[derive(Deserialize)]
-struct NewText {
-    /// The contents that say it.
-    revision: i64,
-}
-
-async fn put_text(
-    State(app): State<App>, session: Session, Path(id): Path<String>, Query(q): Query<NewText>, body: Bytes,
-) -> Result<Json<Value>> {
-    if std::str::from_utf8(&body).is_err() {
-        return Err(Error::Invalid("A text has to be in UTF-8.".into()));
-    }
-    let item = id.clone();
-    if with_access(&app, &session, move |db, a| texts::wants_text(db, a, &item, q.revision)).await? {
-        let new = store_small(&app, &session, body).await?;
-        with_access(&app, &session, move |db, a| texts::add_text(db, a, &id, q.revision, &new)).await?;
-        app.words.text_added();
-    }
-    Ok(Json(json!({})))
 }

@@ -273,11 +273,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         if let contents, let fork = Disk.fork(of: contents) { commit.fork = try await server.uploadWhole(fork.url, fork.size).id }
         let upload = try await server.upload(contents, progress: progress)
         commit.picture = await picture
-        let done = try await server.commit(upload, commit)
-        #if os(macOS)
-        if let contents { add(textTo: done.conflictCopy ?? done.item, from: contents, server) }
-        #endif
-        return done
+        return try await server.commit(upload, commit)
     }
 
     func modifyItem(

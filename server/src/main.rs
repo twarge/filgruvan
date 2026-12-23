@@ -5,7 +5,7 @@ use filgruvan::{
     config::Config,
     crypto, db,
     keys::MasterKeys,
-    serve,
+    reader, serve,
     store::Store,
 };
 use std::{path::PathBuf, process::ExitCode};
@@ -40,6 +40,8 @@ enum Command {
     },
     /// Replace the master key, with the server stopped
     RotateKey,
+    /// Take the text out of a document. The reader service runs this
+    ReadDocument,
 }
 
 fn main() -> ExitCode {
@@ -57,6 +59,10 @@ fn main() -> ExitCode {
 }
 
 fn run(arguments: Arguments) -> Result<(), String> {
+    // It must know nothing of this server, its settings included.
+    if let Command::ReadDocument = arguments.command {
+        return reader::answer(std::io::stdin(), std::io::stdout().lock()).map_err(|e| e.to_string());
+    }
     let config = Config::load(&arguments.config)?;
     match arguments.command {
         Command::Init => init(&config),
@@ -74,6 +80,7 @@ fn run(arguments: Arguments) -> Result<(), String> {
         }
         Command::Restore { name, .. } => restore(&config, name),
         Command::RotateKey => rotate_key(&config),
+        Command::ReadDocument => unreachable!(),
     }
 }
 
@@ -130,6 +137,11 @@ fn check(config: &Config) -> Result<(), String> {
     }
     let provider = Provider::new(config)?;
     runtime()?.block_on(provider.check()).map_err(|e| format!("Pocket ID: {e}"))?;
+    match runtime()?.block_on(reader::check(&config.document_reader)) {
+        Ok(()) => println!("Documents     read by {}", config.document_reader.display()),
+        // The server is of use without it.
+        Err(why) => println!("Documents     Some are found by name only. {}: {why}", config.document_reader.display()),
+    }
     println!("Pocket ID     {}\n\nEverything is in order.", config.sign_in.issuer);
     Ok(())
 }

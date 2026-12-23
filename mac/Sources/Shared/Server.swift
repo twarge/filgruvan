@@ -268,10 +268,9 @@ struct Server: Sendable {
         return try Self.revision(answer)
     }
 
-    /// Downloads a whole file, and says which revision of it that was. The
-    /// server's log tells it from others if it is only for the search.
-    func download(_ id: String, to file: URL, progress: Progress, forText: Bool = false) async throws -> Int64 {
-        let request = request("GET", url("/api/items/\(id)/content", forText ? ["text": "true"] : [:]))
+    /// Downloads a whole file, and says which revision of it that was.
+    func download(_ id: String, to file: URL, progress: Progress) async throws -> Int64 {
+        let request = request("GET", url("/api/items/\(id)/content"))
         let (temporary, response) = try await Self.session.download(for: request, delegate: Follower(progress))
         defer { try? FileManager.default.removeItem(at: temporary) }
         let revision = try Self.revision(Self.check(response, Data(contentsOf: temporary)))

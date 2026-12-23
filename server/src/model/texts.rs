@@ -4,44 +4,47 @@
 //! The same query leaves those in the zones that someone sees. Results come
 //! newest first. A score would count the files of others that have a word, too.
 
-use super::{Access, Found, Item, Kind, NewObject, Role, editable, item, not_in_trash, take};
+use super::{Access, Found, not_in_trash};
 use crate::{
     error::Result,
     words::{Wanted, without_text},
 };
 use rusqlite::Connection;
 
-/// Whether someone may add the text of a file as it is now. The first one
-/// stays, so that nobody can put another in its place.
-pub fn wants_text(db: &Connection, access: &Access, id: &str, revision: i64) -> Result<bool> {
-    let item = editable(db, access, id)?;
-    let query = "SELECT 1 FROM texts t JOIN versions v ON v.object = t.contents JOIN nodes n ON n.version = v.id WHERE n.id = ?1";
-    Ok(item.kind == Kind::File && item.content_rev == revision && !db.prepare_cached(query)?.exists([id])?)
+/// A document whose text is yet to be taken out.
+pub struct Waiting {
+    /// Its contents in the store.
+    pub contents: String,
+    pub size: u64,
+    /// The end of its name, such as `pdf`.
+    pub ending: String,
 }
 
-/// Keeps a text with the contents that say it, as `add_picture` does. An empty
-/// one is kept too, so that no Mac looks for it again.
-pub fn add_text(db: &Connection, access: &Access, id: &str, revision: i64, text: &NewObject) -> Result<()> {
-    if wants_text(db, access, id, revision)? {
-        take(db, text)?;
-        let query = "INSERT INTO texts (contents, object) SELECT v.object, ?2 FROM nodes n JOIN versions v ON v.id = n.version WHERE n.id = ?1";
-        db.execute(query, (id, &text.id))?;
-    }
-    Ok(())
-}
-
-/// Some documents without a text that this person may add one to. Any will do,
-/// so that several Macs don't all begin with the same.
-pub fn missing_texts(db: &Connection, access: &Access, limit: usize) -> Result<Vec<Item>> {
-    let zones = access.zones.iter().filter(|(_, seen)| seen.role == Role::Editor).map(|(id, _)| id);
-    let zones = serde_json::to_string(&zones.collect::<Vec<_>>()).unwrap();
+/// The documents that changed after `since`, the newest first, and how far
+/// that goes.
+pub fn waiting(db: &Connection, since: i64) -> Result<(Vec<Waiting>, i64)> {
+    let reached = db.query_row("SELECT value FROM meta WHERE key = 'seq'", (), |r| r.get(0))?;
     let mut query = db.prepare_cached(&format!(
-        "SELECT n.id FROM nodes n JOIN versions v ON v.id = n.version WHERE n.zone IN (SELECT value FROM json_each(?1))
-         AND n.trashed_at IS NULL AND {} ORDER BY random() LIMIT ?2",
+        "SELECT v.object, v.size, n.name_key FROM nodes n JOIN versions v ON v.id = n.version
+         WHERE n.zone IN (SELECT id FROM spaces UNION SELECT folder FROM grants) AND n.seq > ?1 AND n.trashed_at IS NULL AND {}
+         GROUP BY v.object ORDER BY max(n.modified_at) DESC",
         without_text()
     ))?;
-    let ids: Vec<String> = query.query_map((zones, limit), |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-    ids.iter().map(|id| item(db, access, id)).collect()
+    let rows = query.query_map([since], |r| {
+        let name: String = r.get(2)?;
+        Ok(Waiting { contents: r.get(0)?, size: r.get(1)?, ending: name.rsplit('.').next().unwrap_or("").to_owned() })
+    })?;
+    Ok((rows.collect::<rusqlite::Result<_>>()?, reached))
+}
+
+/// Keeps a text with the contents that say it, unless those are gone by now.
+/// What isn't kept is purged later.
+pub fn add_text(db: &Connection, contents: &str, text: &str) -> Result<()> {
+    let query = "INSERT INTO texts (contents, object) SELECT id, ?2 FROM objects WHERE id = ?1 ON CONFLICT DO NOTHING";
+    if db.execute(query, (contents, text))? > 0 {
+        db.execute("UPDATE objects SET dropped_at = NULL WHERE id = ?1", [text])?;
+    }
+    Ok(())
 }
 
 /// Files that say all this, the last changed first, on the connection of
@@ -57,7 +60,7 @@ pub fn search(db: &Connection, access: &Access, wanted: &Wanted, limit: usize) -
     not_in_trash(db, access, limit, |most| query.query_map((&words, &ids, most), |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
 }
 
-/// Where the text of a file is: taken out by a Mac, or the file itself.
+/// Where the text of a file is: taken out by `reader`, or the file itself.
 pub fn text(db: &Connection, id: &str) -> Result<String> {
     let query = "SELECT coalesce(t.object, v.object) FROM nodes n JOIN versions v ON v.id = n.version LEFT JOIN texts t ON t.contents = v.object WHERE n.id = ?1";
     Ok(db.prepare_cached(query)?.query_row([id], |r| r.get(0))?)

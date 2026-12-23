@@ -9,28 +9,37 @@ A study from 23 December 2026, and what was built after it the same day. The stu
 | **On the website** | A switch, *Search file contents*, on the page of results. Below the names it lists files that say what was typed, with a line around the words. The browser remembers the switch |
 | **In Finder and Spotlight** | On macOS 26 and later, macOS hands the server what someone types. The answer has names first, then files that say it, also if they were never on that Mac |
 | **What is searched** | PDF, Word (`.docx`), `.odt` and `.rtf`; plain text and Markdown. **Only language:** no spreadsheets, code, archives or pictures. A text that is mostly numbers or data is left out as well |
-| **Who takes the text out** | The Mac that saves a file, right after it. The app does the rest in the background: files from a browser or an iPhone, and those from before. Plain text the server reads by itself |
+| **Who takes the text out** | The server, moments after a file is saved, whether from a Mac, an iPhone or a browser. It also works through the files from before, the newest first. A service of its own opens the documents, see below |
 | **Where it is** | Each text is encrypted on the NAS, as a file is. The index of words is only in the server's memory, and is made again when the server starts |
+
+### Who opens the documents
+
+The study below had the Macs do it, since a document made to take over what opens it would then never meet the server's key. That was built first, but a file from a browser waited for a Mac, and Macs had to download every document once. So now the server does it, [in a process that is shut in](../deploy/linux/filgruvan-reader@.service):
+
+- **A new one for each document.** It gets the document through a socket, answers with its text, and ends.
+- **It sees nothing else:** no key, no database, no NAS, no settings, no other processes. Its folder has the system's programs and nothing more.
+- **It can do nothing else:** no network, no files to write, no rights, 512 MB of memory and one minute.
+- PDFs are read by `pdftotext` from Ubuntu's *poppler-utils*, which gets its fixes with the system's updates. Word, `.odt` and `.rtf` files are read by [our own few lines](../server/src/reader.rs).
+
+Tried on Ubuntu 24.04, with a program in the reader's place that looked for all this and found none of it. What remains is a document that also gets through a flaw in Linux itself.
 
 ### Where it differs from the study below
 
 - **No hourly copy of the index.** The server reads all texts again when it starts, in the background. Until that is done, the page says that some files may be missing. This is one thing less to encrypt, and to purge.
-- **Texts come after the save, not with it**, so nobody waits for one.
-- **The app downloads documents that have no text**, up to 100 MB each, unless the Mac is in Low Power Mode. The audit log calls this *Read for the search*, not *Downloaded*.
-- **A file that ends the app twice** is left without a text, so that it can't do so forever.
+- **A document that the reader gives up on** twice is found by name only, as long as others can be read. If none can, they all wait, and *Overview* says why.
 
 ### What to know
 
 - **Words are found by their beginning**: *merg* finds *merger*, *erger* doesn't. All words have to be in the text, in any order and place. Chinese, Japanese and Thai are found by any part.
 - **A file that says nothing** isn't found by contents: a scan, a locked PDF, and an old `.doc`.
-- **Files that only people without a Mac may change** wait until someone with one may.
-- *Overview* says how many files can be searched, and how many wait for a Mac.
+- **On a server that runs on a Mac** there is no such service, so only plain text and Markdown are searched by contents.
+- *Overview* says how many files can be searched, and how many are yet to be read.
 - **It is quick:** among 50,000 made-up texts of 200 words, a query took at most 60 ms of computing, and the index 12 MB (tested, in SQLite alone).
 - **Not tried yet: Spotlight itself.** That the extension answers with what files say is tested, by calling it as macOS would. Whether Spotlight and Finder show results whose names don't have the word has to be seen on a Mac with this version of the app and the server.
-- **The index can't get into swap** if the server runs with the [service file](../deploy/linux/filgruvan.service) from here, which forbids that. A server set up before needs the new file.
+- **The index can't get into swap** if the server runs with the [service file](../deploy/linux/filgruvan.service) from here, which forbids that. A server set up before gets it, and the reader, from [the installer](../deploy/linux/install.sh). It also needs `sudo apt install poppler-utils`.
 - **Still to come, if people ask:** PowerPoint, mail, Pages, scans, "these words in this order", and text in Siri's *Find a file*.
 
-The code: [`words.rs`](../server/src/words.rs), [`texts.rs`](../server/src/model/texts.rs) and [its routes](../server/src/api/texts.rs); on the Mac [`Texts.swift`](../mac/Sources/Shared/Texts.swift) and [`MissingTexts.swift`](../mac/Sources/App/MissingTexts.swift).
+The code: [`reader.rs`](../server/src/reader.rs), [`words.rs`](../server/src/words.rs), [`texts.rs`](../server/src/model/texts.rs) and [its route](../server/src/api/texts.rs).
 
 ---
 

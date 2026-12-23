@@ -164,20 +164,3 @@ extension FilesExtension: NSFileProviderThumbnailing {
         }
     }
 }
-
-#if os(macOS)
-extension FilesExtension {
-    /// Sends what a document says once it is saved, so that nobody waits for it.
-    /// The system takes the file away meanwhile, so this uses a copy. What is too
-    /// much for an extension, or is cut off, the app does later.
-    func add(textTo item: Item, from file: URL, _ server: Server) {
-        guard item.kind == .file, 1...20_000_000 ~= item.size, Texts.isDocument(item.name),
-            let copy = try? temporaryFile(), (try? FileManager.default.copyItem(at: file, to: copy)) != nil
-        else { return }
-        Task.detached(priority: .utility) {
-            defer { try? FileManager.default.removeItem(at: copy) }
-            if let text = await TextReader.shared.take(from: copy, named: item.name) { try? await server.add(text: text, to: item) }
-        }
-    }
-}
-#endif
