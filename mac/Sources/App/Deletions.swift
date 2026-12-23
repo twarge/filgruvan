@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import Foundation
+#endif
 
 /// Asks whether someone meant it when a great many files go at once, say
 /// because a script went wrong. They are in the trash either way, but one
@@ -34,10 +38,12 @@ final class Deletions {
                     }
                     if gone.files > last { last = gone.files; continue }
                     if await tell(gone.files, since, gone.now) { return self.since = gone.now }
+                    #if os(macOS)
                     let back = await DeletionQuestion(files: gone.files, server: name).answer()
                     // Not answered, then: it is asked again after signing in.
                     try Task.checkCancellation()
                     if back { try await server.undoDeletions(since: since, until: gone.now) }
+                    #endif
                     self.since = gone.now
                     return
                 }
@@ -52,6 +58,7 @@ final class Deletions {
     }
 }
 
+#if os(macOS)
 /// A window of its own. `runModal` would hold up everything else in the app
 /// until someone answers, and with it every other server.
 @MainActor
@@ -95,6 +102,7 @@ final class DeletionQuestion: NSObject {
         answered = nil
     }
 }
+#endif
 
 extension Server {
     struct Gone: Decodable, Sendable { let files: Int, now: Int64 }

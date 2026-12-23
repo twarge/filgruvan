@@ -11,11 +11,11 @@ struct AccountView: View {
     var body: some View {
         Group {
             if let adding {
-                SignInView(text: adding, isMore: true) { note = $0; self.adding = nil }
+                SignInView(adding, isMore: true) { note = $0; self.adding = nil }
             } else if servers.all.isEmpty {
-                SignInView(text: UserDefaults.standard.string(forKey: "address") ?? "") { _ in }
+                SignInView(SignIn.last) { _ in }
             } else if let sync = servers.all.first, servers.all.count == 1, sync.state == .ended {
-                SignInView(text: sync.account.typed, isOver: true) { _ in }
+                SignInView(sync.account.typed, isOver: true) { _ in }
             } else {
                 AccountsView(note: note) { adding = $0; note = nil }
             }
@@ -25,23 +25,21 @@ struct AccountView: View {
     }
 }
 
-private extension Account {
-    /// The address as someone would type it.
-    var typed: String { address.scheme == "https" ? address.absoluteString.replacing("https://", with: "") : address.absoluteString }
-}
-
 private struct SignInView: View {
-    @State var text: String
+    @State private var signIn: SignIn
     /// Whether there are other accounts to go back to.
-    var isMore = false
+    private let isMore: Bool
     /// Whether the server ended the session.
-    var isOver = false
+    private let isOver: Bool
     /// Hears that it is done, and what there is to say about it.
-    let done: (String?) -> Void
+    private let done: (String?) -> Void
     @Environment(Servers.self) private var servers
     @Environment(\.webAuthenticationSession) private var browser
-    @State private var problem: String?
-    @State private var isBusy = false
+
+    init(_ text: String, isMore: Bool = false, isOver: Bool = false, done: @escaping (String?) -> Void) {
+        _signIn = State(initialValue: SignIn(text))
+        (self.isMore, self.isOver, self.done) = (isMore, isOver, done)
+    }
 
     var body: some View {
         VStack(spacing: 14) {
@@ -49,22 +47,22 @@ private struct SignInView: View {
             Text(isMore ? "Sign In to Another Server" : "Sign In to Filgruvan").font(.title2.bold())
             Text(words)
                 .foregroundStyle(.secondary)
-            TextField("Server", text: $text, prompt: Text(verbatim: "files.example.com"))
+            TextField("Server", text: $signIn.text, prompt: Text(verbatim: "files.example.com"))
                 .textFieldStyle(.roundedBorder)
                 .labelsHidden()
                 .accessibilityLabel("Server address")
-                .onSubmit(signIn)
-            if let problem {
+                .onSubmit(start)
+            if let problem = signIn.problem {
                 Label(problem, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Button(action: signIn) {
+            Button(action: start) {
                 Text("Continue in Browser").frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(isBusy || text.isEmpty)
+            .disabled(signIn.isBusy || signIn.text.isEmpty)
             if isMore { Button("Cancel", role: .cancel) { done(nil) }.keyboardShortcut(.cancelAction) }
         }
         .multilineTextAlignment(.center)
@@ -76,35 +74,7 @@ private struct SignInView: View {
         return isMore ? "Its files get a place of their own in Finder." : "Your files will appear in Finder."
     }
 
-    private func signIn() {
-        guard !isBusy else { return }
-        guard let address = Server.address(from: text) else {
-            problem = "That isn’t a server address. It should look like files.example.com."
-            return
-        }
-        (problem, isBusy) = (nil, true)
-        Task {
-            defer { isBusy = false }
-            do {
-                let server = Server(address: address)
-                // Better to hear about a typo here than on a browser's error page.
-                guard try await server.isThere() else {
-                    problem = "There is no Filgruvan server at that address."
-                    return
-                }
-                let asked = Server.SignIn(server, name: Host.current().localizedName ?? "Mac")
-                let callback = try await browser.authenticate(using: asked.url, callback: .customScheme("filgruvan"), additionalHeaderFields: [:])
-                let account = try await asked.finish(server, callback)
-                let isNew = try await servers.use(account)
-                UserDefaults.standard.set(text, forKey: "address")
-                done(isNew ? nil : "This Mac was already signed in there as \(account.user.name). To add someone else, sign out in the browser first.")
-            } catch ASWebAuthenticationSessionError.canceledLogin {
-                // Their own choice needs no comment.
-            } catch {
-                problem = error.localizedDescription
-            }
-        }
-    }
+    private func start() { signIn.start(servers, browser, done: done) }
 }
 
 private struct AccountsView: View {
@@ -194,28 +164,6 @@ private struct AccountsView: View {
             } catch {
                 problem = error.localizedDescription
             }
-        }
-    }
-}
-
-/// Whether to hear of things when no window is open.
-private struct NoticesRow: View {
-    @State private var isOn = SystemNotifier.isOn
-    @State private var isRefused = false
-    @Environment(\.openURL) private var openURL
-
-    var body: some View {
-        Toggle("Notifications", isOn: $isOn)
-            .onChange(of: isOn) { SystemNotifier.isOn = isOn }
-            .task { if Bundle.main.bundleURL.pathExtension == "app" { isRefused = await SystemNotifier.isRefused() } }
-        if isOn, isRefused {
-            LabeledContent("macOS doesn’t let Filgruvan show any.") {
-                Button("Open Settings…") { openURL(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!) }
-            }
-        } else {
-            Text("When a folder is shared with you, or files need your attention.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
         }
     }
 }

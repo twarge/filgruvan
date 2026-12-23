@@ -84,6 +84,13 @@ final class Servers {
         Sync(account, finder: finder, store: store, notifier: notifier, settings: settings, conflicts: conflicts)
     }
 
+    /// While the app is out of sight on an iPhone. It isn't signed out.
+    func pause() { each { await $0.stop() } }
+
+    func resume() {
+        for sync in active { sync.start() }
+    }
+
     private func insert(_ new: [Sync]) {
         all = (all + new).sorted {
             let order = $0.account.name.localizedStandardCompare($1.account.name)
@@ -122,8 +129,8 @@ final class Servers {
         }
     }
 
-    func signOut(_ sync: Sync) async throws {
-        try await sync.signOut()
+    func signOut(_ sync: Sync, mayLose: Bool = false) async throws {
+        try await sync.signOut(mayLose: mayLose)
         all.removeAll { $0 === sync }
     }
 
@@ -177,7 +184,13 @@ final class Servers {
         case .stuck: open("status")
         case .ended: open("account")
         case .deletions:
-            if !putBack, await !DeletionQuestion(files: notice.files ?? 0, server: sync.account.fullName).answer() { return }
+            if !putBack {
+                #if os(macOS)
+                guard await DeletionQuestion(files: notice.files ?? 0, server: sync.account.fullName).answer() else { return }
+                #else
+                return open("account")
+                #endif
+            }
             await sync.putBack(notice)
         }
     }
@@ -226,6 +239,9 @@ final class Servers {
 }
 
 extension Account {
+    /// The address as someone would type it.
+    var typed: String { address.scheme == "https" ? address.absoluteString.replacing("https://", with: "") : address.absoluteString }
+
     func at(_ place: String?, named title: String?) -> Account {
         Account(address: address, token: token, user: user, place: place, title: title)
     }

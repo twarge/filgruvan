@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import FileProvider
 import OSLog
 import UniformTypeIdentifiers
@@ -382,9 +386,11 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         }
 
         let base = FileItem.revision(of: version) ?? -1
+        #if os(macOS)
         if #available(macOS 26, *), options.contains(.failOnConflict), base != current.contentRev {
             throw NSFileProviderError(.localVersionConflictingWithServer)
         }
+        #endif
         // The new name and all else belong with the new contents, so the server
         // decides on them together. If someone else saved meanwhile, theirs
         // stays as it is, and this becomes a copy beside it, which arrives as
@@ -506,6 +512,7 @@ extension FilesExtension: NSFileProviderIncrementalContentFetching {
 
 // MARK: - Fetching parts
 
+#if os(macOS)
 extension FilesExtension: NSFileProviderPartialContentFetching {
     /// Lets a player skip into a film without all of it coming first.
     func fetchPartialContents(
@@ -580,6 +587,7 @@ extension FilesExtension: NSFileProviderPartialContentFetching {
         }
     }
 }
+#endif
 
 // MARK: - Finder's menu and search
 
@@ -595,12 +603,17 @@ extension FilesExtension: NSFileProviderCustomAction {
                 url = AppLink(page, item: item == .rootContainer ? nil : item.rawValue, server: self.account()?.id).url
             }
             await MainActor.run {
+                #if os(macOS)
                 if identifier.rawValue == "com.twarge.filgruvan.link" {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(url.absoluteString, forType: .string)
                 } else {
                     NSWorkspace.shared.open(url)
                 }
+                #else
+                // An extension can't open anything there, so this is the only one.
+                UIPasteboard.general.url = url
+                #endif
             }
         } then: { result in
             if case .failure(let error) = result { completionHandler(error) } else { completionHandler(nil) }
@@ -608,6 +621,7 @@ extension FilesExtension: NSFileProviderCustomAction {
     }
 }
 
+#if os(macOS)
 /// “Don't ask again” in the warnings that Info.plist describes. It counts for
 /// all servers.
 extension FilesExtension: NSFileProviderUserInteractionSuppressing {
@@ -623,6 +637,7 @@ extension FilesExtension: NSFileProviderSearching {
         return SearchEnumerator(server, request.query)
     }
 }
+#endif
 
 // MARK: - Helpers
 

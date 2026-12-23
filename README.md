@@ -173,6 +173,13 @@ Keep an offline copy of `master.key` somewhere safe, separate from the NAS.
 2. Enter the server address, sign in and click *Enable* when Finder prompts you.
 3. Leave *Open at login* enabled so the app receives changes from other devices.
 
+### Set up an iPhone or iPad
+
+Build the *Phone* scheme in Xcode for iOS 18 or later. Sign in, then open the
+Files app, tap *Browse* and *Filgruvan*, and choose *Turn On*. iOS asks this
+once. When you sign out, files that never reached the server are copied to
+*On My iPhone › Filgruvan*.
+
 ### Connect another server or account
 
 From the menu bar, choose *Account…*, then *Add Server…*. Click *Enable* in
@@ -282,8 +289,12 @@ identify them and may sync only part of a transaction. macOS also sends apps
 and Xcode projects file by file, so another Mac can see an incomplete update.
 Browsers can't upload packages. The *locked* flag doesn't sync.
 
-Filgruvan has no iPhone app or
-full-text search. It runs one server at a time without failover.
+The iPhone and iPad app signs in and puts your files in the Files app, where
+*Copy Link* works. Sharing, versions and finding deleted files are on the web
+there. While the app is closed, no notifications come and changes from other
+devices can take a while to show.
+
+Filgruvan has no full-text search. It runs one server at a time without failover.
 The activity list records whole downloads and omits individual byte ranges
 requested when a media player seeks through a file.
 
@@ -294,8 +305,8 @@ activity list records.
 
 ## Development
 
-The server lives in `server`, the web interface in `server/web` and the Mac
-app and File Provider extension in `mac`.
+The server lives in `server`, the web interface in `server/web` and the Mac,
+iPhone and iPad apps with their File Provider extensions in `mac`.
 
 | Command | Purpose |
 | --- | --- |

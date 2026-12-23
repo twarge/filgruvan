@@ -5,6 +5,8 @@ options:
   deploymentTarget:
     # Old enough for the macOS whose corecrypto has a FIPS 140-3 certificate.
     macOS: "15.0"
+    # The first whose Files app has a Recently Deleted for others' files.
+    iOS: "18.0"
   createIntermediateGroups: true
 settings:
   base:
@@ -180,6 +182,79 @@ targets:
     entitlements:
       path: Support/Files.entitlements
       properties: *entitlements
+  # The same app for iPhone and iPad. It has the same identifiers, so that the
+  # App Store takes the two for one app.
+  Phone:
+    type: application
+    platform: iOS
+    sources:
+      - Sources/Phone
+      - Sources/Shared
+      - path: Sources/App
+        includes: [Here.swift, SignIn.swift, NoticesRow.swift, Servers.swift, Sync.swift, Place.swift, Pending.swift, Unsent.swift, Notices.swift, Deletions.swift]
+      - Support/Assets.xcassets
+      - Support/AppIcon.icon
+    dependencies:
+      - target: PhoneFiles
+    settings:
+      base:
+        PRODUCT_NAME: Filgruvan
+        PRODUCT_BUNDLE_IDENTIFIER: com.twarge.filgruvan
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1,2"
+    info:
+      path: Support/Phone-Info.plist
+      properties:
+        CFBundleDisplayName: Filgruvan
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        KeychainGroup: $(AppIdentifierPrefix)com.twarge.filgruvan
+        AppGroup: group.com.twarge.filgruvan
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        # What wasn't sent before signing out goes to its folder in the Files app.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSAppTransportSecurity: *ats
+    entitlements:
+      path: Support/Phone.entitlements
+      properties: &phone
+        com.apple.security.application-groups: [group.com.twarge.filgruvan]
+        keychain-access-groups: [$(AppIdentifierPrefix)com.twarge.filgruvan]
+  PhoneFiles:
+    type: app-extension
+    platform: iOS
+    sources: [Sources/Files, Sources/Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.twarge.filgruvan.files
+        TARGETED_DEVICE_FAMILY: "1,2"
+    info:
+      path: Support/PhoneFiles-Info.plist
+      properties:
+        CFBundleDisplayName: Filgruvan
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        KeychainGroup: $(AppIdentifierPrefix)com.twarge.filgruvan
+        AppGroup: group.com.twarge.filgruvan
+        NSAppTransportSecurity: *ats
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.fileprovider-nonui
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).FilesExtension
+          NSExtensionFileProviderDocumentGroup: group.com.twarge.filgruvan
+          NSExtensionFileProviderSupportsEnumeration: true
+          # Less than on a Mac, as iOS gives an extension little memory.
+          NSExtensionFileProviderDownloadPipelineDepth: 2
+          NSExtensionFileProviderUploadPipelineDepth: 2
+          NSExtensionFileProviderActions:
+            - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.link
+              NSExtensionFileProviderActionName: Copy Link
+              NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO).@count == 1
+    entitlements:
+      path: Support/PhoneFiles.entitlements
+      properties: *phone
   Tests:
     type: bundle.unit-test
     platform: macOS
@@ -199,3 +274,6 @@ schemes:
       targets: { Filgruvan: all, Tests: [test] }
     test:
       targets: [Tests]
+  Phone:
+    build:
+      targets: { Phone: all }

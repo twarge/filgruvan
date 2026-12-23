@@ -24,13 +24,13 @@ struct Notice: Equatable, Sendable {
     static func shared(_ item: Item, on server: String) -> Notice {
         Notice(
             kind: .shared, server: server, item: item.id, title: "“\(item.name)” is shared with you",
-            body: "\(item.owner ?? "Someone") lets you \(item.role == .editor ? "view and change" : "view") what is in this folder. It’s in Finder now.")
+            body: "\(item.owner ?? "Someone") lets you \(item.role == .editor ? "view and change" : "view") what is in this folder. It’s in \(Here.files) now.")
     }
 
     static func stuck(_ count: Int, on server: String) -> Notice {
         Notice(
             kind: .stuck, server: server, title: count == 1 ? "1 item isn’t synced" : "\(count.formatted()) items aren’t synced",
-            body: "The server doesn’t have what changed on this Mac. Click to see why.")
+            body: "The server doesn’t have what changed on \(Here.device). Click to see why.")
     }
 
     static func conflict(_ copy: String, on server: String) -> Notice {
@@ -42,7 +42,7 @@ struct Notice: Equatable, Sendable {
     static func ended(_ server: String, isKept: Bool) -> Notice {
         Notice(
             kind: .ended, server: server, title: "Signed out by the server",
-            body: (isKept ? "Changes that weren’t sent are kept in a folder on this Mac. " : "") + "Click to sign in and get your files back.")
+            body: (isKept ? "Changes that weren’t sent are kept in a folder on \(Here.device). " : "") + "Click to sign in and get your files back.")
     }
 
     static func deletions(_ files: Int, since: Int64, until: Int64, on server: String) -> Notice {

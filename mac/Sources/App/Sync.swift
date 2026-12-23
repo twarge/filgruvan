@@ -1,8 +1,9 @@
-import AppKit
 import FileProvider
 import Observation
 import OSLog
+#if os(macOS)
 import ServiceManagement
+#endif
 
 /// One account and the connection to its server. `Servers` has them all; what
 /// happens to one is no matter to the others.
@@ -23,7 +24,7 @@ final class Sync: Identifiable {
             case .signedOut: "Not signed in"
             case .ended: "Signed out by the server"
             case .connecting: "Connecting…"
-            case .disabled: "Turned off in Finder"
+            case .disabled: "Turned off in \(Here.files)"
             case .connected: "Up to date"
             case .offline(let why): why
             }
@@ -151,12 +152,12 @@ final class Sync: Identifiable {
         (account, place) = (new, renamed)
     }
 
-    func signOut() async throws {
+    func signOut(mayLose: Bool = false) async throws {
         guard !isGone else { return }
         await stop()
         do {
             // First the files: once signed out, nothing more could be sent.
-            try await removeFiles()
+            try await removeFiles(mayLose: mayLose)
             try store.forget(account)
         } catch {
             // Still signed in, then, and the place comes back if it is gone.
@@ -174,9 +175,9 @@ final class Sync: Identifiable {
     /// Takes the account's files off this Mac. Changes that never reached the
     /// server are kept, in a folder that is then shown.
     @discardableResult
-    private func removeFiles() async throws -> Bool {
-        guard let kept = try await place.remove() else { return false }
-        NSWorkspace.shared.activateFileViewerSelecting([kept])
+    private func removeFiles(mayLose: Bool) async throws -> Bool {
+        guard let kept = try await place.remove(mayLose: mayLose) else { return false }
+        Here.reveal(kept)
         return true
     }
 
@@ -251,7 +252,8 @@ final class Sync: Identifiable {
         news.forget()
         var isKept = false
         do {
-            isKept = try await removeFiles()
+            // The files have to go, even if some of them can't be kept.
+            isKept = try await removeFiles(mayLose: true)
             try store.forget(account)
             clear()
         } catch {
@@ -305,7 +307,7 @@ final class Sync: Identifiable {
     @discardableResult
     func showInFinder(_ id: String) async -> Bool {
         guard let url = await place.url(of: .init(id)) else { return false }
-        NSWorkspace.shared.activateFileViewerSelecting([url])
+        Here.reveal(url)
         return true
     }
 
@@ -324,11 +326,16 @@ final class Sync: Identifiable {
     }
 
     func openInFinder() async {
+        #if os(iOS)
+        // Inside a place that is turned off, there is only an error to see.
+        if state == .disabled { return Here.openFiles() }
+        #endif
         guard let url = await place.url(of: .rootContainer) else { return }
-        NSWorkspace.shared.open(url)
+        Here.open(url)
     }
 }
 
+#if os(macOS)
 /// Without the app running, nobody tells the system about changes made
 /// elsewhere, so it is best opened at login.
 @MainActor @Observable
@@ -348,3 +355,4 @@ final class LoginItem {
         if on, status == .requiresApproval { problem = "Allow Filgruvan in System Settings › General › Login Items." }
     }
 }
+#endif

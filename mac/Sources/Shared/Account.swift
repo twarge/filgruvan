@@ -32,8 +32,10 @@ struct Account: Codable, Sendable, Equatable {
     var domain: NSFileProviderDomain {
         let domain = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier(id), displayName: name)
         domain.supportsSyncingTrash = true
+        #if os(macOS)
         domain.userInfo = [Self.owner: ownPlace]
         if #available(macOS 26, *) { domain.supportsStringSearchRequest = true }
+        #endif
         return domain
     }
 

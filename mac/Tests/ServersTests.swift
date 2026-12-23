@@ -79,7 +79,7 @@ final class MemoryStore: AccountStore {
             if let index = finder.known.firstIndex(where: { $0.id == id }) { finder.known[index] = place } else { finder.known.append(place) }
         }
 
-        func remove() async throws -> URL? {
+        func remove(mayLose: Bool) async throws -> URL? {
             try ask("remove")
             finder.known.removeAll { $0.id == id }
             return nil

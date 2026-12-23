@@ -102,8 +102,10 @@ final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
     var isUploaded: Bool { true }
 }
 
+#if os(macOS)
 @available(macOS 26, *)
 extension FileItem: NSFileProviderSearchResult {}
+#endif
 
 /// The two places that exist only on the Mac: the top, which lists the
 /// spaces, and the trash.
@@ -119,7 +121,14 @@ final class Container: NSObject, NSFileProviderItem, Sendable {
         itemIdentifier == .rootContainer ? .allowsReading : [.allowsReading, .allowsWriting]
     }
     /// Files come when they are opened, and may go when space runs low.
-    var contentPolicy: NSFileProviderContentPolicy { .downloadLazily }
+    var contentPolicy: NSFileProviderContentPolicy {
+        #if os(macOS)
+        .downloadLazily
+        #else
+        // The only one of these that iOS has.
+        .downloadLazilyAndEvictOnRemoteUpdate
+        #endif
+    }
     var userInfo: [AnyHashable: Any]? { ["share": "no", "others": "no"] }
     var itemVersion: NSFileProviderItemVersion {
         NSFileProviderItemVersion(contentVersion: Data("1".utf8), metadataVersion: Data("4".utf8))
