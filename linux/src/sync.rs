@@ -671,6 +671,7 @@ impl Engine {
                     self.forget(&view.synced_below(&id))?;
                     return Ok(Step::Stop);
                 }
+                Err(Error::Refused(r)) if r.code == "cycle" => return self.untangle(view, at),
                 item => item?,
             }
         } else {
@@ -684,6 +685,29 @@ impl Engine {
         records.note(now)?;
         records.learn(vec![item], &[], &[], None)?;
         Ok(Step::Done)
+    }
+
+    /// This went into a folder here that someone else moved into this one. The
+    /// server's order counts. So this leaves that folder, and then goes where
+    /// the server has it.
+    fn untangle(&mut self, view: &View, at: usize) -> Result<Step> {
+        let mut top = at;
+        while view.seen.nodes[top].parent != 0 {
+            top = view.seen.nodes[top].parent;
+            if view.is_moved(top) {
+                // The server hears of this one first.
+                self.again(self.work.settings.quiet);
+                return Ok(Step::Nothing);
+            }
+        }
+        let (node, space) = (&view.seen.nodes[at], &view.seen.nodes[top]);
+        let (Some(id), Some(parent)) = (node.id.clone(), space.id.clone()) else { return Ok(Step::Nothing) };
+        let was = &view.synced[&id];
+        let name = with_mark(&was.name, &id);
+        self.work.disk.rename(&node.path, &node.look, &space.path.join(&name))?;
+        // Without the name that the server has, it is one to be moved.
+        self.work.records().note(Synced { parent: Some(parent), name, served: String::new(), ..Synced::clone(was) })?;
+        Ok(Step::Stop)
     }
 
     async fn send_target(&mut self, view: &View, at: usize, item: &Item, was: &Synced) -> Result<Step> {

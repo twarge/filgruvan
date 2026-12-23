@@ -478,3 +478,24 @@ async fn links_lead_nowhere() {
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
     assert!(Path::new(&there.at("in").await.target.unwrap()).is_absolute());
 }
+
+/// Each goes into the other, on two sides at once. Neither may vanish.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_folders_that_go_into_each_other() {
+    let world = World::new().await;
+    let there = world.elsewhere("Ann").await;
+    let mut a = world.computer("Ann").await;
+    fs::create_dir_all(a.at("Red/deep")).unwrap();
+    fs::create_dir_all(a.at("Blue/deep")).unwrap();
+    a.write("Red/deep/red", "red");
+    a.write("Blue/deep/blue", "blue");
+    a.sync_well().await;
+    there.mv("Red", "Blue/deep/Red").await;
+    a.mv("Blue", "Red/deep/Blue");
+    a.write("Red/deep/new", "new");
+    a.sync_well().await;
+    let tree = there.tree().await;
+    assert_eq!(a.tree(), tree);
+    let expected = [("Blue/deep/blue", "blue"), ("Blue/deep/Red/deep/red", "red"), ("Blue/deep/Red/deep/new", "new")];
+    assert!(expected.iter().all(|(path, text)| tree.get(*path).is_some_and(|found| found == text)), "{tree:#?}");
+}

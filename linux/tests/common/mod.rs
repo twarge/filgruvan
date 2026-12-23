@@ -52,11 +52,12 @@ fn private(path: &Path, text: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
-fn configure(dir: &Path, issuer: &str) -> Config {
+fn configure(dir: &Path, issuer: &str, tls: bool) -> Config {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (scheme, files) = if tls { ("https", "[tls]\ncertificate = \"cert.pem\"\nkey = \"key.pem\"") } else { ("http", "") };
     let text = format!(
         r#"
-        public_url = "http://localhost:{port}"
+        public_url = "{scheme}://localhost:{port}"
         listen = "127.0.0.1:{port}"
         data = "data"
         storage = "nas"
@@ -68,6 +69,7 @@ fn configure(dir: &Path, issuer: &str) -> Config {
         client_secret_file = "secret"
         user_group = "users"
         admin_group = "admins"
+        {files}
         "#,
         idp::CLIENT
     );
@@ -75,7 +77,38 @@ fn configure(dir: &Path, issuer: &str) -> Config {
     Config::load(&dir.join("filgruvan.toml")).unwrap()
 }
 
+/// A certificate for `name` that vouches for itself.
+pub fn certify(dir: &Path, name: &str) {
+    use openssl::{asn1::Asn1Time, bn::BigNum, ec::*, hash::MessageDigest, nid::Nid, pkey::PKey, x509::*};
+    let key = PKey::from_ec_key(EcKey::generate(&EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap()).unwrap()).unwrap();
+    let mut subject = X509Name::builder().unwrap();
+    subject.append_entry_by_text("CN", name).unwrap();
+    let subject = subject.build();
+    let mut new = X509::builder().unwrap();
+    new.set_version(2).unwrap();
+    new.set_serial_number(&BigNum::from_u32(1).unwrap().to_asn1_integer().unwrap()).unwrap();
+    new.set_subject_name(&subject).unwrap();
+    new.set_issuer_name(&subject).unwrap();
+    new.set_pubkey(&key).unwrap();
+    new.set_not_before(&Asn1Time::days_from_now(0).unwrap()).unwrap();
+    new.set_not_after(&Asn1Time::days_from_now(1).unwrap()).unwrap();
+    let names = extension::SubjectAlternativeName::new().dns(name).build(&new.x509v3_context(None, None)).unwrap();
+    new.append_extension(names).unwrap();
+    new.sign(&key, MessageDigest::sha256()).unwrap();
+    fs::write(dir.join("cert.pem"), new.build().to_pem().unwrap()).unwrap();
+    private(&dir.join("key.pem"), &String::from_utf8(key.private_key_to_pem_pkcs8().unwrap()).unwrap());
+}
+
 async fn get(url: &str, cookie: &str) -> (HeaderMap, String) {
+    if url.starts_with("https:") {
+        let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new());
+        let client = client.build::<_, Full<Bytes>>(filer::crypto::Connector::new(true).unwrap());
+        let request = Request::builder().uri(url).header("cookie", cookie).body(Full::new(Bytes::new())).unwrap();
+        let answer = client.request(request).await.unwrap();
+        let headers = answer.headers().clone();
+        let body = answer.into_body().collect().await.unwrap().to_bytes();
+        return (headers, String::from_utf8_lossy(&body).into_owned());
+    }
     let url = Url::parse(&url.replacen("http://localhost", "http://127.0.0.1", 1)).unwrap();
     let stream = tokio::net::TcpStream::connect((url.host_str().unwrap(), url.port().unwrap())).await.unwrap();
     let (mut sender, connection) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.unwrap();
@@ -103,12 +136,20 @@ pub async fn visit(start: &str, who: &str) -> (HeaderMap, String) {
 
 impl World {
     pub async fn new() -> Self {
+        Self::with(None).await
+    }
+
+    /// With a name to certify, the server speaks TLS.
+    pub async fn with(certified: Option<&str>) -> Self {
         let people: &[(&str, &[&str])] = &[("Ann", &["users", "admins"]), ("Bob", &["users"])];
         let idp = idp::Idp::start(0, people).await;
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("nas")).unwrap();
         private(&dir.path().join("secret"), idp::SECRET);
-        let config = configure(dir.path(), &idp.issuer);
+        if let Some(name) = certified {
+            certify(dir.path(), name);
+        }
+        let config = configure(dir.path(), &idp.issuer, certified.is_some());
         // This makes the folders too.
         let lock = Lock::take(&config).unwrap();
         MasterKeys::generate().save(&config.master_key, false).unwrap();
@@ -118,7 +159,10 @@ impl World {
     }
 
     async fn start(dir: tempfile::TempDir, idp: Arc<idp::Idp>, config: Config, lock: Lock) -> Self {
-        let base = format!("http://{}", config.listen);
+        let base = match config.is_https() {
+            true => format!("https://localhost:{}", config.listen.port()),
+            false => format!("http://{}", config.listen),
+        };
         let app = app::start(config, lock).unwrap();
         let running = app.clone();
         tokio::spawn(async { serve::serve(running, std::future::pending()).await.unwrap() });
@@ -140,7 +184,7 @@ impl World {
         let dir = tempfile::tempdir().unwrap();
         let copied = std::process::Command::new("cp").arg("-R").arg(self.dir.path().join(".")).arg(dir.path()).status().unwrap();
         assert!(copied.success());
-        let config = configure(dir.path(), &self.idp.issuer);
+        let config = configure(dir.path(), &self.idp.issuer, false);
         for end in ["", "-wal", "-shm"] {
             _ = fs::remove_file(format!("{}{end}", config.database().display()));
         }

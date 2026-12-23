@@ -19,18 +19,20 @@ fn texts(tree: &BTreeMap<String, String>) -> BTreeSet<String> {
     tree.values().flat_map(|text| text.split_whitespace()).filter(|word| word.starts_with("text-")).map(str::to_owned).collect()
 }
 
-/// All texts here, also in packages.
-fn all_texts(computer: &Computer) -> BTreeSet<String> {
-    fn add(at: &std::path::Path, all: &mut BTreeSet<String>) {
+/// All texts here, also in packages, and how often each is there.
+fn all_texts(computer: &Computer) -> BTreeMap<String, usize> {
+    fn add(at: &std::path::Path, all: &mut BTreeMap<String, usize>) {
         for entry in fs::read_dir(at).into_iter().flatten().flatten() {
             if entry.file_type().unwrap().is_dir() {
                 add(&entry.path(), all);
             } else if let Ok(text) = fs::read_to_string(entry.path()) {
-                all.extend(text.split_whitespace().filter(|word| word.starts_with("text-")).map(str::to_owned));
+                for word in text.split_whitespace().filter(|word| word.starts_with("text-")) {
+                    *all.entry(word.to_owned()).or_default() += 1;
+                }
             }
         }
     }
-    let mut all = BTreeSet::new();
+    let mut all = BTreeMap::new();
     add(&computer.at(""), &mut all);
     all
 }
@@ -247,9 +249,12 @@ async fn chaos(seed: u64) {
             _ => {}
         }
         // What was here and isn't any more is gone because someone wanted it.
+        // The same goes for one of two, as what was moved elsewhere can be
+        // here twice for a while.
         let after = all_texts(computer);
-        living.retain(|text| after.contains(text) || !before.contains(text));
-        log.push(format!("{turn}: {who} {what}"));
+        living.retain(|text| after.get(text) >= before.get(text));
+        let gone: Vec<_> = tree.iter().filter(|(path, text)| text.starts_with("text-") && computer.tree().get(*path) != Some(text)).collect();
+        log.push(format!("{turn}: {who} {what} {}", if gone.is_empty() { String::new() } else { format!("instead of {gone:?}") }));
         // Sync now and then, and be stopped or cut off now and then.
         if dice.roll(3) == 0 {
             let who = dice.roll(2);
@@ -269,7 +274,7 @@ async fn chaos(seed: u64) {
     }
     agree(&mut computers, &log).await;
     let have = all_texts(&computers[0]);
-    let lost: Vec<_> = living.difference(&have).collect();
+    let lost: Vec<_> = living.iter().filter(|text| !have.contains_key(*text)).collect();
     assert!(lost.is_empty(), "seed {seed} lost {lost:?}\n{}\n{:#?}", log.join("\n"), computers[0].tree());
 }
 
