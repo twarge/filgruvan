@@ -210,6 +210,11 @@ deeper, and end the share in the same place.
 - **In Finder**, a shared folder has two people on its icon, and beside its name
   whose it is. Finder asks first when a move changes who can see something.
 
+The Mac says when someone shares a folder with you, a file stays unsynced, two
+people saved the same file at once, the server signed you out, or 500 or more
+files were deleted, with a button to put them back. These notifications never name
+a file. Turn them off in the account window.
+
 People and Pocket ID groups can be chosen once someone has signed in.
 Administrators can make more groups under *Groups*, and see or end every share
 under *Shared folders*. They see who shares what, but not the contents.

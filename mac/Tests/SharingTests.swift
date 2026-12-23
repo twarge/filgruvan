@@ -65,6 +65,39 @@ import Testing
         #expect(sharing.shares?.grants.isEmpty == true)
     }
 
+    /// Bob's app, from the notices that he gets.
+    @Test func bobHearsOfWhatConcernsHim() async throws {
+        let old = try await folder(.viewer).0
+        let conflicts = Conflicts(folder: .temporaryDirectory.appending(path: UUID().uuidString))
+        let notifier = FakeNotifier(), settings = UserDefaults(suiteName: "test.\(UUID().uuidString)")!
+        let store = MemoryStore()
+        try store.save(bob)
+        let servers = Servers(finder: FakeFinder([.init(id: bob.id, name: "x")]), store: store, notifier: notifier, settings: settings, conflicts: conflicts)
+        let key = "shares.\(bob.id)"
+        try await until("the app has looked") { settings.stringArray(forKey: key)?.contains(old.id) == true }
+        #expect(notifier.told.isEmpty, "what was there before is no news")
+
+        let (new, sharing) = try await folder(.editor)
+        try await until("told") { notifier.told.contains { $0.item == new.id } }
+        let notice = try #require(notifier.told.first { $0.item == new.id })
+        #expect(notice.kind == .shared && notice.title.contains(new.name) && notice.body.contains(ann.user.name) && notice.body.contains("change"))
+        #expect(!notifier.told.contains { $0.item == old.id })
+
+        // Ann saves a file that Bob changed too.
+        let file = try await anns.create(Live.item("a.txt", in: new.id), Data("one".utf8)).item
+        _ = try await anns.modify(file, from: file, .contents, Data("hers".utf8))
+        let place = Live.driver(bob, conflicts)
+        #expect(try await place.modify(file, from: file, .contents, Data("his".utf8)).fetch)
+        try await until("told of the copy") { notifier.told.contains { $0.kind == .conflict } }
+        let copy = try #require(notifier.told.first { $0.kind == .conflict }?.item)
+        #expect(try await bobs.fetch(copy).0 == Data("his".utf8))
+        #expect(!notifier.told.contains { "\($0.title) \($0.body)".contains("a.txt") }, "no names of files")
+
+        await sharing.set(person, nil)
+        try await until("taken back") { notifier.takenBack.contains(notice.id) }
+        for sync in servers.all { await sync.stop() }
+    }
+
     @Test func aRenameReachesBothAndMovesNothing() async throws {
         let (folder, _) = try await folder(.editor)
         let file = try await anns.create(Live.item("a.txt", in: folder.id), Data("x".utf8)).item

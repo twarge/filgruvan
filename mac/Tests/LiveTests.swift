@@ -525,7 +525,9 @@ enum Live {
     static let account = ProcessInfo.processInfo.environment["FILGRUVAN_ACCOUNT"]
         .flatMap { try? JSONDecoder().decode(Account.self, from: Data($0.utf8)) }
     static let driver = driver(account)
-    static func driver(_ account: Account?) -> FilesExtension { FilesExtension(account: { account }, temporaryFolder: { .temporaryDirectory }) }
+    static func driver(_ account: Account?, _ conflicts: Conflicts = Conflicts(folder: nil)) -> FilesExtension {
+        FilesExtension(account: { account }, temporaryFolder: { .temporaryDirectory }, conflicts: conflicts)
+    }
     static let fields: NSFileProviderItemFields = [
         .contents, .filename, .parentItemIdentifier, .creationDate, .contentModificationDate, .fileSystemFlags,
     ]

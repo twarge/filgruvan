@@ -9,6 +9,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
     private let account: @Sendable () -> Account?
     private let temporaryFolder: @Sendable () throws -> URL
     private let startOver: @Sendable () async -> Void
+    private let conflicts: Conflicts
 
     required convenience init(domain: NSFileProviderDomain) {
         let (place, manager) = (domain.identifier.rawValue, Handed(NSFileProviderManager(for: domain)))
@@ -29,9 +30,9 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
 
     init(
         account: @escaping @Sendable () -> Account?, temporaryFolder: @escaping @Sendable () throws -> URL,
-        startOver: @escaping @Sendable () async -> Void = {}
+        startOver: @escaping @Sendable () async -> Void = {}, conflicts: Conflicts = Conflicts()
     ) {
-        (self.account, self.temporaryFolder, self.startOver) = (account, temporaryFolder, startOver)
+        (self.account, self.temporaryFolder, self.startOver, self.conflicts) = (account, temporaryFolder, startOver, conflicts)
         super.init()
         removeLeftovers()
     }
@@ -399,6 +400,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             // If it's the item that has gone meanwhile, the next try saves it anew.
             throw try await missing(id, patch.parent, server, URLError(.badServerResponse))
         }
+        if let copy = done.conflictCopy, let account = account() { conflicts.add(.init(server: account.id, item: copy.id)) }
         return Outcome(item: FileItem(done.item), pending: pending, fetch: done.conflictCopy != nil)
     }
 

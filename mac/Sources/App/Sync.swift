@@ -61,13 +61,18 @@ final class Sync: Identifiable {
     private let store: any AccountStore
     private var listening: Task<Void, Never>?
     private let deletions = Deletions()
+    @ObservationIgnored private var news: News!
     private static let log = Logger(subsystem: "com.twarge.filgruvan", category: "sync")
 
     nonisolated let id: String
 
-    init(_ account: Account, finder: any Finder, store: any AccountStore) {
+    init(
+        _ account: Account, finder: any Finder, store: any AccountStore, notifier: (any Notifier)? = nil, settings: UserDefaults = .standard,
+        conflicts: Conflicts = Conflicts()
+    ) {
         (self.account, self.finder, self.store) = (account, finder, store)
         (id, place) = (account.id, finder.place(for: account))
+        news = News(notifier, settings: settings, conflicts: conflicts) { [weak self] in self?.account ?? account }
     }
 
     // MARK: Signing in and out
@@ -158,6 +163,7 @@ final class Sync: Identifiable {
             if state != .ended { start() }
             throw error
         }
+        news.forget()
         clear()
         // Without a connection, the session ends when it expires, or when
         // someone ends it on the web.
@@ -167,8 +173,11 @@ final class Sync: Identifiable {
 
     /// Takes the account's files off this Mac. Changes that never reached the
     /// server are kept, in a folder that is then shown.
-    private func removeFiles() async throws {
-        if let kept = try await place.remove() { NSWorkspace.shared.activateFileViewerSelecting([kept]) }
+    @discardableResult
+    private func removeFiles() async throws -> Bool {
+        guard let kept = try await place.remove() else { return false }
+        NSWorkspace.shared.activateFileViewerSelecting([kept])
+        return true
     }
 
     // MARK: Following the server
@@ -216,8 +225,11 @@ final class Sync: Identifiable {
         } catch {
             Self.log.error("The system wasn't told of a change: \(error)")
         }
-        deletions.look(account.server, named: account.fullName)
+        deletions.look(account.server, named: account.fullName) { [news, id] in
+            await news!.tell(.deletions($0, since: $1, until: $2, on: id))
+        }
         await lookAtPending()
+        await news.lookForShares()
     }
 
     /// Whether the user lets the system show these files.
@@ -236,14 +248,17 @@ final class Sync: Identifiable {
     private func end() async {
         state = .ended
         deletions.stop()
+        news.forget()
+        var isKept = false
         do {
-            try await removeFiles()
+            isKept = try await removeFiles()
             try store.forget(account)
             clear()
         } catch {
             // The account stays, so that this is tried again next time.
             Self.log.error("The files couldn't be removed: \(error)")
         }
+        await news.tell(.ended(id, isKept: isKept))
     }
 
     private func clear() {
@@ -270,6 +285,8 @@ final class Sync: Identifiable {
             guard state != .ended else { return }
             if found != pending { pending = found }
             pendingProblem = nil
+            news.look(at: pending.count(where: \.isStuck)) { [weak self] in self?.pending.count(where: \.isStuck) ?? 0 }
+            await news.lookForConflicts()
         } catch {
             guard state != .ended else { return }
             pendingProblem = error.localizedDescription
@@ -284,9 +301,26 @@ final class Sync: Identifiable {
 
     // MARK: Showing
 
-    func showInFinder(_ id: String) async {
-        guard let url = await place.url(of: .init(id)) else { return }
+    /// False if the system doesn't know it, at least not yet.
+    @discardableResult
+    func showInFinder(_ id: String) async -> Bool {
+        guard let url = await place.url(of: .init(id)) else { return false }
         NSWorkspace.shared.activateFileViewerSelecting([url])
+        return true
+    }
+
+    // MARK: Many deleted files
+
+    /// Puts back what was deleted in that time. If it can't be now, that is
+    /// said, with another chance.
+    func putBack(_ notice: Notice) async {
+        guard let since = notice.since, let until = notice.until else { return }
+        do {
+            try await account.server.undoDeletions(since: since, until: until)
+        } catch {
+            Self.log.error("The files couldn't be put back: \(error)")
+            await news.tell(.stillDeleted(notice))
+        }
     }
 
     func openInFinder() async {

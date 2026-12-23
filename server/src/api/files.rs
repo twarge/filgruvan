@@ -214,6 +214,8 @@ async fn empty_trash(State(app): State<App>, session: Session, client: Client) -
 #[derive(Deserialize)]
 struct SinceQuery {
     since: i64,
+    /// What was deleted later stays so.
+    until: Option<i64>,
 }
 
 /// How much someone has deleted lately, for a Mac to ask whether they meant to.
@@ -228,7 +230,7 @@ async fn undo_deletions(
 ) -> Result<Json<Value>> {
     let user = session.user.id.clone();
     let count = with_access(&app, &session, move |db, a| {
-        let count = model::undo_deletions(db, a, q.since)?;
+        let count = model::undo_deletions(db, a, q.since, q.until)?;
         db::audit(db, Some(&user), "restore", &format!("{count} items"), &client.0)?;
         Ok(count)
     });

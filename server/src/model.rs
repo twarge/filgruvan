@@ -506,9 +506,10 @@ pub fn deletions(db: &Connection, access: &Access, since: i64) -> Result<Deletio
     Ok(Deletions { files, now: now() })
 }
 
-/// Takes it all back. Where to, `update` decides.
-pub fn undo_deletions(db: &Connection, access: &Access, since: i64) -> Result<usize> {
-    let gone = deleted_since(db, access, since)?;
+/// Takes it all back, but for what went after `until`. Where to, `update` decides.
+pub fn undo_deletions(db: &Connection, access: &Access, since: i64, until: Option<i64>) -> Result<usize> {
+    let mut gone = deleted_since(db, access, since)?;
+    gone.retain(|item| until.is_none_or(|until| item.trashed.is_none_or(|at| at <= until)));
     let back = Patch { trashed: Some(false), ..Patch::default() };
     let mut done = 0;
     for item in gone {
@@ -2153,7 +2154,8 @@ mod tests {
         w.ann(|db, a| delete(db, a, &folder.id, None, None, false)).unwrap();
         assert_eq!(w.ann(|db, a| deletions(db, a, since)).unwrap().files, 4);
         assert_eq!(w.ann(|db, a| deletions(db, a, now())).unwrap().files, 0);
-        assert_eq!(w.ann(|db, a| undo_deletions(db, a, since)).unwrap(), 2);
+        assert_eq!(w.ann(|db, a| undo_deletions(db, a, since, Some(since))).unwrap(), 0, "all went later");
+        assert_eq!(w.ann(|db, a| undo_deletions(db, a, since, None)).unwrap(), 2);
         assert_eq!((w.names(&w.own), w.names(&inner.id).len()), (vec!["alone".to_owned(), "d".to_owned()], 3));
         assert!(w.names(&w.team).is_empty());
     }

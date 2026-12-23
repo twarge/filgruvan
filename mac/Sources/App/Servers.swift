@@ -16,12 +16,22 @@ final class Servers {
     private(set) var past: (server: String?, item: String?, turn: Int)?
     /// The folder that the sharing window is about.
     private(set) var toShare: (server: String?, item: String, turn: Int)?
+    /// A window that a notification asked for.
+    private(set) var toOpen: (window: String, turn: Int)?
     private let finder: any Finder
     private let store: any AccountStore
+    private let notifier: (any Notifier)?
+    private let settings: UserDefaults
+    private let conflicts: Conflicts
     private static let log = Logger(subsystem: "com.twarge.filgruvan", category: "servers")
 
-    init(finder: any Finder = SystemFinder(), store: any AccountStore = Keychain()) {
+    /// Without a `notifier`, nothing is told.
+    init(
+        finder: any Finder = SystemFinder(), store: any AccountStore = Keychain(), notifier: (any Notifier)? = nil,
+        settings: UserDefaults = .standard, conflicts: Conflicts = Conflicts()
+    ) {
         (self.finder, self.store) = (finder, store)
+        (self.notifier, self.settings, self.conflicts) = (notifier, settings, conflicts)
         load()
         Task { [weak self] in
             for await _ in NotificationCenter.default.notifications(named: .fileProviderDomainDidChange).map({ _ in () }) {
@@ -56,7 +66,7 @@ final class Servers {
     private func load() {
         do {
             let known = Set(all.map(\.id))
-            let new = try store.all().filter { !known.contains($0.id) }.map { Sync($0, finder: finder, store: store) }
+            let new = try store.all().filter { !known.contains($0.id) }.map(sync)
             problem = nil
             insert(new)
             new.forEach { $0.start() }
@@ -68,6 +78,10 @@ final class Servers {
                 if let self, self.problem != nil { self.load() }
             }
         }
+    }
+
+    private func sync(_ account: Account) -> Sync {
+        Sync(account, finder: finder, store: store, notifier: notifier, settings: settings, conflicts: conflicts)
     }
 
     private func insert(_ new: [Sync]) {
@@ -97,7 +111,7 @@ final class Servers {
             }
             let places = try await finder.places()
             let account = new.settled(among: all.map(\.account), places)
-            let sync = Sync(account, finder: finder, store: store)
+            let sync = sync(account)
             try await sync.begin()
             insert([sync])
             return true
@@ -153,6 +167,22 @@ final class Servers {
     }
 
     func showHistory(of item: String?, on server: String?) { past = (server, item, (past?.turn ?? 0) + 1) }
+
+    /// Someone clicked on it, maybe long after.
+    func answer(_ notice: Notice, putBack: Bool = false) async {
+        guard let sync = all.first(where: { $0.id == notice.server }) else { return open("account") }
+        switch notice.kind {
+        case .shared, .conflict:
+            if let item = notice.item, await !sync.showInFinder(item) { await sync.openInFinder() }
+        case .stuck: open("status")
+        case .ended: open("account")
+        case .deletions:
+            if !putBack, await !DeletionQuestion(files: notice.files ?? 0, server: sync.account.fullName).answer() { return }
+            await sync.putBack(notice)
+        }
+    }
+
+    private func open(_ window: String) { toOpen = (window, (toOpen?.turn ?? 0) + 1) }
 
     /// Where that folder is. None if this Mac isn't signed in there.
     var sharingOn: Sync? { active.first { $0.id == toShare?.server } }

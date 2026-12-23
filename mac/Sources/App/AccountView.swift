@@ -146,6 +146,7 @@ private struct AccountsView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
+            Section { NoticesRow() }
             if hasSilentWarnings {
                 Section {
                     LabeledContent("Finder’s warnings") {
@@ -193,6 +194,28 @@ private struct AccountsView: View {
             } catch {
                 problem = error.localizedDescription
             }
+        }
+    }
+}
+
+/// Whether to hear of things when no window is open.
+private struct NoticesRow: View {
+    @State private var isOn = SystemNotifier.isOn
+    @State private var isRefused = false
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Toggle("Notifications", isOn: $isOn)
+            .onChange(of: isOn) { SystemNotifier.isOn = isOn }
+            .task { if Bundle.main.bundleURL.pathExtension == "app" { isRefused = await SystemNotifier.isRefused() } }
+        if isOn, isRefused {
+            LabeledContent("macOS doesn’t let Filgruvan show any.") {
+                Button("Open Settings…") { openURL(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!) }
+            }
+        } else {
+            Text("When a folder is shared with you, or files need your attention.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
         }
     }
 }

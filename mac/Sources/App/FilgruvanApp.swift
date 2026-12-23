@@ -53,7 +53,12 @@ struct FilgruvanApp: App {
 /// Addresses come here, whether or not a window is open.
 @MainActor
 final class Delegate: NSObject, NSApplicationDelegate {
-    let servers = Servers()
+    private let notifier = SystemNotifier()
+    private(set) lazy var servers = Servers(notifier: notifier)
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        notifier.answered = { [servers] notice, answer in Task { await servers.answer(notice, putBack: answer == .putBack) } }
+    }
 
     func application(_ application: NSApplication, open urls: [URL]) { urls.forEach(servers.open) }
 }
@@ -71,6 +76,9 @@ private struct MenuBarLabel: View {
             }
             .onChange(of: servers.past?.turn, initial: true) {
                 if servers.past != nil { show("history", openWindow) }
+            }
+            .onChange(of: servers.toOpen?.turn, initial: true) {
+                if let window = servers.toOpen?.window { show(window, openWindow) }
             }
             .onChange(of: servers.toShare?.turn, initial: true) {
                 if servers.toShare != nil { show("share", openWindow) }
