@@ -63,12 +63,13 @@ The server looks at each request whether the maker may still share the item. So 
 | It goes in the trash, or a folder above it does | Rests. It works again when the item is put back |
 | It is moved to where the maker may not share, or the maker can only view the space now | Rests |
 | Pocket ID hasn't confirmed the maker for 90 days | Rests until they sign in |
+| Pocket ID refuses the maker, as when they are disabled or leave the group | Rests at once, until Pocket ID confirms them again |
 | Pocket ID says that the maker may not use Filgruvan any more | Ends |
 | The maker is removed here | Ends |
 | The item is deleted for good | Ends |
 | Its day is over | Stops. The maker can give it another end for 30 days, then it is forgotten |
 | Public links are switched off | All stop. They go on when it is switched on |
-| A backup is restored | All stop, as links that were turned off since would be back. An administrator looks at the list and switches them on |
+| A backup is restored | All stop, as links that were turned off since would be back. An administrator looks at the list and switches them on. Each rests until its maker has signed in again |
 
 What is put into a folder with a link is public from then on. The folder says *Public link* above its contents.
 

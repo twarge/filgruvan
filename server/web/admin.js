@@ -1,6 +1,6 @@
 // Managing the server, and one's own devices.
 
-import { api, ask, attempt, button, confirm, count, date, dialog, empty, h, icon, menu, meter, quiet, size, toast } from "./ui.js";
+import { api, ask, attempt, button, confirm, count, date, dialog, empty, h, icon, menu, meter, quiet, size, toast, whyNotOpened } from "./ui.js";
 import { glyph, keep, syncsKept } from "./files.js";
 import { go, loadSpaces, logoAddress, render, state, toggle } from "./app.js";
 import { face, roles, sort } from "./share.js";
@@ -8,6 +8,16 @@ import { face, roles, sort } from "./share.js";
 const GB = 1e9;
 const page = (title, actions, ...body) => ({ title, keep: true, body: h("div", {}, h("div", { className: "bar" }, toggle(), h("h1", { className: "grow" }, title), actions), body) });
 const status = (kind, text) => h("div", { className: `state ${kind}` }, icon(kind === "good" ? "check" : "alert"), h("span", {}, text));
+
+/** In place of any page for administrators or auditors, until they show their passkey. */
+export function closed() {
+  const reason = state.notOpened;
+  state.notOpened = null;
+  const what = state.me.user.is_admin ? ["Administration", "Managing Filgruvan needs your passkey, even while you are signed in."] : ["Activity", "Reading the activity needs your passkey, even while you are signed in."];
+  return page(what[0], null, reason && [whyNotOpened(reason), h("br")],
+    empty("Use your passkey to go on", `${what[1]} It then stays open in this browser for 10 minutes.`,
+      h("a", { className: "button main", href: `/auth/admin?return_to=${encodeURIComponent(location.pathname)}` }, "Use passkey")));
+}
 
 const LOGO = 1 << 20;
 
@@ -323,7 +333,7 @@ const keptTable = (kept) => h("table", {},
 
 /** What the audit log's names for things are here. See docs/audit.md. */
 const DONE = {
-  sign_in: "Signed in", sign_out: "Signed out", sign_in_refused: "Is in no group for this", sign_in_failed: "Sign-in failed", end_session: "Signed out a device", session_ended: "Session ended",
+  sign_in: "Signed in", open_administration: "Used their passkey", sign_out: "Signed out", sign_in_refused: "Is in no group for this", sign_in_failed: "Sign-in failed", end_session: "Signed out a device", session_ended: "Session ended",
   access_refused: "Was refused",
   upload: "Added", save: "Saved", conflict_copy: "Saved a copy beside it", copy: "Restored as a copy", create_folder: "Made a folder", create_link: "Made a link", change_link: "Changed a link",
   rename: "Renamed", move: "Moved", change_details: "Changed dates or tags", add_picture: "Added a small picture", download: "Downloaded", preview: "Looked at", trash: "Moved to trash", restore: "Put back",
@@ -401,9 +411,9 @@ export async function auditKeys() {
       await attempt(() => api("DELETE", `/api/audit/keys/${key.id}`)), render();
   };
   return page("Keys for the activity", [button("Back", () => go("/admin/activity")), button("New key", make, { icon: "plus", kind: "main" })],
-    h("p", { className: "soft" }, "A program with such a key can read all activity, and nothing else. A key stops working when whoever made it may not see the activity any more."), h("br"),
+    h("p", { className: "soft" }, "A program with such a key can read all activity, and nothing else. A key works only while Pocket ID vouches for whoever made it, and they may see the activity."), h("br"),
     keys.length > 0 && h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", { className: "w-small" }, "Made by"), h("th", { className: "w-date" }, "Last used"), h("th", { className: "w-date" }, "Works until"), h("th", { className: "act" }))),
-      h("tbody", {}, keys.map((key) => h("tr", {}, h("td", { title: key.name }, key.name), h("td", { className: "w-small soft" }, key.by), h("td", { className: "w-date soft" }, date(key.used)), h("td", { className: "w-date soft" }, date(key.expires)),
+      h("tbody", {}, keys.map((key) => h("tr", {}, h("td", { title: key.name }, key.name, " ", !key.works && h("span", { className: "tag red", title: "Pocket ID doesn’t vouch for whoever made it now, or they may not see the activity." }, "Not working")), h("td", { className: "w-small soft" }, key.by), h("td", { className: "w-date soft" }, date(key.used)), h("td", { className: "w-date soft" }, date(key.expires)),
         h("td", { className: "act" }, quiet(`Delete ${key.name}`, "trash", () => remove(key))))))));
 }
 

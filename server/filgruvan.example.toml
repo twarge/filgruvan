@@ -69,6 +69,11 @@ admin_group = "filgruvan-admins"
 # Members of this group can also read all activity, but get no other rights.
 # Administrators always can.
 # audit_group = "filgruvan-auditors"
+# Administrators show their passkey before they can manage anything, which is
+# then open to them for ten minutes. With true, they also show it before each
+# single action that does much harm in the wrong hands, such as removing
+# someone or changing who has access.
+# confirm_risky_actions = true
 
 # Optional retention settings, shown with their defaults.
 [retention]

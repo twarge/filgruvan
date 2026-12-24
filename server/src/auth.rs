@@ -5,6 +5,10 @@
 //! with it. Each hourly refresh applies group changes or ends the session
 //! if Pocket ID no longer authorises the user. There is no password fallback.
 
+mod administration;
+
+pub use administration::{SPOKEN_FOR, confirm, forget_old, vouched};
+
 use crate::{
     api::scim,
     app::{App, Inner},
@@ -53,6 +57,7 @@ pub fn routes() -> Router<App> {
         .route("/auth/device", get(device))
         .route("/auth/callback", get(callback))
         .route("/auth/device/token", post(device_token))
+        .route("/auth/admin", get(administration::open))
         .route("/auth/logout", post(logout))
         .route("/auth/backchannel-logout", post(backchannel_logout))
 }
@@ -108,6 +113,8 @@ enum Purpose {
     Web { return_to: String },
     /// With `show`, someone types the code in, as that computer has no browser.
     Device { name: String, challenge: String, state: String, show: bool },
+    /// Someone signed in, who opens administration in their browser.
+    Administer(administration::Opening),
 }
 
 /// A Mac's sign-in, done but not yet collected by the app.
@@ -144,6 +151,8 @@ struct Token {
     sid: Option<String>,
     sub: Option<String>,
     events: Option<serde_json::Map<String, serde_json::Value>>,
+    /// When the person last proved who they are, in seconds.
+    auth_time: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -253,6 +262,10 @@ impl Provider {
             .append_pair("nonce", &nonce)
             .append_pair("code_challenge", &B64.encode(sha256(verifier.as_bytes())))
             .append_pair("code_challenge_method", "S256");
+        if matches!(purpose, Purpose::Administer(_)) {
+            // Being signed in there isn't enough. The answer has to say when.
+            url.query_pairs_mut().append_pair("prompt", "login").append_pair("max_age", "0");
+        }
         remember(&self.flows, state.clone(), Flow { nonce, verifier, purpose });
         Ok((state, url.into()))
     }
@@ -409,10 +422,13 @@ struct LoginQuery {
 }
 
 async fn login(State(app): State<App>, Query(q): Query<LoginQuery>) -> Result<Response> {
-    // Only back to a page of this server's own.
-    let local = q.return_to.starts_with('/') && !q.return_to.starts_with("//") && !q.return_to.contains(['\\', '\n', '\r']);
-    let return_to = if local { q.return_to } else { "/".into() };
+    let return_to = if is_local(&q.return_to) { q.return_to } else { "/".into() };
     go(&app, Purpose::Web { return_to }).await
+}
+
+/// Whether it is a page of this server's own.
+fn is_local(page: &str) -> bool {
+    page.starts_with('/') && !page.starts_with("//") && !page.contains(['\\', '\n', '\r'])
 }
 
 #[derive(Deserialize)]
@@ -446,14 +462,16 @@ struct CallbackQuery {
 
 /// Back from the provider.
 async fn callback(State(app): State<App>, client: Client, headers: HeaderMap, Query(q): Query<CallbackQuery>) -> Response {
-    let mut stage = "not_begun_here";
-    match finish(&app, &client, &headers, q, &mut stage).await {
+    let (mut stage, mut back) = ("not_begun_here", None);
+    match finish(&app, &client, &headers, q, &mut stage, &mut back).await {
         Ok(response) => response,
         // This is a page someone is looking at, not an answer to a script.
         Err(e) => {
             let reason = match &e {
                 Error::Forbidden(_) => "no-access",
                 Error::Unavailable(_) => "unavailable",
+                _ if stage == "someone_else" => "someone-else",
+                _ if stage == "no_fresh_passkey" => "no-passkey",
                 _ => "failed",
             };
             // Whoever is in no group has an entry with their name already.
@@ -466,7 +484,10 @@ async fn callback(State(app): State<App>, client: Client, headers: HeaderMap, Qu
                 sign_in_failed(&app, &client.0, why, None).await;
             }
             _ = e.into_response(); // Logs it.
-            Redirect::to(&format!("/?sign-in={reason}")).into_response()
+            match back {
+                Some(page) => administration::not_opened(&page, reason),
+                None => Redirect::to(&format!("/?sign-in={reason}")).into_response(),
+            }
         }
     }
 }
@@ -480,9 +501,10 @@ async fn sign_in_failed(app: &App, address: &str, why: &'static str, user: Optio
     audit::repeated(app, format!("{address} sign-in {why}"), entry, None).await;
 }
 
-/// `stage` tells how far it got, in words for the audit log.
+/// `stage` tells how far it got, in words for the audit log, and `back` which
+/// page someone came from who is signed in already.
 async fn finish(
-    app: &App, client: &Client, headers: &HeaderMap, q: CallbackQuery, stage: &mut &'static str,
+    app: &App, client: &Client, headers: &HeaderMap, q: CallbackQuery, stage: &mut &'static str, back: &mut Option<String>,
 ) -> Result<Response> {
     let state = q.state.ok_or(Error::SignedOut)?;
     // The same browser that set out: nobody can hand someone else's sign-in
@@ -491,6 +513,9 @@ async fn finish(
         return Err(Error::SignedOut);
     }
     let flow = recall(&app.provider.flows, &state).ok_or(Error::SignedOut)?;
+    if let Purpose::Administer(opening) = &flow.purpose {
+        *back = Some(opening.return_to.clone());
+    }
     *stage = "refused_by_provider";
     if let Some(error) = q.error {
         return Err(Refusal::Refused(format!("the provider says {error}")).into());
@@ -520,12 +545,16 @@ async fn finish(
         let refused = refused.refused("not_in_group").with("who", &who).saying(who);
         let refuse = move |tx: &rusqlite::Transaction| {
             refused.save(tx)?;
+            administration::refuse(tx, "not_in_group", "subject = ?1", [&subject])?;
             let known = tx.query_row("SELECT id FROM users WHERE subject = ?1", [subject], |r| r.get::<_, String>(0));
             // Nor does what they made public go on without them.
             known.optional()?.map_or(Ok(()), |id| model::links::end_of(tx, &By::server(), &id, "not_in_group"))
         };
         app.db.run(refuse).await?;
         return Err(Error::Forbidden("You’re not in a group that may use Filgruvan."));
+    }
+    if let Purpose::Administer(opening) = &flow.purpose {
+        administration::check(app, headers, opening, &claims, token.auth_time, stage).await?;
     }
     let is_admin = app.provider.is_admin(&claims);
     let from = Origin::at(&address);
@@ -539,6 +568,11 @@ async fn finish(
             let session = cookie(app, "filgruvan-session", &secret, WEB_SESSION / 1000);
             let cookies = axum::response::AppendHeaders([(header::SET_COOKIE, clear), (header::SET_COOKIE, session)]);
             Ok((cookies, Redirect::to(&return_to)).into_response())
+        }
+        Purpose::Administer(opening) => {
+            let return_to = opening.return_to.clone();
+            administration::opened(app, opening, user, from, client.browser(headers)).await?;
+            Ok(([(header::SET_COOKIE, clear)], Redirect::to(&return_to)).into_response())
         }
         Purpose::Device { name, challenge, show: true, .. } => {
             let code = short_code();
@@ -601,6 +635,7 @@ fn save_user(db: &Connection, claims: Claims, is_admin: bool, from: Option<&Orig
     )?;
     // Pocket ID vouches for them, whatever it said over SCIM before.
     db.execute("UPDATE scim_people SET away = 0 WHERE subject = ?1 AND away", [&claims.sub])?;
+    db.execute("DELETE FROM refused WHERE user = ?1", [&id])?;
     scim::link_up(db)?;
     let has_space: bool = db.query_row("SELECT EXISTS (SELECT 1 FROM spaces WHERE owner = ?1)", [&id], |r| r.get(0))?;
     if !has_space {
@@ -705,6 +740,8 @@ struct LogoutForm {
 /// Pocket ID calls this when someone signs out of it, or is disabled. Their
 /// browsers are signed out at once. Their Macs are checked at once: signing
 /// out of a browser shouldn't take a Mac's files away, but being disabled must.
+/// Only then does it name no session. What they made rests from there on, until
+/// one of the Macs hears that they are still welcome, or they sign in.
 async fn backchannel_logout(State(app): State<App>, client: Client, Form(form): Form<LogoutForm>) -> StatusCode {
     const EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
     let meant = |token: &Token| {
@@ -729,6 +766,9 @@ async fn backchannel_logout(State(app): State<App>, client: Client, Form(form): 
                 OR (?1 IS NULL AND user = (SELECT id FROM users WHERE subject = ?2)))";
             let which = format!("kind = 'web' AND {affected}");
             end_sessions(tx, &by, Event::SessionEnded, Some("signed_out_of_provider"), &which, (&token.sid, &token.sub))?;
+            if token.sid.is_none() {
+                administration::refuse(tx, "signed_out_of_provider", "subject = ?1", [&token.sub])?;
+            }
             let mut devices = tx.prepare(
                 "SELECT s.id FROM sessions s JOIN users u ON u.id = s.user
                  WHERE s.kind = 'device' AND (s.provider_session = ?1 OR u.subject = ?2)",
@@ -808,10 +848,10 @@ async fn recheck(app: &App, session: &str) {
 async fn try_recheck(app: &App, session: &str) -> Result<()> {
     let id = session.to_owned();
     let row = app.db.run(move |tx| {
-        let query = "SELECT s.refresh_token, u.subject, u.id FROM sessions s JOIN users u ON u.id = s.user WHERE s.id = ?1";
-        Ok(tx.query_row(query, [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?)
+        let query = "SELECT s.refresh_token, u.subject, u.id, s.kind = 'device' FROM sessions s JOIN users u ON u.id = s.user WHERE s.id = ?1";
+        Ok(tx.query_row(query, [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?)
     });
-    let Some((Some(sealed), subject, user)): Option<(Option<Vec<u8>>, String, String)> = row.await? else {
+    let Some((Some(sealed), subject, user, is_device)): Option<(Option<Vec<u8>>, String, String, bool)> = row.await? else {
         return Ok(());
     };
     let token = app.token_key.open(session.as_bytes(), &sealed).map_err(|e| Error::Internal(e.to_string()))?;
@@ -821,12 +861,24 @@ async fn try_recheck(app: &App, session: &str) -> Result<()> {
         app.db.run(move |tx| {
             let which = "id = ?1 OR (?2 AND user = ?3)";
             end_sessions(tx, &By::server(), Event::SessionEnded, Some(reason), which, (session, whole_user, &user))?;
+            // A browser's grant also ends when they sign out at the provider. A
+            // device's only does if the provider turns them, or it, away.
+            if whole_user || (is_device && reason == "refused_by_provider") {
+                administration::refuse(tx, reason, "id = ?1", [&user])?;
+            }
             if whole_user { model::links::end_of(tx, &By::server(), &user, reason) } else { Ok(()) }
         })
     };
     let tokens = match app.provider.token(&[("grant_type", "refresh_token"), ("refresh_token", &token)]).await {
         Ok(tokens) => tokens,
-        Err(Refusal::Refused(_)) => return end("refused_by_provider", false).await,
+        Err(Refusal::Refused(_)) => {
+            end("refused_by_provider", false).await?;
+            if is_device {
+                // If it was only about this one, the others say so at once.
+                recheck_people(app, vec![subject]);
+            }
+            return Ok(());
+        }
         Err(away) => return Err(away.into()),
     };
     // The old token is spent: keep the new one before anything can go wrong.
@@ -864,6 +916,9 @@ pub struct Session {
     /// downloaded, and so isn't to hear of the one that others share.
     #[serde(skip)]
     pub keeps_apart: bool,
+    /// Until when administration is open here, if it is.
+    #[serde(skip)]
+    pub admin_until: Option<i64>,
     #[serde(skip)]
     pub from: Origin,
     #[serde(skip)]
@@ -891,11 +946,16 @@ impl Session {
                         };
                         let (id, kind): (String, String) = (r.get(0)?, r.get(1)?);
                         let from = Origin { via: Some(kind.clone()), client: r.get(8)?, session: Some(id.clone()), ..Origin::default() };
-                        let session = Session { id, kind, user, keeps_apart: false, from, trail: Trail::default() };
+                        let session = Session { id, kind, user, keeps_apart: false, admin_until: None, from, trail: Trail::default() };
                         Ok((session, r.get::<_, i64>(2)?))
                     })
                     .optional()?;
-                let (session, used) = found.ok_or(Error::SignedOut)?;
+                let Some((mut session, used)) = found else {
+                    let query = "SELECT EXISTS (SELECT 1 FROM before_restore WHERE token = ?1)";
+                    let was_restored = tx.prepare_cached(query)?.query_row([token], |r| r.get(0))?;
+                    return Err(if was_restored { Error::SignInAgain } else { Error::SignedOut });
+                };
+                session.admin_until = administration::open_until(tx, &session.id)?;
                 if now() - used > 5 * MINUTE {
                     tx.execute(
                         "UPDATE sessions SET used_at = ?2, expires_at = iif(kind = 'device', ?3, expires_at) WHERE id = ?1",
@@ -943,8 +1003,21 @@ impl Session {
         user.optional()?.ok_or(Error::SignedOut)
     }
 
+    /// Whether an administrator may go on, as of now. See `Admin`.
     pub fn admin(db: &Connection, id: &str) -> Result<()> {
-        if Self::user(db, id)?.is_admin { Ok(()) } else { Err(Error::Forbidden(ADMINS)) }
+        if !Self::user(db, id)?.is_admin {
+            return Err(Error::Forbidden(ADMINS));
+        }
+        administration::open_until(db, id)?.map(drop).ok_or(Error::AdminClosed)
+    }
+
+    /// For someone who may administer, or read the audit log: whether they can
+    /// do so here and now.
+    pub fn is_open(&self) -> Result<()> {
+        if self.kind != "web" {
+            return Err(Error::Forbidden(administration::ONLY_BROWSERS));
+        }
+        self.admin_until.map(drop).ok_or(Error::AdminClosed)
     }
 }
 
@@ -973,7 +1046,7 @@ impl OptionalFromRequestParts<App> for Session {
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Option<Self>> {
         match <Self as FromRequestParts<App>>::from_request_parts(parts, app).await {
-            Err(Error::SignedOut) => Ok(None),
+            Err(Error::SignedOut | Error::SignInAgain) => Ok(None),
             other => other.map(Some),
         }
     }
@@ -981,7 +1054,8 @@ impl OptionalFromRequestParts<App> for Session {
 
 const ADMINS: &str = "That’s for administrators.";
 
-/// An administrator's request.
+/// An administrator's request, from a browser where they showed their passkey
+/// a few minutes ago.
 pub struct Admin(pub Session);
 
 impl FromRequestParts<App> for Admin {
@@ -989,7 +1063,11 @@ impl FromRequestParts<App> for Admin {
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self> {
         let session = <Session as FromRequestParts<App>>::from_request_parts(parts, app).await?;
-        if session.user.is_admin { Ok(Self(session)) } else { Err(Error::Forbidden(ADMINS)) }
+        if !session.user.is_admin {
+            return Err(Error::Forbidden(ADMINS));
+        }
+        session.is_open()?;
+        Ok(Self(session))
     }
 }
 

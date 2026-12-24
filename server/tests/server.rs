@@ -151,8 +151,14 @@ impl World {
 
     /// Goes to Pocket ID as `who` and back, up to our callback.
     async fn visit(&self, start: &str, who: &str) -> Answer {
-        let begun = send("GET", &format!("{}{start}", self.base), &[], "").await;
+        self.visit_with("", start, who).await
+    }
+
+    /// The same, in a browser that has this cookie.
+    async fn visit_with(&self, cookie: &str, start: &str, who: &str) -> Answer {
+        let begun = send("GET", &format!("{}{start}", self.base), &[("cookie", cookie)], "").await;
         let flow = begun.cookie("filgruvan-flow").unwrap();
+        let flow = if cookie.is_empty() { flow } else { format!("{flow}; {cookie}") };
         let back = send("GET", &format!("{}&as={who}", begun.location()), &[], "").await.location();
         let back = back.replace("localhost", "127.0.0.1");
         send("GET", &back, &[("cookie", &flow)], "").await
@@ -162,6 +168,13 @@ impl World {
         let answer = self.visit("/auth/login?return_to=/files", who).await;
         assert_eq!(answer.location(), "/files");
         Person { world: self, credential: ("cookie", answer.cookie("filgruvan-session").unwrap()) }
+    }
+
+    /// The same, with administration open.
+    async fn administrator(&self, who: &str) -> Person<'_> {
+        let person = self.browser(who).await;
+        assert_eq!(person.opens("return_to=/admin", who).await, "/admin");
+        person
     }
 
     async fn mac(&self, who: &str) -> Person<'_> {
@@ -191,7 +204,7 @@ impl World {
 
     /// The code of a link for a new cache.
     async fn cache_code(&self, name: &str) -> String {
-        let made = self.browser("ann").await.call("POST", "/api/admin/caches", json!({ "name": name })).await.ok();
+        let made = self.administrator("ann").await.call("POST", "/api/admin/caches", json!({ "name": name })).await.ok();
         cache::link(made["link"].as_str().unwrap()).unwrap().1
     }
 
@@ -227,6 +240,10 @@ impl Person<'_> {
     }
     async fn get(&self, path: &str) -> Answer {
         self.raw("GET", path, &[], "").await
+    }
+    /// Goes for the passkey of `who`. Returns the page it leads back to.
+    async fn opens(&self, query: &str, who: &str) -> String {
+        self.world.visit_with(&self.credential.1, &format!("/auth/admin?{query}"), who).await.location()
     }
     async fn call(&self, method: &str, path: &str, body: Value) -> Answer {
         self.raw(method, path, &[("content-type", "application/json")], body.to_string()).await
@@ -295,7 +312,7 @@ impl Office {
 
     /// Waits until the server has heard that it is there.
     async fn is_known(&self) {
-        let ann = self.world.browser("ann").await;
+        let ann = self.world.administrator("ann").await;
         for _ in 0..200 {
             if !ann.get("/api/me").await.ok()["cache"].is_null() {
                 return;
@@ -372,7 +389,7 @@ async fn an_office_gets_a_file_from_its_cache() {
         assert_eq!(office.kept(), 3);
         assert_eq!(told[0]["address"], format!("http://{}/", office.settings.listen));
         assert_eq!(ann.get("/api/me").await.ok()["cache"]["address"], told[0]["address"]);
-        let log = log(&office.world.browser("ann").await, "type=download").await;
+        let log = log(&office.world.administrator("ann").await, "type=download").await;
         assert_eq!(log.iter().filter(|e| e["details"]["through"] == "Office").count(), 12, "{log:?}");
 
         // Nothing without a ticket, or past the end. What is kept is not readable.
@@ -460,7 +477,7 @@ async fn a_cache_gets_only_what_devices_asked_it_for() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cache_joins_with_a_link_and_can_be_removed() {
     let w = World::new().await;
-    let (ann, bob) = (w.browser("ann").await, w.browser("bob").await);
+    let (ann, bob) = (w.administrator("ann").await, w.browser("bob").await);
     let new = |name: &str| json!({ "name": name });
     assert_eq!(bob.call("POST", "/api/admin/caches", new("Mine")).await.status, 403);
     assert_eq!(bob.get("/api/admin/caches").await.status, 403);
@@ -573,7 +590,7 @@ async fn a_file_says_what_it_is_made_of() {
     assert_eq!(bob.get(&path).await.status, 404);
     // The list and the pieces fetched after it are one entry.
     ann.raw("GET", &format!("/api/items/{id}/content"), &[("range", "bytes=0-9")], "").await;
-    let log = log(&w.browser("ann").await, "type=download").await;
+    let log = log(&w.administrator("ann").await, "type=download").await;
     assert_eq!(log.iter().map(|e| e["details"]["part"].clone()).collect::<Vec<_>>(), [json!("changes"), Value::Null], "{log:?}");
 
     // Also of a file in a package. The package as such has none.
@@ -622,7 +639,7 @@ async fn signing_in_is_only_through_the_provider() {
         let answer = send("GET", &format!("{}{path}", w.base), &[], "").await;
         assert_eq!((answer.status, answer.code()), (401, "signed_out".into()), "{path}");
     }
-    let ann = w.browser("ann").await;
+    let ann = w.administrator("ann").await;
     let me = ann.get("/api/me").await.ok();
     assert_eq!((&me["user"]["name"], &me["user"]["is_admin"]), (&json!("Ann"), &json!(true)));
     let bob = w.mac("bob").await;
@@ -686,7 +703,7 @@ async fn a_code_can_be_typed_in() {
 #[tokio::test(flavor = "multi_thread")]
 async fn another_site_cannot_use_a_browsers_cookie() {
     let w = World::new().await;
-    let ann = w.browser("ann").await;
+    let ann = w.administrator("ann").await;
     let own = ann.space("My Files").await;
     let body = json!({ "parent": own, "name": "x" }).to_string();
     let headers = [("cookie", ann.credential.1.as_str()), ("content-type", "application/json")];
@@ -1047,7 +1064,7 @@ async fn uploads_are_checked_and_can_be_resumed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sharing_reaches_group_members_and_ends_when_taken_away() {
     let w = World::new().await;
-    let (ann, bob) = (w.browser("ann").await, w.mac("bob").await);
+    let (ann, bob) = (w.administrator("ann").await, w.mac("bob").await);
     let start = bob.get("/api/changes").await.ok()["cursor"].as_str().unwrap().to_owned();
     let members = json!([
         { "kind": "group", "principal": "users", "role": "viewer" },
@@ -1072,7 +1089,7 @@ async fn sharing_reaches_group_members_and_ends_when_taken_away() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_administrator_manages_without_reading() {
     let w = World::new().await;
-    let (ann, bob) = (w.browser("ann").await, w.mac("bob").await);
+    let (ann, bob) = (w.administrator("ann").await, w.mac("bob").await);
     let own = bob.space("My Files").await;
     let secret = bob.put(&own, "secret.txt", b"private").await;
     assert_eq!(ann.get(&format!("/api/items/{secret}")).await.status, 404);
@@ -1100,7 +1117,7 @@ async fn an_administrator_manages_without_reading() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_logo_of_ones_own() {
     let w = World::new().await;
-    let (ann, bob) = (w.browser("ann").await, w.mac("bob").await);
+    let (ann, bob) = (w.administrator("ann").await, w.mac("bob").await);
     let logo = async |who: &Person<'_>| who.get("/api/me").await.ok()["logo"].clone();
     assert_eq!(logo(&bob).await, json!({ "light": null, "dark": null }));
     assert_eq!(bob.get("/api/logo/light").await.status, 404);
@@ -1225,7 +1242,8 @@ async fn files_are_found_by_what_they_say() {
         }
         panic!("“{asked}” isn't found {many} times");
     };
-    let waiting = async || ann.get("/api/admin/overview").await.ok()["texts"].clone();
+    let admin = w.administrator("ann").await;
+    let waiting = async || admin.get("/api/admin/overview").await.ok()["texts"].clone();
 
     // Plain text needs no reader, and data never counts.
     let file = ann.put(&own, "Contract.RTF", br"{\rtf1 The merger with Nordvik closes in May.}").await;
@@ -1343,7 +1361,7 @@ fn routes(files: &[&str]) -> std::collections::BTreeSet<String> {
 async fn a_server_can_let_viewers_see_the_past() {
     for past in [false, true] {
         let w = World::with(|config| config.viewers_see_past = past).await;
-        let (ann, cat) = (w.browser("ann").await, w.browser("cat").await);
+        let (ann, cat) = (w.administrator("ann").await, w.browser("cat").await);
         let own = ann.space("My Files").await;
         let made = ann.call("POST", "/api/folders", json!({ "parent": own, "name": "Plans" })).await.ok();
         let plans = made["id"].as_str().unwrap();
@@ -1385,7 +1403,7 @@ async fn each_route_asks_who_may() {
     // Bob's folder. Ann is an administrator, whom that gives no access; Dan has
     // none either, Cat may view and Eve change.
     w.idp.people.lock().unwrap().get_mut("eve").unwrap().groups = vec!["users".into()];
-    let (admin, owner, viewer) = (w.browser("ann").await, w.mac("bob").await, w.browser("cat").await);
+    let (admin, owner, viewer) = (w.administrator("ann").await, w.mac("bob").await, w.browser("cat").await);
     let (outsider, editor) = (w.browser("dan").await, w.mac("eve").await);
     let own = owner.space("My Files").await;
     let folder = async |parent: &str, name: &str| {
@@ -1573,14 +1591,15 @@ async fn each_route_asks_who_may() {
 async fn a_slow_request_gains_nothing() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let w = World::new().await;
-    let (ann, cat) = (w.mac("ann").await, w.mac("cat").await);
+    let (ann, cat) = (w.administrator("ann").await, w.mac("cat").await);
     let own = cat.space("My Files").await;
     let slow = async |who: &Person<'_>, path: &str, body: Value, meanwhile: &'static str| {
         let body = body.to_string();
         let mut stream = tokio::net::TcpStream::connect(w.app.config.listen).await.unwrap();
         let head = format!(
-            "POST {path} HTTP/1.1\r\nhost: x\r\nauthorization: {}\r\ncontent-type: application/json\r\n\
+            "POST {path} HTTP/1.1\r\nhost: x\r\nx-filgruvan: 1\r\n{}: {}\r\ncontent-type: application/json\r\n\
              content-length: {}\r\nconnection: close\r\n\r\n",
+            who.credential.0,
             who.credential.1,
             body.len()
         );
@@ -1603,6 +1622,9 @@ async fn a_slow_request_gains_nothing() {
     let ended = "DELETE FROM sessions WHERE user = (SELECT id FROM users WHERE name = 'Cat')";
     assert_eq!(slow(&cat, "/api/folders", folder(&own), ended).await, 401);
     let group = json!({ "name": "Late", "members": [] });
+    let closed = "DELETE FROM opened";
+    assert_eq!(slow(&ann, "/api/admin/groups", group.clone(), closed).await, 403);
+    assert_eq!(ann.opens("return_to=/admin", "ann").await, "/admin");
     let demoted = "UPDATE users SET is_admin = 0 WHERE name = 'Ann'";
     assert_eq!(slow(&ann, "/api/admin/groups", group, demoted).await, 403);
 }
@@ -1610,7 +1632,7 @@ async fn a_slow_request_gains_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn only_administrators_manage() {
     let w = World::new().await;
-    let (ann, bob) = (w.browser("ann").await, w.mac("bob").await);
+    let (ann, bob) = (w.administrator("ann").await, w.mac("bob").await);
     let own = bob.space("My Files").await;
     let folder = bob.call("POST", "/api/folders", json!({ "parent": own, "name": "Plans" })).await.ok()["id"].as_str().unwrap().to_owned();
     let all = routes(&[
@@ -1671,7 +1693,7 @@ async fn only_administrators_manage() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shared_folder_follows_people_and_groups() {
     let w = World::new().await;
-    let (ann, bob, cat) = (w.browser("ann").await, w.mac("bob").await, w.mac("cat").await);
+    let (ann, bob, cat) = (w.administrator("ann").await, w.mac("bob").await, w.mac("cat").await);
     let own = bob.space("My Files").await;
     let folder = bob.call("POST", "/api/folders", json!({ "parent": own, "name": "Plans" })).await.ok()["id"].as_str().unwrap().to_owned();
     let file = bob.put(&folder, "a.txt", b"one").await;
@@ -1709,7 +1731,7 @@ async fn a_shared_folder_follows_people_and_groups() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_past_can_be_seen_and_brought_back() {
     let w = World::new().await;
-    let ann = w.browser("ann").await;
+    let ann = w.administrator("ann").await;
     let own = ann.space("My Files").await;
     let folder = ann.call("POST", "/api/folders", json!({ "parent": own, "name": "d" })).await.ok();
     let folder = folder["id"].as_str().unwrap();
@@ -1746,7 +1768,7 @@ async fn the_past_can_be_seen_and_brought_back() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_missing_nas_is_a_pause_not_a_loss() {
     let w = World::new().await;
-    let ann = w.browser("ann").await;
+    let ann = w.administrator("ann").await;
     let own = ann.space("My Files").await;
     let id = ann.put(&own, "f", b"here").await;
     let (nas, away) = (w.dir.path().join("nas"), w.dir.path().join("away"));
@@ -1771,7 +1793,7 @@ async fn a_missing_nas_is_a_pause_not_a_loss() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_backup_and_the_key_are_enough_to_start_again() {
     let w = World::new().await;
-    let ann = w.browser("ann").await;
+    let ann = w.administrator("ann").await;
     let own = ann.space("My Files").await;
     let id = ann.put(&own, "kept.txt", b"kept").await;
     let cursor = ann.get("/api/changes").await.ok()["cursor"].as_str().unwrap().to_owned();
@@ -2029,7 +2051,7 @@ async fn log(who: &Person<'_>, query: &str) -> Vec<Value> {
 async fn the_audit_log_is_for_auditors() {
     // Cat is in this group, and no administrator.
     let w = World::with(|config| config.sign_in.audit_group = Some("design".into())).await;
-    let (ann, bob, cat) = (w.browser("ann").await, w.mac("bob").await, w.browser("cat").await);
+    let (ann, bob, cat) = (w.administrator("ann").await, w.mac("bob").await, w.administrator("cat").await);
     let me = async |who: &Person<'_>| who.get("/api/me").await.ok()["reads_audit"].clone();
     assert_eq!((me(&ann).await, me(&bob).await, me(&cat).await), (json!(true), json!(false), json!(true)));
     for route in routes(&[include_str!("../src/api/audit.rs")]) {
@@ -2093,7 +2115,7 @@ async fn the_audit_log_is_for_auditors() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wrong_question_to_the_audit_log_is_no_empty_answer() {
     let w = World::new().await;
-    let ann = w.browser("ann").await;
+    let ann = w.administrator("ann").await;
     for wrong in ["type=sign_ins", "category=sign_in", "type=share&category=files", "result=ok", "since=yesterday", "typ=share", "limit=-1"] {
         assert_eq!(ann.get(&format!("/api/audit/events?{wrong}")).await.status, 400, "{wrong}");
     }
@@ -2117,7 +2139,7 @@ async fn a_wrong_question_to_the_audit_log_is_no_empty_answer() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_audit_log_tells_who_did_what() {
     let w = World::new().await;
-    let (ann, bob, cat) = (w.browser("ann").await, w.mac("bob").await, w.browser("cat").await);
+    let (ann, bob, cat) = (w.administrator("ann").await, w.mac("bob").await, w.browser("cat").await);
     let own = bob.space("My Files").await;
     let folder = async |name: &str| bob.call("POST", "/api/folders", json!({ "parent": own, "name": name })).await.ok()["id"].as_str().unwrap().to_owned();
     let (plans, other) = (folder("Plans").await, folder("Other").await);
@@ -2200,7 +2222,7 @@ async fn the_audit_log_tells_who_did_what() {
 #[tokio::test(flavor = "multi_thread")]
 async fn failed_sign_ins_are_in_the_audit_log() {
     let w = World::new().await;
-    let ann = w.browser("ann").await;
+    let ann = w.administrator("ann").await;
     for _ in 0..4 {
         send("GET", &format!("{}/auth/callback?code=x&state=y", w.base), &[], "").await;
         w.post("/auth/device/token", &json!({ "code": "x", "verifier": "a guess" })).await;
@@ -2230,7 +2252,7 @@ async fn an_auditor_misses_nothing_while_others_write() {
     const WRITERS: usize = 6;
     const EACH: usize = 20;
     let w = World::new().await;
-    let (ann, bob) = (w.browser("ann").await, w.mac("bob").await);
+    let (ann, bob) = (w.administrator("ann").await, w.mac("bob").await);
     let own = bob.space("My Files").await;
     let mut cursor = ann.get("/api/audit/events?cursor=now").await.ok()["cursor"].as_str().unwrap().to_owned();
     let mut writers = tokio::task::JoinSet::new();
@@ -2320,4 +2342,311 @@ fn the_audit_guide_has_every_route() {
     assert!(all.len() > 50);
     let missing: Vec<_> = all.iter().filter(|route| !guide.contains(&format!("`{route}`"))).collect();
     assert!(missing.is_empty(), "docs/audit.md doesn't say what is recorded of {missing:?}");
+}
+
+// MARK: - Administration
+
+fn rules(on: bool, password: bool, days: Option<u32>) -> Value {
+    json!({ "on": on, "password": password, "days": days })
+}
+
+async fn id_of(admin: &Person<'_>, name: &str) -> String {
+    let users = admin.get("/api/admin/users").await.ok();
+    users.as_array().unwrap().iter().find(|u| u["name"] == name).unwrap()["id"].as_str().unwrap().to_owned()
+}
+
+/// A Mac's sign-in lasts for months. Whoever has its token gets no further than
+/// the files.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_browser_with_a_fresh_passkey_administers() {
+    let w = World::new().await;
+    let (mac, web, cat) = (w.mac("ann").await, w.browser("ann").await, w.mac("cat").await);
+    let all = routes(&[
+        include_str!("../src/api/admin.rs"), include_str!("../src/api/caches.rs"), include_str!("../src/api/logo.rs"),
+        include_str!("../src/api/scim.rs"), include_str!("../src/api/links.rs"), include_str!("../src/api/audit.rs"),
+    ]);
+    let all: Vec<_> = all.into_iter().filter(|route| route.starts_with("/api/admin/") || route.starts_with("/api/audit/")).collect();
+    assert!(all.len() > 20);
+    for route in &all {
+        let path = route.replace("{theme}", "light").replace("{id}", "x").replace("{folder}", "x") + "?kind=user&principal=x";
+        for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+            for (who, code) in [(&mac, "forbidden"), (&web, "admin_closed")] {
+                let answer = who.call(method, &path, json!({ "name": "x", "members": [] })).await;
+                assert!(answer.status == 405 || (answer.status == 403 && answer.code() == code), "{method} {route}: {}", answer.status);
+            }
+        }
+    }
+    let me = async |who: &Person<'_>| who.get("/api/me").await.ok()["admin_for"].clone();
+    assert_eq!((me(&mac).await, me(&web).await), (Value::Null, Value::Null));
+    // Others' devices are for administrators. One's own never need a passkey.
+    let ended = async |who: &Person<'_>, of: &Person<'_>| who.call("DELETE", &format!("/api/sessions/{}", of.get("/api/me").await.ok()["session"].as_str().unwrap()), json!({})).await.status;
+    assert_eq!((ended(&mac, &cat).await, ended(&web, &cat).await, ended(&cat, &web).await), (403, 403, 404));
+
+    // It opens for a while, for this browser.
+    assert_eq!(web.opens("return_to=/admin/people", "ann").await, "/admin/people");
+    assert!((9 * 60_000..=600_000).contains(&me(&web).await.as_i64().unwrap()));
+    assert_eq!((web.get("/api/admin/users").await.status, mac.get("/api/admin/users").await.status), (200, 403));
+    assert_eq!(w.browser("ann").await.get("/api/admin/users").await.code(), "admin_closed", "not in another");
+    assert_eq!(ended(&web, &cat).await, 200);
+    let entry = log(&web, "type=open_administration").await.remove(0);
+    assert_eq!((&entry["actor"]["name"], &entry["from"]["via"]), (&json!("Ann"), &json!("web")));
+    w.app.db.run(|tx| Ok(tx.execute("UPDATE opened SET until = until - 600000", ())?)).await.unwrap();
+    assert_eq!(web.get("/api/admin/users").await.code(), "admin_closed");
+
+    // Someone who may not, and a device, aren't even sent there.
+    let bob = w.browser("bob").await;
+    assert_eq!((bob.get("/auth/admin").await.status, mac.get("/auth/admin").await.status), (403, 403));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passkey_that_is_old_or_someone_elses_opens_nothing() {
+    let w = World::new().await;
+    let web = w.browser("ann").await;
+    let closed = async || assert_eq!(web.get("/api/admin/users").await.code(), "admin_closed");
+    // Being signed in there, or a provider that doesn't say when.
+    for passkey in [Some(3600), Some(200), Some(-3600), None] {
+        *w.idp.passkey.lock().unwrap() = passkey;
+        assert_eq!(web.opens("return_to=/admin?a=b", "ann").await, "/admin?a=b&not-opened=no-passkey", "{passkey:?}");
+        closed().await;
+    }
+    *w.idp.passkey.lock().unwrap() = Some(0);
+    assert_eq!(web.opens("return_to=/admin", "bob").await, "/admin?not-opened=someone-else");
+    closed().await;
+    assert_eq!(web.opens("return_to=/admin", "eve").await, "/admin?not-opened=no-access");
+    closed().await;
+    // Only to pages here.
+    assert_eq!(web.opens("return_to=//evil.example", "bob").await, "/admin?not-opened=someone-else");
+    // In a browser where that session is not.
+    let begun = web.get("/auth/admin?return_to=/admin").await;
+    let back = send("GET", &format!("{}&as=ann", begun.location()), &[], "").await.location().replace("localhost", "127.0.0.1");
+    let other = w.browser("ann").await;
+    let cookies = format!("{}; {}", begun.cookie("filgruvan-flow").unwrap(), other.credential.1);
+    assert_eq!(send("GET", &back, &[("cookie", &cookies)], "").await.location(), "/admin?not-opened=failed");
+    closed().await;
+    assert_eq!(other.get("/api/admin/users").await.code(), "admin_closed");
+    // Nor once they are no administrator any more.
+    w.idp.people.lock().unwrap().get_mut("ann").unwrap().groups = vec!["users".into()];
+    assert_eq!(web.opens("return_to=/admin", "ann").await, "/admin?not-opened=no-access");
+    assert_eq!(web.get("/api/admin/users").await.code(), "forbidden");
+}
+
+/// Without the provider nobody can show a passkey.
+#[tokio::test(flavor = "multi_thread")]
+async fn administration_stays_closed_without_the_provider() {
+    let w = World::with(|config| {
+        config.sign_in.issuer = "http://127.0.0.1:9".into();
+    }).await;
+    let made = "INSERT INTO users VALUES ('u', 'ann', 'Ann', '', '[\"admins\"]', 1, ?1, ?1)";
+    let at = db_now();
+    w.app.db.run(move |tx| {
+        tx.execute(made, [at])?;
+        let token = sha256(b"hers");
+        Ok(tx.execute("INSERT INTO sessions VALUES ('s', ?1, 'u', 'web', 'Safari', ?2, ?2, ?3, NULL, NULL, ?2)", (token, at, at + 3_600_000))?)
+    }).await.unwrap();
+    let web = Person { world: &w, credential: ("cookie", "filgruvan-session=hers".into()) };
+    assert_eq!(web.get("/auth/admin?return_to=/admin").await.location(), "/admin?not-opened=unavailable");
+    assert_eq!(web.get("/api/admin/users").await.code(), "admin_closed");
+}
+
+fn db_now() -> i64 {
+    filgruvan::db::now()
+}
+
+/// If a server wants it, each action that could do much harm needs a passkey of
+/// its own, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn risky_actions_can_each_need_a_passkey() {
+    let w = World::with(|config| config.sign_in.confirm_risky_actions = true).await;
+    let (ann, bob) = (w.administrator("ann").await, w.mac("bob").await);
+    let bobs = id_of(&ann, "Bob").await;
+    let made = async |path: &str, body: Value| ann.call("POST", path, body).await.ok()["id"].as_str().unwrap().to_owned();
+    // These do no harm, or less than before.
+    let space = made("/api/admin/spaces", json!({ "name": "Team", "members": [] })).await;
+    let group = made("/api/admin/groups", json!({ "name": "Nobody", "members": [] })).await;
+    ann.call("PATCH", &format!("/api/admin/spaces/{space}"), json!({ "name": "All" })).await.ok();
+    ann.call("PUT", &format!("/api/admin/groups/{group}"), json!({ "name": "Us", "members": [] })).await.ok();
+    ann.call("PUT", "/api/admin/public-links/rules", rules(false, true, Some(7))).await.ok();
+    let own = bob.space("My Files").await;
+    let folder = bob.call("POST", "/api/folders", json!({ "parent": own, "name": "Plans" })).await.ok()["id"].as_str().unwrap().to_owned();
+    bob.call("PUT", &format!("/api/items/{folder}/sharing"), json!({ "kind": "local", "principal": group, "role": "viewer" })).await.ok();
+
+    let members = json!([{ "kind": "user", "principal": bobs, "role": "editor" }]);
+    let actions = [
+        ("PUT", format!("/api/admin/spaces/{space}/members"), members.clone(), format!("share_space:{space}")),
+        ("POST", "/api/admin/spaces".into(), json!({ "name": "New", "members": members }), "create_space".into()),
+        ("PUT", format!("/api/admin/groups/{group}"), json!({ "name": "Us", "members": [bobs] }), format!("change_group:{group}")),
+        ("POST", "/api/admin/groups".into(), json!({ "name": "Them", "members": [bobs] }), "create_group".into()),
+        ("DELETE", format!("/api/admin/shares/{folder}?kind=local&principal={group}"), json!({}), format!("unshare:{folder}")),
+        ("DELETE", format!("/api/admin/groups/{group}"), json!({}), format!("delete_group:{group}")),
+        ("POST", "/api/admin/scim".into(), json!({}), "set_up_scim".into()),
+        ("POST", "/api/admin/caches".into(), json!({ "name": "Oslo" }), "add_cache".into()),
+        ("POST", "/api/audit/keys".into(), json!({ "name": "Key" }), "create_key".into()),
+        ("PUT", "/api/admin/public-links/rules".into(), rules(true, true, Some(7)), "set_public_links".into()),
+        ("DELETE", format!("/api/admin/spaces/{space}"), json!({}), format!("delete_space:{space}")),
+        ("DELETE", format!("/api/admin/users/{bobs}"), json!({}), format!("delete_user:{bobs}")),
+    ];
+    for (method, path, body, action) in &actions {
+        let ask = async || ann.call(method, path, body.clone()).await;
+        let answer = ask().await;
+        assert_eq!((answer.status, answer.code().as_str(), answer.json()["action"].as_str()), (403, "unconfirmed", Some(action.as_str())), "{action}");
+        // One for something else is no use, nor one from a while ago.
+        ann.opens("confirm=delete_user:x", "ann").await;
+        assert_eq!(ask().await.code(), "unconfirmed", "{action}");
+        assert_eq!(ann.opens(&format!("return_to=/opened&confirm={action}"), "ann").await, "/opened");
+        w.app.db.run(|tx| Ok(tx.execute("UPDATE confirmed SET until = until - 120000", ())?)).await.unwrap();
+        assert_eq!(ask().await.code(), "unconfirmed", "{action}");
+        ann.opens(&format!("confirm={action}"), "ann").await;
+        ask().await.ok();
+        // It is used up. What is gone can't be asked for again.
+        if *method != "DELETE" && action != "create_group" && !action.starts_with("change_group") {
+            let body = if action == "set_public_links" { rules(true, false, Some(7)) } else { body.clone() };
+            assert_eq!(ann.call(method, path, body).await.code(), "unconfirmed", "{action}");
+        }
+    }
+    // Fewer links never need one.
+    ann.call("PUT", "/api/admin/public-links/rules", rules(true, true, Some(3))).await.ok();
+    assert_eq!(ann.call("PUT", "/api/admin/public-links/rules", rules(true, true, None)).await.code(), "unconfirmed");
+    ann.call("PUT", "/api/admin/public-links/rules", rules(false, false, None)).await.ok();
+    let confirmed = log(&ann, "type=open_administration&limit=1000").await;
+    assert!(confirmed.iter().any(|e| e["details"]["confirms"] == format!("delete_user:{bobs}")), "{confirmed:?}");
+}
+
+/// Keys and links go on by themselves, so they must not outlive a dismissal.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_someone_made_rests_once_the_provider_refuses_them() {
+    let w = World::new().await;
+    let ann = w.administrator("ann").await;
+    ann.call("PUT", "/api/admin/public-links/rules", rules(true, false, None)).await.ok();
+    w.idp.people.lock().unwrap().get_mut("bob").unwrap().groups.push("admins".into());
+    let (web, mac) = (w.administrator("bob").await, w.mac("bob").await);
+    let key = web.call("POST", "/api/audit/keys", json!({ "name": "Key" })).await.ok()["key"].as_str().unwrap().to_owned();
+    let key = Person { world: &w, credential: ("authorization", format!("Bearer {key}")) };
+    let own = mac.space("My Files").await;
+    let file = mac.put(&own, "plan.txt", b"plan").await;
+    mac.call("POST", &format!("/api/items/{file}/public-links"), json!({ "label": "" })).await.ok();
+    let state = async || {
+        let link = ann.get("/api/admin/public-links").await.ok()["links"][0]["state"].as_str().unwrap().to_owned();
+        let works = ann.get("/api/audit/keys").await.ok()[0]["works"].as_bool().unwrap();
+        let read = key.get("/api/audit/events?limit=1").await.status;
+        assert_eq!((works, link == "works"), (read == 200, read == 200), "{link} {works} {read}");
+        read
+    };
+    let until = async |wanted: u16| {
+        for _ in 0..100 {
+            // One question only: it may change between two of them.
+            if key.get("/api/audit/events?limit=1").await.status == wanted {
+                assert_eq!(state().await, wanted);
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("it should come to {wanted}");
+    };
+    assert_eq!(state().await, 200);
+    let disabled = |is: bool| w.idp.people.lock().unwrap().get_mut("bob").unwrap().disabled = is;
+
+    // Signing out of the provider in a browser is no dismissal.
+    assert_eq!(w.logout_everywhere(&w.idp.logout_token(json!({ "sub": "bob", "sid": "sid-bob" }))).await, 200);
+    assert_eq!(state().await, 200);
+    // Nor is a browser's grant that ended with it.
+    w.browser("bob").await;
+    w.app.db.run(|tx| Ok(tx.execute("UPDATE sessions SET refresh_token = NULL WHERE kind = 'device'", ())?)).await.unwrap();
+    disabled(true);
+    w.an_hour_later().await;
+    assert_eq!(state().await, 200);
+
+    // Without any session here, the provider's own word has to do.
+    assert_eq!(w.logout_everywhere(&w.idp.logout_token(json!({ "sub": "bob" }))).await, 200);
+    assert_eq!(state().await, 401);
+    // Until they are let in again.
+    disabled(false);
+    let mac = w.mac("bob").await;
+    assert_eq!(state().await, 200);
+    // If the same word comes for someone who is still welcome, a device clears it up.
+    assert_eq!(w.logout_everywhere(&w.idp.logout_token(json!({ "sub": "bob" }))).await, 200);
+    until(200).await;
+
+    // The hourly check finds it as well.
+    disabled(true);
+    w.an_hour_later().await;
+    assert_eq!((state().await, mac.get("/api/me").await.status), (401, 401));
+}
+
+/// The server at `w`, started again from its newest backup.
+async fn started_again(w: &World) -> World {
+    let new = tempfile::tempdir().unwrap();
+    for file in ["filgruvan.toml", "master.key", "secret"] {
+        fs::copy(w.dir.path().join(file), new.path().join(file)).unwrap();
+    }
+    fs::rename(w.dir.path().join("nas"), new.path().join("nas")).unwrap();
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_filgruvan"));
+    assert!(command.arg("--config").arg(new.path().join("filgruvan.toml")).arg("restore").output().unwrap().status.success());
+    let mut config = Config::load(&new.path().join("filgruvan.toml")).unwrap();
+    config.listen = format!("127.0.0.1:{}", free_port()).parse().unwrap();
+    config.public_url = format!("http://localhost:{}", config.listen.port()).parse().unwrap();
+    let base = format!("http://{}", config.listen);
+    let lock = Lock::take(&config).unwrap();
+    let app = app::start(config, lock).unwrap();
+    let running = app.clone();
+    tokio::spawn(async { serve::serve(running, std::future::pending()).await.unwrap() });
+    for _ in 0..100 {
+        if tokio::net::TcpStream::connect(app.config.listen).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    World { dir: new, base, idp: w.idp.clone(), app }
+}
+
+/// What was taken away after a backup isn't given back by it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_lets_nobody_in_again() {
+    let w = World::new().await;
+    let (ann, bob, lost) = (w.administrator("ann").await, w.mac("bob").await, w.mac("cat").await);
+    ann.call("PUT", "/api/admin/public-links/rules", rules(true, false, None)).await.ok();
+    let own = bob.space("My Files").await;
+    let file = bob.put(&own, "plan.txt", b"plan").await;
+    bob.call("POST", &format!("/api/items/{file}/public-links"), json!({ "label": "" })).await.ok();
+    let made = ann.call("POST", "/api/audit/keys", json!({ "name": "Key" })).await.ok();
+    let token = ann.call("POST", "/api/admin/scim", json!({})).await.ok()["token"].as_str().unwrap().to_owned();
+    let code = w.cache_code("Oslo").await;
+    let here = |code: Option<&str>| json!({
+        "code": code, "address": "http://localhost:1", "certificate": "", "version": "1", "held": 0, "size": 1, "sent": 0, "fetched": 0,
+    });
+    let cache = "c".repeat(43);
+    w.as_cache(&cache, "/api/caches/join", &here(Some(&code))).await.ok();
+    assert_eq!(w.as_cache(&cache, "/api/caches/here", &here(None)).await.status, 200);
+    ann.call("POST", "/api/admin/backup", json!({})).await.ok();
+    ann.call("DELETE", &format!("/api/audit/keys/{}", made["id"].as_str().unwrap()), json!({})).await.ok();
+    ann.call("DELETE", &format!("/api/sessions/{}", lost.get("/api/me").await.ok()["session"].as_str().unwrap()), json!({})).await.ok();
+    assert_eq!(lost.get("/api/me").await.code(), "signed_out");
+
+    let new = started_again(&w).await;
+    let there = |old: &Person<'_>| Person { world: &new, credential: old.credential.clone() };
+    // Devices keep their files, which may be newer than the backup, and wait.
+    for device in [&bob, &lost] {
+        let answer = there(device).get("/api/me").await;
+        assert_eq!((answer.status, answer.code().as_str()), (401, "sign_in_again"));
+    }
+    let events = there(&bob).get("/api/events").await;
+    assert_eq!((events.status, events.code().as_str()), (401, "sign_in_again"), "this is what a Mac's app asks");
+    assert_eq!(there(&ann).get("/api/me").await.code(), "signed_out", "a browser holds nothing");
+    let bearer = |token: &str| Person { world: &new, credential: ("authorization", format!("Bearer {token}")) };
+    assert_eq!(bearer(made["key"].as_str().unwrap()).get("/api/audit/events").await.status, 401);
+    assert_eq!(bearer(&token).get("/scim/v2/Users").await.status, 401);
+    assert_eq!(new.as_cache(&cache, "/api/caches/here", &here(None)).await.status, 401);
+    new.an_hour_later().await;
+    assert_eq!(there(&bob).get("/api/me").await.code(), "sign_in_again");
+
+    // An administrator signs in and looks. A link waits for its maker too.
+    let ann = new.administrator("ann").await;
+    assert_eq!(ann.get("/api/audit/keys").await.ok(), json!([]));
+    assert_eq!(ann.get("/api/admin/caches").await.ok(), json!([]));
+    let state = async || ann.get("/api/admin/public-links").await.ok()["links"][0]["state"].clone();
+    assert_eq!(state().await, "switched_off");
+    ann.call("PUT", "/api/admin/public-links/rules", rules(true, false, None)).await.ok();
+    assert_eq!(state().await, "resting");
+    let again = new.mac("bob").await;
+    assert_eq!(state().await, "works");
+    assert_eq!(again.get(&format!("/api/items/{file}/content")).await.body, "plan");
 }

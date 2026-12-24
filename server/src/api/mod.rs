@@ -98,6 +98,8 @@ async fn me(State(app): State<App>, session: Session, client: Client) -> Result<
         "trash_days": app.config.retention.trash_days,
         "logo": logo,
         "public_links": links,
+        // How much longer administration stays open here, in milliseconds.
+        "admin_for": session.admin_until.map(|until| until - db::now()),
         "reads_audit": app.config.reads_audit(&session.user),
         "sync_kept_folders": app.config.sync_kept_folders,
         "cache": cache,
@@ -139,16 +141,22 @@ async fn sessions(State(app): State<App>, session: Session) -> Result<Json<Vec<S
     app.db.run(move |tx| list_sessions(tx, Some(&session.user.id))).await.map(Json)
 }
 
-/// One's own session, or anyone's for an administrator.
+/// One's own session, or anyone's for an administrator who showed their passkey.
 async fn end_session(
     State(app): State<App>, session: Session, Path(id): Path<String>,
 ) -> Result<Json<Value>> {
     app.db
         .run(move |tx| {
-            let (which, by) = ("id = ?1 AND (?2 OR user = ?3)", session.by());
-            let ended = (id, session.user.is_admin, &session.user.id);
-            let ended = auth::end_sessions(tx, &by, crate::audit::Event::EndSession, None, which, ended)?;
-            if ended.is_empty() { Err(Error::NotFound) } else { Ok(()) }
+            let end = |which| auth::end_sessions(tx, &session.by(), crate::audit::Event::EndSession, None, which, (&id, &session.user.id));
+            if !end("id = ?1 AND user = ?2")?.is_empty() {
+                return Ok(());
+            }
+            if !session.user.is_admin {
+                return Err(Error::NotFound);
+            }
+            Session::admin(tx, &session.id)?;
+            session.is_open()?;
+            if end("id = ?1 AND user <> ?2")?.is_empty() { Err(Error::NotFound) } else { Ok(()) }
         })
         .await?;
     Ok(Json(json!({})))

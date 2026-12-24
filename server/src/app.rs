@@ -199,6 +199,7 @@ impl Inner {
                 let old = "DELETE FROM audit WHERE at < ?1 AND id < (SELECT max(id) FROM audit)";
                 tx.execute(old, [before(keep.audit_days)])?;
                 crate::api::audit::forget_old_keys(tx)?;
+                crate::auth::forget_old(tx)?;
                 tx.execute("DELETE FROM answers WHERE at < ?1", [before(2)])?;
                 model::links::forget_old(tx, before(30))?;
                 model::empty_old_trash(tx, before(keep.trash_days))?;

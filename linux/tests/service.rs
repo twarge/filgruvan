@@ -78,7 +78,12 @@ impl Home {
 
     /// Signs in with a code, which is read in another computer's browser.
     async fn sign_in(&self, world: &World, who: &str) {
-        let mut child = self.filer(&["sign-in", &world.base]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let (is_in, rest) = self.try_sign_in(world, who).await;
+        assert!(is_in && rest.contains("That isn’t a code") && rest.contains(&format!("Signed in as {who}")), "{rest}");
+    }
+
+    async fn try_sign_in(&self, world: &World, who: &str) -> (bool, String) {
+        let mut child = self.filer(&["sign-in", &world.base]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let mut out = BufReader::new(child.stdout.take().unwrap());
         let mut address = String::new();
         while !address.trim().starts_with("http") {
@@ -91,7 +96,8 @@ impl Home {
         writeln!(child.stdin.take().unwrap(), "nonsense\n{}", code.to_lowercase()).unwrap();
         let mut rest = String::new();
         out.read_to_string(&mut rest).unwrap();
-        assert!(child.wait().unwrap().success() && rest.contains("That isn’t a code") && rest.contains(&format!("Signed in as {who}")), "{rest}");
+        child.stderr.take().unwrap().read_to_string(&mut rest).unwrap();
+        (child.wait().unwrap().success(), rest)
     }
 }
 
@@ -174,6 +180,36 @@ async fn signs_in_with_this_computers_browser() {
     let done = child.wait_with_output().unwrap();
     let text = String::from_utf8_lossy(&done.stdout).into_owned();
     assert!(done.status.success() && text.contains("Signed in as Bob"), "{text}");
+}
+
+/// The files stay, as they may be newer than the backup, and go on with a new
+/// session of the same person.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_server_wants_a_new_sign_in() {
+    let world = World::new().await;
+    let mut home = Home::new();
+    home.sign_in(&world, "Ann").await;
+    home.serve();
+    fs::create_dir_all(home.at("Filer/My Files")).unwrap();
+    fs::write(home.at("Filer/My Files/before.txt"), "before").unwrap();
+    let there = world.elsewhere("Ann").await;
+    home.until("a status", || home.run(&["status"]).1.contains("Up to date")).await;
+    while there.find("before.txt").await.is_none() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    world.app.db.run(|tx| Ok(filgruvan::db::restored(tx)?)).await.unwrap();
+    fs::write(home.at("Filer/My Files/after.txt"), "after").unwrap();
+    home.until("the reason", || home.run(&["status"]).1.contains("Sign in again.")).await;
+    assert!(home.run(&["status"]).1.contains("Use: filer sign-in http"));
+    let (is_in, text) = home.try_sign_in(&world, "Bob").await;
+    assert!(!is_in && text.contains("has the files of Ann"), "{text}");
+    home.sign_in(&world, "Ann").await;
+    let there = world.elsewhere("Ann").await;
+    while there.find("after.txt").await.is_none() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    home.until("a status", || home.run(&["status"]).1.contains("Up to date")).await;
+    assert!(is(home.at("Filer/My Files/before.txt"), "before"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

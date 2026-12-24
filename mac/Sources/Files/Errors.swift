@@ -11,7 +11,8 @@ func providerError(_ error: any Error) -> NSError {
         return NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError)
     case let problem as Problem:
         switch problem.code {
-        case "signed_out": return provider(.notAuthenticated)
+        // The second after a restore. The app then waits for someone to sign in.
+        case "signed_out", "sign_in_again": return provider(.notAuthenticated)
         case "not_found": return provider(.noSuchItem)
         case "cursor_expired": return provider(.syncAnchorExpired)
         case "over_quota", "storage_full": return provider(.insufficientQuota)

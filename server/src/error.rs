@@ -11,7 +11,13 @@ use axum::{
 pub enum Error {
     /// Not signed in, or no longer.
     SignedOut,
+    /// The same, but not because anyone wanted it. A device keeps its files.
+    SignInAgain,
     Forbidden(&'static str),
+    /// An administrator who has to show their passkey first.
+    AdminClosed,
+    /// The same for this one action, which `auth::confirm` named.
+    Unconfirmed(String),
     /// What is kept downloaded is up to each Mac here.
     KeepsNotSynced,
     NotFound,
@@ -56,7 +62,10 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SignedOut => f.write_str("Sign in to continue."),
+            Self::SignInAgain => f.write_str("Sign in again. The server was restored from a backup."),
             Self::Forbidden(why) => f.write_str(why),
+            Self::AdminClosed => f.write_str("Use your passkey to open administration."),
+            Self::Unconfirmed(_) => f.write_str("Use your passkey to confirm this."),
             Self::KeepsNotSynced => f.write_str("On this server, each Mac has its own choice of what to keep downloaded."),
             Self::NotFound => f.write_str("That item isn’t here any more, or isn’t shared with you."),
             Self::NoLink => f.write_str("This link doesn’t work. It may have expired or been turned off."),
@@ -102,7 +111,10 @@ impl IntoResponse for Error {
         use StatusCode as S;
         let (status, code) = match &self {
             Self::SignedOut => (S::UNAUTHORIZED, "signed_out"),
+            Self::SignInAgain => (S::UNAUTHORIZED, "sign_in_again"),
             Self::Forbidden(_) => (S::FORBIDDEN, "forbidden"),
+            Self::AdminClosed => (S::FORBIDDEN, "admin_closed"),
+            Self::Unconfirmed(_) => (S::FORBIDDEN, "unconfirmed"),
             Self::KeepsNotSynced => (S::FORBIDDEN, "keeps_not_synced"),
             Self::NotFound => (S::NOT_FOUND, "not_found"),
             Self::NoLink => (S::NOT_FOUND, "no_link"),
@@ -128,14 +140,17 @@ impl IntoResponse for Error {
             }
         };
         let refusal = match &self {
-            Self::SignedOut => Some(Refusal::SignedOut),
-            Self::Forbidden(_) => Some(Refusal::Forbidden),
+            Self::SignedOut | Self::SignInAgain => Some(Refusal::SignedOut),
+            Self::Forbidden(_) | Self::AdminClosed => Some(Refusal::Forbidden),
             Self::NotFound => Some(Refusal::NotFound),
             _ => None,
         };
         let mut body = serde_json::json!({ "code": code, "message": self.to_string() });
-        if let Self::NameTaken(item) = self {
+        if let Self::NameTaken(item) = &self {
             body["item"] = serde_json::to_value(item).unwrap();
+        }
+        if let Self::Unconfirmed(action) = &self {
+            body["action"] = action.as_str().into();
         }
         let mut response = (status, Json(body)).into_response();
         if let Some(refusal) = refusal {

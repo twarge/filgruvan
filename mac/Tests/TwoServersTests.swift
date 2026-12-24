@@ -280,3 +280,29 @@ extension Live {
         ProcessInfo.processInfo.environment["FILGRUVAN_\(name)"].flatMap { try? JSONDecoder().decode(Account.self, from: Data($0.utf8)) }
     }
 }
+
+/// Someone who administers a development server on the web, where its stand-in
+/// for Pocket ID lets anyone in.
+struct Browser {
+    private let session = URLSession(configuration: .ephemeral)
+    private let server: Server
+
+    init(_ server: Server, as who: String) async throws {
+        self.server = server
+        for path in ["/auth/login", "/auth/admin"] {
+            let asked = try await session.data(from: server.url(path)).1
+            let answer = try #require(asked.url).appending(queryItems: [URLQueryItem(name: "as", value: who)])
+            let back = try await session.data(from: answer).1
+            #expect(back.url?.query() == nil, "it leads back without a problem")
+        }
+    }
+
+    func call(_ method: String, _ path: String, _ body: Data) async throws {
+        var request = URLRequest(url: server.url(path))
+        (request.httpMethod, request.httpBody) = (method, body)
+        request.setValue("1", forHTTPHeaderField: "x-filgruvan")
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        let (data, response) = try await session.data(for: request)
+        #expect((response as? HTTPURLResponse)?.statusCode == 200, "\(String(decoding: data, as: UTF8.self))")
+    }
+}

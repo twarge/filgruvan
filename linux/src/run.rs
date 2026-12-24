@@ -3,7 +3,7 @@
 use crate::{
     account::{self, Account, Lock, Status},
     disk::Disk,
-    error::{Error, Result},
+    error::{Error, Result, SIGN_IN_AGAIN},
     leave::leave,
     records::Records,
     server::Server,
@@ -162,9 +162,12 @@ async fn serve(mut account: Account, lock: Lock, news: Arc<Notify>) {
             Err(e) if e.is("signed_out") => break Some("The server ended the session.".to_owned()),
             Err(e) => {
                 tracing::info!("{e}");
-                show(&|status| (status.state, status.left) = (e.to_string(), 0));
-                // It may be another disk that is there when it is back.
-                if matches!(e, Error::Stop(_)) {
+                let waits = e.is(SIGN_IN_AGAIN);
+                let how = if waits { format!(" Use: filer sign-in {}", account.address) } else { String::new() };
+                show(&|status| (status.state, status.left) = (format!("{e}{how}"), 0));
+                // It may be another disk that is there when it is back, or
+                // another session.
+                if waits || matches!(e, Error::Stop(_)) {
                     engine = None;
                     if let Some(listening) = listening.take() {
                         listening.abort();

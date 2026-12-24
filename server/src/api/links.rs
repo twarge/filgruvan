@@ -5,7 +5,7 @@ use super::{Admin, files, with_access};
 use crate::{
     app::App,
     audit::{By, Entry as Record, Event, Origin, repeated_among},
-    auth::{Client, Session},
+    auth::{self, Client, Session},
     error::{Error, Result},
     model::{
         Kind,
@@ -141,8 +141,12 @@ async fn end_any(State(app): State<App>, Admin(session): Admin, Path(id): Path<S
 }
 
 async fn set_rules(State(app): State<App>, Admin(session): Admin, Json(rules): Json<Rules>) -> Result<Json<Rules>> {
+    let config = app.config.clone();
     let set = move |tx: &rusqlite::Transaction| {
         Session::admin(tx, &session.id)?;
+        if rules.loosen(&links::rules(tx)?) {
+            auth::confirm(tx, &config, &session, "set_public_links")?;
+        }
         links::set_rules(tx, &session.by(), &rules)?;
         links::rules(tx)
     };

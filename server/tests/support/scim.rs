@@ -136,7 +136,7 @@ fn there() -> There {
 #[tokio::test(flavor = "multi_thread")]
 async fn pocket_id_says_what_groups_are_called() {
     let w = World::new().await;
-    let (ann, bob, cat) = (w.browser("ann").await, w.browser("bob").await, w.browser("cat").await);
+    let (ann, bob, cat) = (w.administrator("ann").await, w.browser("bob").await, w.browser("cat").await);
     let mut pusher = w.pusher(&ann).await;
     pusher.page = 2;
     let mut there = there();
@@ -189,7 +189,7 @@ async fn pocket_id_says_what_groups_are_called() {
 #[tokio::test(flavor = "multi_thread")]
 async fn leaving_a_group_or_pocket_id_counts_at_once() {
     let w = World::new().await;
-    let (ann, bob) = (w.browser("ann").await, w.mac("bob").await);
+    let (ann, bob) = (w.administrator("ann").await, w.mac("bob").await);
     let (web, mac) = (w.browser("cat").await, w.mac("cat").await);
     let pusher = w.pusher(&ann).await;
     let mut there = there();
@@ -257,7 +257,7 @@ async fn leaving_a_group_or_pocket_id_counts_at_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_token_of_pocket_id_gives_nothing() {
     let w = World::new().await;
-    let (ann, bob, bobs) = (w.browser("ann").await, w.browser("bob").await, w.mac("bob").await);
+    let (ann, bob, bobs) = (w.administrator("ann").await, w.browser("bob").await, w.mac("bob").await);
     let pusher = w.pusher(&ann).await;
     let mut there = there();
     pusher.sync(&there).await;
@@ -304,7 +304,7 @@ async fn the_token_of_pocket_id_gives_nothing() {
     assert_eq!(pusher.ask("PUT", &format!("/Users/{}", person["id"].as_str().unwrap()), Some(other)).await.status, 400);
 
     // A new token is the only one.
-    let ann = w.browser("ann").await;
+    let ann = w.administrator("ann").await;
     let next = w.pusher(&ann).await;
     assert_eq!((pusher.ask("GET", "/Users", None).await.status, next.list("/Users").await.len()), (401, 4));
 }

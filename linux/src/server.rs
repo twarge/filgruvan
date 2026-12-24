@@ -154,6 +154,13 @@ impl Server {
         self.get(&format!("/api/items/{id}"), &[]).await
     }
 
+    /// The space of whoever is signed in.
+    pub async fn own_space(&self) -> Result<String> {
+        let me: Value = self.get("/api/me", &[]).await?;
+        let own = me["desktop_and_documents"]["folder"].as_str();
+        own.map(str::to_owned).ok_or_else(|| Error::Stop("The server doesn’t say whose files these are.".into()))
+    }
+
     pub async fn tops(&self) -> Result<Page> {
         self.get("/api/spaces", &[]).await
     }

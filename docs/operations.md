@@ -49,9 +49,32 @@ Replace the final word with the desired [subcommand](../server/src/main.rs). Use
 
 ## Routine administration
 
+### Administration
+
+Being signed in isn't enough to manage the server or to read its activity. Both are for administrators, and the activity also for members of `audit_group`:
+
+- **Only in a browser.** The sign-in of a Mac, phone or Linux computer lasts for months and never opens administration, whoever's it is.
+- **Only with a fresh passkey.** Pocket ID asks for it, also if the person is signed in there. Filgruvan checks that it was the same person and just now, and opens administration in that browser for ten minutes. Each time is in the [activity](audit.md) as `open_administration`. Pocket ID itself takes a passkey from up to a minute ago for a new one.
+- **Not without Pocket ID.** While it can't be reached, nobody can open administration, and what was open closes within ten minutes. The [commands](#commands-and-locations) on the server's own machine work without it: `check`, `verify`, `restore` and `rotate-key`. To keep someone out during an outage, stop the service.
+
+To have the passkey also before each risky action, set this and restart:
+
+```toml
+[sign_in]
+confirm_risky_actions = true
+```
+
+It is off unless you set it. The risky actions are removing a person or space, changing who is in a space or group or ending a share, making a key for the activity or a token for SCIM, adding a cache, and allowing more with public links. A passkey is good for one of them, once, within two minutes.
+
+A provider other than Pocket ID has to support `prompt=login` and say when someone used their passkey (`auth_time`). Without that, administration stays closed.
+
+**When Pocket ID refuses someone**, their public links and their keys for the activity rest, until it vouches for them again. Filgruvan learns of it at once if Pocket ID reports it, and otherwise when it next checks one of their devices, within the hour. Signing out of Pocket ID in a browser doesn't count as that.
+
+### What there is to do
+
 **People and permissions.** Pocket ID supplies identities and group membership. Confirm a new user has signed in before looking them up for sharing. Use **Groups** for locally managed groups, and to have Pocket ID send [its groups' names and changes](sharing.md#names-and-changes-from-pocket-id). Use **Shared folders** to review grants. Use team spaces for shared storage with its own quota. An administrator can manage shares without automatically seeing their contents in the UI. The host can decrypt files. See [storage and trust](../README.md#encryption-and-fips-coverage).
 
-**Public links.** They are off until you switch them on under **Public links**, where you can also demand a password or an end, and turn off any link. Visitors then reach the server without signing in, so it has to be reachable for them. Restoring a backup switches them off: look through the list before switching them on again, as links that were turned off since the backup are in it. Behind a reverse proxy all visitors count as one. See [public links](public-links.md).
+**Public links.** They are off until you switch them on under **Public links**, where you can also demand a password or an end, and turn off any link. Visitors then reach the server without signing in, so it has to be reachable for them. Restoring a backup switches them off: look through the list before switching them on again, as links that were turned off since the backup are in it. Each also rests until its maker has signed in again. Behind a reverse proxy all visitors count as one. See [public links](public-links.md).
 
 **Auditing.** Members of `audit_group`, if it is set, can read all activity without being administrators. Programs read it with a key. Have one on another machine store it, if whoever runs this server must not be able to change the record. See [the audit log](audit.md).
 
@@ -123,7 +146,9 @@ Keep a separate recovery set containing a consistent store snapshot with its dat
 3. Preserve the old local data directory, including `filgruvan.db` and any SQLite side files, together. Provide a clean writable data directory. If the NAS is mounted underneath it on macOS, leave the mount in place and move only the local database files together. The restore command refuses to overwrite an existing database.
 4. Under the service identity, run `restore --list`. Choose a consistent backup and run `restore NAME` with the listed basename, or `restore` for the latest. Do not run `init` first.
 5. Run `verify` and `check`. If files are missing, keep the service stopped and locate a matching snapshot. After success start with client access restricted. Inspect current and historical versions, packages, shares and group membership.
-6. Reconnect one test Mac first. The restored database changes the cursor epoch and clients must compare again. Deleted files may return. Recent saves may be missing. Compare against preserved copies and review conflicts before reconnecting other devices. Files that are as they were in the backup keep their revisions, so Macs don’t download them again and offline edits to them save normally. Each restore gives later changes revisions of their own. An offline save based on a change that the backup doesn’t have creates a conflict copy. Keep both copies until compared.
+6. Sign in and look at **Public links**, **Caches** and **Groups**. The backup may hold what was taken away since, such as the session of a lost Mac. So a restore ends all sign-ins and deletes all keys for the activity, the token for SCIM and the caches. Set up anew what you still need.
+7. Reconnect one test Mac first. Devices keep their files and say *Sign in again. The server was restored from a backup.* On a Mac choose **Add Server…**, on an iPhone or iPad **Add Server**, on Linux use `filer sign-in`, each with the same address and the same person. They then go on where they were. Don't sign them out instead: that removes their files, which may be newer than the backup. The same happens to a device that first signed in after the backup, as the restored server doesn't know it. Copy its files elsewhere before it connects.
+8. The restored database changes the cursor epoch and clients must compare again. Deleted files may return. Recent saves may be missing. Compare against preserved copies and review conflicts before reconnecting other devices. Files that are as they were in the backup keep their revisions, so Macs don’t download them again and offline edits to them save normally. Each restore gives later changes revisions of their own. An offline save based on a change that the backup doesn’t have creates a conflict copy. Keep both copies until compared.
 
 ## Development and support
 

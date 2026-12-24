@@ -319,6 +319,8 @@ by itself when you sign in to the computer.
 | `filer sign-out` | Sends what is new, then takes the files off the computer |
 | `journalctl --user -u filer` | Shows what the service has been doing |
 
+If the server was restored from a backup, `filer status` says so. Sign in again
+with `filer sign-in <address>`; the files stay and syncing goes on.
 If the server ends the session, the files are removed from the computer. What
 was never sent stays, in a folder such as `~/Filer - Not Sent 2026-12-23`.
 [How it works](docs/linux-client.md) · [How the packages are made](docs/linux-packages.md)

@@ -594,7 +594,15 @@ async fn a_restored_server_gets_back_what_it_lost() {
     fs::remove_file(a.at("gone")).unwrap();
     a.sync_well().await;
     let world = world.restored(&backup).await;
+    // It says so until someone signs in again, and takes nothing away here.
     a.server.address = Url::parse(&world.base).unwrap();
+    a.start(Default::default());
+    let before = a.tree();
+    assert!(a.step().await.is_err_and(|e| e.is(filer::error::SIGN_IN_AGAIN)));
+    assert_eq!(a.tree(), before);
+    let is_own = async |who: &str| filer::records::are_of(&a.records(), &world.server(who).await.own_space().await.unwrap()).unwrap();
+    assert_eq!((is_own("Ann").await, is_own("Bob").await), (true, false));
+    a.server = world.server("Ann").await;
     // Someone goes on from what the server has now.
     let there = Elsewhere { server: a.server.clone(), mine: there.mine };
     assert_eq!(there.tree().await.len(), 4);

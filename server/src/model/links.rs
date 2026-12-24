@@ -6,16 +6,16 @@
 //! SHA-256 is here. See docs/public-links.md.
 
 use super::*;
-use crate::crypto::{Key, new_secret, random, same, stretch};
+use crate::{
+    auth::vouched,
+    crypto::{Key, new_secret, random, same, stretch},
+};
 use serde_json::json;
 use zeroize::Zeroizing;
 
 /// Where the rules are among the server's own notes.
 pub const RULES: &str = "public_links";
 const DAY: i64 = 86_400_000;
-/// A link rests if the identity provider hasn't spoken for its maker in so
-/// long. A device has to sign in again after the same time.
-const SPOKEN_FOR: i64 = 90 * DAY;
 /// Links to one item. Nobody could tell more of them apart.
 const MOST: i64 = 50;
 /// SP 800-132 leaves it open. This is what OWASP asks of PBKDF2 with SHA-256.
@@ -60,6 +60,12 @@ pub fn set_rules(db: &Connection, by: &By, new: &Rules) -> Result<()> {
 }
 
 impl Rules {
+    /// Whether they allow what these others didn't.
+    pub fn loosen(&self, was: &Self) -> bool {
+        let days = |rules: &Self| rules.days.unwrap_or(u32::MAX);
+        self.on && (!was.on || (was.password && !self.password) || days(self) > days(was))
+    }
+
     /// Whether a link may be so.
     fn allow(&self, password: bool, expires: Option<i64>) -> Result<()> {
         let refuse = |why: String| Err(Error::Invalid(why));
@@ -202,12 +208,11 @@ fn link(row: &Row) -> rusqlite::Result<Link> {
 
 /// What a link's maker may do now, if they are still spoken for.
 fn maker(db: &Connection, id: &str) -> Result<Option<Access>> {
-    let mut query =
-        db.prepare_cached(
-        "SELECT id, name, email, groups, is_admin FROM users WHERE id = ?1 AND seen_at > ?2
-         AND NOT EXISTS (SELECT 1 FROM scim_people WHERE subject = users.subject AND away)",
-    )?;
-    let user = query.query_row((id, now() - SPOKEN_FOR), |r| {
+    if !vouched(db, id)? {
+        return Ok(None);
+    }
+    let mut query = db.prepare_cached("SELECT id, name, email, groups, is_admin FROM users WHERE id = ?1")?;
+    let user = query.query_row([id], |r| {
         Ok(User {
             id: r.get(0)?,
             name: r.get(1)?,
@@ -752,7 +757,7 @@ mod tests {
         // Out of the group, as Pocket ID said last.
         w.db.run_blocking(|db| Ok(db.execute("UPDATE users SET groups = '[]' WHERE id = 'bob'", ())?)).unwrap();
         assert_eq!(w.visit(&token), Err("maker_may_not_share"));
-        w.db.run_blocking(|db| Ok(db.execute("UPDATE users SET groups = '[\"team\"]', seen_at = ?1", [now() - SPOKEN_FOR])?)).unwrap();
+        w.db.run_blocking(|db| Ok(db.execute("UPDATE users SET groups = '[\"team\"]', seen_at = ?1", [now() - crate::auth::SPOKEN_FOR])?)).unwrap();
         assert_eq!(w.visit(&token), Err("maker_may_not_share"), "nobody has spoken for them in long");
         w.allow(ON);
         assert!(w.visit(&token).is_ok());

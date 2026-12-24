@@ -67,8 +67,10 @@ import Testing
 
     @Test func theWindowMakesPublicLinks() async throws {
         struct Rules: Codable { var on: Bool, password: Bool }
+        // That is only for browsers.
+        let administrator = try await Browser(ann.server, as: "ann berg")
         func allow(_ on: Bool, password: Bool = false) async throws {
-            try await ann.server.call("PUT", "/api/admin/public-links/rules", body: Rules(on: on, password: password))
+            try await administrator.call("PUT", "/api/admin/public-links/rules", JSONEncoder().encode(Rules(on: on, password: password)))
         }
         try await allow(false)
         let (folder, sharing) = try await folder(.viewer)

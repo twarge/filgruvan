@@ -20,6 +20,9 @@ ID, if `filgruvan.toml` names it. They get no other rights by that:
 audit_group = "filgruvan-auditors"
 ```
 
+They read it in a browser, after
+[showing their passkey](operations.md#administration), and programs with a key.
+
 Whoever reads the log sees the names and folders of everyone's items, also in
 personal spaces. It never opens them, and has nothing of what is in them.
 
@@ -31,8 +34,12 @@ who may read the log makes a key for it: **Activity › Keys › New key**.
 - A key reads the log. It opens nothing else, and can't make other keys.
 - It lasts for up to a year.
 - It stops working at once when it is deleted, and when whoever made it is removed
-  or may not read the log any more. The server learns of a change in Pocket ID when
-  it next checks with it, or they next sign in.
+  or may not read the log any more.
+- It rests while Pocket ID refuses them, for example because they are disabled there,
+  or hasn't been heard about them for 90 days. The server learns of that at once if
+  Pocket ID reports it, or when it next checks one of their devices. It works again
+  once Pocket ID vouches for them. **Activity › Keys** shows which ones rest.
+- Restoring a backup deletes all keys.
 - It is shown once. The server only keeps its SHA-256.
 - Making, deleting and using it is in the log too.
 
@@ -115,7 +122,7 @@ instead, from the time of the last entry you have, and note that some may be mis
 |---|---|
 | 400 | A parameter is wrong |
 | 401 | No sign-in or key, or it doesn't work any more |
-| 403 | Signed in, but not as someone who may read the log |
+| 403 | Signed in, but not as someone who may read the log, or without a passkey in the last ten minutes |
 | 410 | The cursor can't be used any more |
 
 ## What is recorded
@@ -123,12 +130,13 @@ instead, from the time of the last entry you have, and note that some may be mis
 | Type | Category | When | Details |
 |---|---|---|---|
 | `sign_in` | `sign_ins` | Someone signed in, with a browser or a device | |
+| `open_administration` | `sign_ins` | An administrator or auditor showed their passkey and may administer for ten minutes, or do the one thing it `confirms` | `until`, `confirms` |
 | `sign_out` | `sign_ins` | Someone signed out | `session`, `client`, `via` |
 | `sign_in_refused` | `sign_ins` | Pocket ID knows them, but they are in no group that may use the server | `who` |
 | `sign_in_failed` | `sign_ins` | A sign-in didn't come to its end. The reason says how far it got | |
 | `end_session` | `sign_ins` | Someone signed out a device or browser from the list, or an administrator removed its owner | `session`, `client`, `via` |
 | `session_ended` | `sign_ins` | The server ended it: `expired`, `signed_out_of_provider`, `refused_by_provider`, `not_in_group`, `provider_answered_for_someone_else` | `session`, `client`, `via` |
-| `access_refused` | `access` | A request without a valid sign-in (`no_credential`, `not_signed_in`), for something the person may not do (`forbidden`) or not see (`not_visible`), or a forged sign-out from the provider (`bad_logout_token`) | `asked` |
+| `access_refused` | `access` | A request without a valid sign-in (`no_credential`, `not_signed_in`), for something the person may not do, or not without showing their passkey first (`forbidden`), or not see (`not_visible`), or a forged sign-out from the provider (`bad_logout_token`) | `asked` |
 | `upload` | `files` | A new file or package | `version`, `size` |
 | `save` | `files` | New contents | `version`, `size` |
 | `conflict_copy` | `files` | Contents saved beside a file that someone else had changed | `of`, `version`, `size` |
@@ -199,7 +207,8 @@ forgotten. Any of them can also lead to `access_refused`.
 | Route | Recorded as |
 |---|---|
 | `/auth/login`, `/auth/device` | What they lead to |
-| `/auth/callback` | `sign_in` for a browser, `sign_in_refused`, `sign_in_failed`, `add_user`, `change_user` |
+| `/auth/callback` | `sign_in` for a browser, `sign_in_refused`, `sign_in_failed`, `add_user`, `change_user`, `open_administration` |
+| `/auth/admin` | What it leads to |
 | `/auth/device/token` | `sign_in` for a device, `sign_in_failed` |
 | `/auth/logout` | `sign_out` |
 | `/auth/backchannel-logout` | `session_ended` |
@@ -287,8 +296,7 @@ An entry takes about half a kilobyte.
   the log and store it there.
 - **Restoring a backup** loses what was recorded since. `restore_backup` marks the
   place, and cursors go on after it: what comes then is new, also for a program that
-  had read more than the backup has. A key that was deleted since works again. Delete
-  it once more.
+  had read more than the backup has. Keys don't outlive it: programs need new ones.
 - **A download that is recorded may not have arrived.** The connection can break.
 - **Pieces of a file** that a player or a program fetches one by one are one entry an
   hour for each session, with `part`. If a Mac fetches only what changed in a file, `part`

@@ -32,6 +32,10 @@ pub enum Error {
     Disk(std::io::Error),
 }
 
+/// The server was restored from a backup, and knows nobody's session any more.
+/// Nobody ended it: all files stay, and wait.
+pub const SIGN_IN_AGAIN: &str = "sign_in_again";
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
@@ -41,7 +45,7 @@ impl Error {
 
     /// Whether it concerns everything, and not only what it happened to.
     pub fn is_general(&self) -> bool {
-        matches!(self, Self::Offline(_) | Self::Stop(_)) || self.is("signed_out")
+        matches!(self, Self::Offline(_) | Self::Stop(_)) || self.is("signed_out") || self.is(SIGN_IN_AGAIN)
     }
 }
 

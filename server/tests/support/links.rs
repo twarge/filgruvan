@@ -61,7 +61,7 @@ fn header<'a>(answer: &'a Answer, name: &str) -> &'a str {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_visitor_sees_the_folder_and_only_that() {
     let w = World::new().await;
-    let (ann, bob) = (w.browser("ann").await, w.mac("bob").await);
+    let (ann, bob) = (w.administrator("ann").await, w.mac("bob").await);
     let own = bob.space("My Files").await;
     let private = bob.folder(&own, "Private things").await;
     let folder = bob.folder(&private, "Holiday").await;
@@ -108,7 +108,7 @@ async fn a_visitor_sees_the_folder_and_only_that() {
         assert_eq!(send("GET", &url, &[(name, &value)], "").await.status, 401);
     }
     // Being signed in makes no difference to what it shows.
-    let cookie = w.browser("ann").await.credential.1;
+    let cookie = w.administrator("ann").await.credential.1;
     let (known, unknown) = (link.send("GET", "", &[("cookie", &cookie)], String::new()).await, link.get("").await);
     assert_eq!(known.body, unknown.body);
     // What goes in the trash is gone for visitors.
@@ -122,7 +122,7 @@ async fn a_visitor_sees_the_folder_and_only_that() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_link_that_does_not_work_says_the_same_whatever_the_reason() {
     let w = World::new().await;
-    let (ann, bob) = (w.browser("ann").await, w.browser("bob").await);
+    let (ann, bob) = (w.administrator("ann").await, w.browser("bob").await);
     ann.allow(json!({ "on": true })).await.ok();
     let own = bob.space("My Files").await;
     let file = bob.put(&own, "a.txt", b"hello").await;
@@ -176,7 +176,7 @@ async fn a_link_that_does_not_work_says_the_same_whatever_the_reason() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_password_is_asked_for_and_guessing_locks_out_only_who_guesses() {
     let w = World::new().await;
-    let (ann, bob) = (w.browser("ann").await, w.browser("bob").await);
+    let (ann, bob) = (w.administrator("ann").await, w.browser("bob").await);
     ann.allow(json!({ "on": true })).await.ok();
     let own = bob.space("My Files").await;
     let file = bob.put(&own, "secret plan.txt", b"hello").await;
@@ -228,7 +228,7 @@ async fn a_password_is_asked_for_and_guessing_locks_out_only_who_guesses() {
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_that_is_shared_runs_here() {
     let w = World::new().await;
-    let ann = w.browser("ann").await;
+    let ann = w.administrator("ann").await;
     ann.allow(json!({ "on": true })).await.ok();
     let own = ann.space("My Files").await;
     let folder = ann.folder(&own, "Site").await;
@@ -255,7 +255,7 @@ async fn nothing_that_is_shared_runs_here() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folder_comes_as_an_archive() {
     let w = World::new().await;
-    let ann = w.browser("ann").await;
+    let ann = w.administrator("ann").await;
     ann.allow(json!({ "on": true })).await.ok();
     let own = ann.space("My Files").await;
     let folder = ann.folder(&own, "Holiday").await;
@@ -296,7 +296,7 @@ async fn a_folder_comes_as_an_archive() {
 #[tokio::test(flavor = "multi_thread")]
 async fn visitors_leave_room_for_others() {
     let w = World::new().await;
-    let ann = w.browser("ann").await;
+    let ann = w.administrator("ann").await;
     ann.allow(json!({ "on": true })).await.ok();
     let own = ann.space("My Files").await;
     let file = ann.put(&own, "a.txt", b"hello").await;
@@ -333,7 +333,7 @@ async fn visitors_leave_room_for_others() {
 #[tokio::test(flavor = "multi_thread")]
 async fn public_links_are_in_the_audit_log() {
     let w = World::new().await;
-    let (ann, bob) = (w.browser("ann").await, w.browser("bob").await);
+    let (ann, bob) = (w.administrator("ann").await, w.browser("bob").await);
     ann.allow(json!({ "on": true })).await.ok();
     let own = bob.space("My Files").await;
     let folder = bob.folder(&own, "Holiday").await;
@@ -388,7 +388,7 @@ async fn public_links_are_in_the_audit_log() {
 #[tokio::test(flavor = "multi_thread")]
 async fn links_end_when_their_maker_may_no_longer_come() {
     let w = World::new().await;
-    let (ann, bob, cat) = (w.browser("ann").await, w.browser("bob").await, w.browser("cat").await);
+    let (ann, bob, cat) = (w.administrator("ann").await, w.browser("bob").await, w.browser("cat").await);
     ann.allow(json!({ "on": true })).await.ok();
     let mut links = vec![];
     for who in [&bob, &cat] {

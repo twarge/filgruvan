@@ -1,6 +1,6 @@
 // The frame around every page: who you are, where you can go, what changed.
 
-import { api, attempt, button, date, h, icon, menu, quiet } from "./ui.js";
+import { api, attempt, button, date, h, icon, menu, passkeys, quiet } from "./ui.js";
 import * as files from "./files.js";
 import { past } from "./past.js";
 import { hush, search, settle } from "./search.js";
@@ -38,7 +38,16 @@ export async function render() {
   const may = (who) => !who || (who === "reads_audit" ? state.me.reads_audit : state.me.user.is_admin);
   const page = PAGES.find(([pattern, , who]) => pattern.test(location.pathname) && may(who));
   if (!page) return go("/", true);
-  const content = await attempt(() => page[1](...location.pathname.match(page[0]).slice(1)));
+  const content = await attempt(async () => {
+    if (page[2] && !isOpen()) return admin.closed();
+    try {
+      return await page[1](...location.pathname.match(page[0]).slice(1));
+    } catch (error) {
+      if (error.code !== "admin_closed") throw error;
+      state.openUntil = 0;
+      return admin.closed();
+    }
+  });
   if (mine !== turn) return;
   if (!content) {
     if (!document.querySelector(".frame")) show("Filgruvan", h("div", {}, h("div", { className: "bar" }, toggle()), h("p", {}, "This page couldn’t be loaded. ", h("a", { href: "/" }, h("b", {}, "Go to your files")))));
@@ -50,6 +59,14 @@ export async function render() {
   hush();
   scrollTo(0, content.keep ? top : 0);
 }
+
+/** Who is signed in, and how long administration stays open here. */
+async function loadMe() {
+  state.me = await api("GET", "/api/me");
+  state.openUntil = Date.now() + (state.me.admin_for ?? 0);
+}
+
+const isOpen = () => Date.now() < state.openUntil;
 
 export function go(path, replace = false, note = null) {
   history[replace ? "replaceState" : "pushState"](note, "", path);
@@ -181,10 +198,33 @@ document.addEventListener("click", (e) => {
 addEventListener("popstate", render);
 document.addEventListener("signed-out", () => { if (state.me) { state.me = null; door(); } });
 
-const problem = new URLSearchParams(location.search).get("sign-in");
+// Another window or tab was at Pocket ID for the passkey.
+passkeys.addEventListener("message", async ({ data }) => {
+  if (data.reason || !state.me) return;
+  const wasOpen = isOpen();
+  await attempt(loadMe);
+  if (!wasOpen && !document.querySelector("dialog, .menu") && !files.busy()) render();
+});
+
+/** The end of that window. */
+function opened() {
+  passkeys.postMessage({ reason: asked.get("not-opened") });
+  document.title = "Filgruvan";
+  document.body.prepend(h("div", { className: "door" }, h("div", {}, h("p", {}, "You can close this window."),
+    // Some browsers have no other windows, and came here with the one they have.
+    h("a", { className: "button", href: "/admin" }, "Go on here"))));
+  window.close();
+}
+
+const asked = new URLSearchParams(location.search), problem = asked.get("sign-in");
 if (problem) history.replaceState(null, "", "/");
-try {
-  state.me = await api("GET", "/api/me");
+if (location.pathname === "/opened") opened();
+else try {
+  if (asked.has("not-opened")) {
+    state.notOpened = asked.get("not-opened");
+    history.replaceState(null, "", location.pathname);
+  }
+  await loadMe();
   await loadSpaces();
   await render();
   listen();

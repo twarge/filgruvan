@@ -56,6 +56,7 @@ macro_rules! events {
 events! {
     "sign_ins" {
         SignIn "sign_in" "Someone signed in, with a browser or a device"
+        OpenAdministration "open_administration" "An administrator or auditor showed their passkey, which lets them administer for ten minutes, or do the one thing it `confirms`"
         SignOut "sign_out" "Someone signed out"
         SignInRefused "sign_in_refused" "The identity provider knows them, but they are in no group that may use this server"
         SignInFailed "sign_in_failed" "A sign-in did not come to its end"
@@ -562,11 +563,11 @@ impl Recent {
         self.0.lock().unwrap().get(key).is_some_and(|at| now() - at < within)
     }
 
-    /// Once it is recorded for certain.
     pub fn forget(&self, key: &str) {
         self.0.lock().unwrap().remove(key);
     }
 
+    /// Once it is recorded for certain.
     pub fn note(&self, key: String) {
         const MOST: usize = 50_000;
         let mut known = self.0.lock().unwrap();

@@ -6,6 +6,7 @@ use crate::{
     account::{self, Account},
     crypto,
     error::{Error, Result},
+    records,
     server::Server,
 };
 use base64::{Engine as _, prelude::BASE64_URL_SAFE_NO_PAD as B64};
@@ -124,6 +125,18 @@ pub async fn sign_in(server: Server, by_code: bool) -> Result<(String, String)> 
             done => return done,
         }
     }
+}
+
+/// A new session for an account whose folder is there already. Refused if
+/// it is someone else's: their files would mix.
+pub async fn renew(account: &Account, token: &str) -> Result<()> {
+    let server = Server::new(account.address.clone(), Some(token.to_owned()))?;
+    if !records::are_of(&account.records(), &server.own_space().await?)? {
+        _ = server.call::<serde_json::Value>(hyper::Method::POST, "/auth/logout", &json!({})).await;
+        let folder = account.folder.display();
+        return Err(Error::Stop(format!("{folder} has the files of {}, and this is another account. Nothing was changed.", account.person)));
+    }
+    account.save_token(token)
 }
 
 /// Notes a new account, and makes its folder ready.

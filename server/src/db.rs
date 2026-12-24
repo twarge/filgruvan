@@ -395,6 +395,30 @@ CREATE TABLE IF NOT EXISTS scim_members (
 CREATE INDEX IF NOT EXISTS scim_members_by_person ON scim_members(person);
 ";
 
+/// Who administers when, and whom the provider refuses, see
+/// `auth::administration`. Like the pictures, they need no version of their own.
+const OPENED: &str = "
+CREATE TABLE IF NOT EXISTS opened (        -- administration, for a browser
+    session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    until INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS confirmed (     -- one action, with a passkey
+    session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    action TEXT NOT NULL,
+    until INTEGER NOT NULL,
+    PRIMARY KEY (session, action)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS refused (       -- until the provider vouches for them again
+    user TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    why TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS before_restore ( -- devices that have to sign in again
+    token BLOB PRIMARY KEY,            -- as in `sessions`
+    at INTEGER NOT NULL
+) WITHOUT ROWID;
+";
+
 /// All that a search by name reads, see `model::search`. Like the pictures, it
 /// needs no version of its own.
 const NAMES: &str = "
@@ -482,6 +506,7 @@ impl Db {
                 connection.execute_batch(CACHES)?;
                 connection.execute_batch(LINKS)?;
                 connection.execute_batch(SCIM)?;
+                connection.execute_batch(OPENED)?;
                 connection.execute_batch(NAMES)?;
                 let tx = connection.transaction()?;
                 for column in AUDIT_COLUMNS {
@@ -559,8 +584,12 @@ pub fn set_meta(db: &Connection, key: &str, value: &str) -> rusqlite::Result<()>
 /// number from that time may pass for one that is given out from here on.
 /// Those up to here mean the same as ever.
 ///
-/// Public links that were ended since the backup are there again. So all of
-/// them are switched off, until an administrator has looked.
+/// Whatever was taken away since the backup is there again: a lost Mac's
+/// session, a deleted key, a link that was ended. Nobody can tell which, so
+/// nothing that lets anyone in outlives a restore. Everyone signs in again,
+/// and links rest until their makers did and an administrator has looked.
+/// Devices are told so in other words than when someone signs them out, as
+/// they may hold what the backup doesn't have, and mustn't delete it.
 pub fn restored(db: &Connection) -> rusqlite::Result<()> {
     let epoch = new_id();
     set_meta(db, "epoch", &epoch)?;
@@ -568,6 +597,9 @@ pub fn restored(db: &Connection) -> rusqlite::Result<()> {
     let entries = "INSERT OR REPLACE INTO audit_branches SELECT coalesce(max(id), 0), ?1 FROM audit";
     db.execute(entries, [epoch])?;
     db.execute("DELETE FROM meta WHERE key = ?1", [crate::model::links::RULES])?;
+    db.execute("INSERT OR REPLACE INTO before_restore SELECT token, ?1 FROM sessions WHERE kind = 'device'", [now()])?;
+    db.execute("INSERT OR REPLACE INTO refused SELECT id, ?1, 'restored' FROM users", [now()])?;
+    db.execute_batch("DELETE FROM sessions; DELETE FROM audit_keys; DELETE FROM caches; DELETE FROM scim;")?;
     db.execute("DELETE FROM views", ()).map(drop)
 }
 

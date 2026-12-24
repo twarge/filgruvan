@@ -5,7 +5,7 @@ use super::{Admin, list_sessions, scim};
 use crate::{
     app::App,
     audit::{By, Entry, Event},
-    auth::{Session, end_sessions},
+    auth::{self, Session, end_sessions},
     db,
     error::{Error, Result},
     model::{
@@ -154,8 +154,10 @@ async fn delete_user(
         return Err(Error::Invalid("You can’t remove yourself.".into()));
     }
     // Their unfinished uploads go first, while there is a record of them.
-    let (user, by) = (id.clone(), session.by());
+    let (user, by, config) = (id.clone(), session.clone(), app.config.clone());
     let uploads = app.db.run(move |tx| {
+        auth::confirm(tx, &config, &by, &format!("delete_user:{user}"))?;
+        let by = by.by();
         end_sessions(tx, &by, Event::EndSession, Some("person_removed"), "user = ?1", [&user])?;
         let mut uploads = tx.prepare("SELECT id FROM uploads WHERE user = ?1")?;
         let ids = uploads.query_map([user], |r| r.get::<_, String>(0))?;
@@ -239,10 +241,14 @@ struct NewSpace {
 async fn create_space(
     State(app): State<App>, Admin(session): Admin, Json(q): Json<NewSpace>,
 ) -> Result<Json<Value>> {
+    let config = app.config.clone();
     let id = app
         .db
         .run(move |tx| {
             Session::admin(tx, &session.id)?;
+            if !q.members.is_empty() {
+                auth::confirm(tx, &config, &session, "create_space")?;
+            }
             let id = model::create_space(tx, &q.name, None, q.quota)?;
             Entry::new(Event::CreateSpace, &session.by()).item(tx, &id)?.with("quota", q.quota).save(tx)?;
             save_members(tx, &id, &q.members, &session.by())?;
@@ -264,6 +270,7 @@ fn save_members(db: &Connection, space: &str, members: &[Member], by: &By) -> Re
 async fn set_members(
     State(app): State<App>, Admin(session): Admin, Path(id): Path<String>, Json(new): Json<Vec<Member>>,
 ) -> Result<Json<Value>> {
+    let config = app.config.clone();
     app.db
         .run(move |tx| {
             Session::admin(tx, &session.id)?;
@@ -273,6 +280,7 @@ async fn set_members(
                 let grants = sharing::grants(tx, &id)?.into_iter();
                 Ok::<_, Error>(grants.map(|m| format!("{} ({})", m.name, format!("{:?}", m.role).to_lowercase())).collect::<Vec<_>>())
             };
+            auth::confirm(tx, &config, &session, &format!("share_space:{id}"))?;
             let was = members(tx)?;
             save_members(tx, &id, &new, &session.by())?;
             let list = members(tx)?;
@@ -330,9 +338,11 @@ async fn update_space(
 async fn delete_space(
     State(app): State<App>, Admin(session): Admin, Path(id): Path<String>,
 ) -> Result<Json<Value>> {
+    let config = app.config.clone();
     app.db
         .run(move |tx| {
             tx.query_row("SELECT 1 FROM nodes WHERE id = ?1 AND parent IS NULL", [&id], |_| Ok(()))?;
+            auth::confirm(tx, &config, &session, &format!("delete_space:{id}"))?;
             let entry = Entry::new(Event::DeleteSpace, &session.by()).item(tx, &id)?.with("items", items_in(tx, &id)?);
             entry.save(tx)?;
             model::links::end_in(tx, &session.by(), &id)?;
@@ -350,10 +360,12 @@ async fn shares(State(app): State<App>, _: Admin) -> Result<Json<Vec<sharing::Sh
 async fn end_share(
     State(app): State<App>, Admin(session): Admin, Path(folder): Path<String>, Query(to): Query<Principal>,
 ) -> Result<Json<Value>> {
+    let config = app.config.clone();
     app.db
         .run(move |tx| {
             // The members of a space are changed with `set_members`.
             tx.query_row("SELECT 1 FROM nodes WHERE id = ?1 AND parent IS NOT NULL", [&folder], |_| Ok(()))?;
+            auth::confirm(tx, &config, &session, &format!("unshare:{folder}"))?;
             sharing::end(tx, &session.by(), &folder, &to).map(drop)
         })
         .await?;
@@ -389,6 +401,7 @@ async fn update_group(
 }
 
 async fn save_group(app: App, by: Session, id: Option<String>, new: NewGroup) -> Result<Json<Value>> {
+    let config = app.config.clone();
     let save = move |tx: &rusqlite::Transaction| {
         Session::admin(tx, &by.id)?;
         let was = sharing::teams(tx)?.into_iter().find(|team| Some(&team.id) == id.as_ref());
@@ -402,6 +415,10 @@ async fn save_group(app: App, by: Session, id: Option<String>, new: NewGroup) ->
         let before = id.as_deref().map(&mut members).transpose()?.unwrap_or_default();
         let saved = sharing::save_team(tx, id.as_deref(), &new.name, &new.members)?;
         let after = members(&saved)?;
+        if before != after {
+            let action = id.as_ref().map_or("create_group".into(), |id| format!("change_group:{id}"));
+            auth::confirm(tx, &config, &by, &action)?;
+        }
         let (name, names) = (new.name.trim(), after.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>());
         let entry = Entry::new(if id.is_some() { Event::ChangeGroup } else { Event::CreateGroup }, &by.by());
         let mut entry = entry.about("local", &saved, name);
@@ -425,8 +442,10 @@ async fn save_group(app: App, by: Session, id: Option<String>, new: NewGroup) ->
 async fn delete_group(
     State(app): State<App>, Admin(session): Admin, Path(id): Path<String>,
 ) -> Result<Json<Value>> {
+    let config = app.config.clone();
     app.db
         .run(move |tx| {
+            auth::confirm(tx, &config, &session, &format!("delete_group:{id}"))?;
             let by = session.by();
             let members = sharing::teams(tx)?.into_iter().find(|team| team.id == id).map(|team| team.members);
             let name = sharing::delete_team(tx, &by, &id)?;

@@ -64,6 +64,10 @@ pub struct SignIn {
     /// Members of this one may also read the audit log. Administrators always may.
     #[serde(default)]
     pub audit_group: Option<String>,
+    /// Whether an administrator's passkey is asked for again before each action
+    /// that does much harm in the wrong hands, see `auth::confirm`.
+    #[serde(default)]
+    pub confirm_risky_actions: bool,
 }
 
 impl SignIn {
@@ -176,10 +180,11 @@ impl Config {
     /// kept, for the audit log. No keys, and nothing of where they are.
     pub fn policy(&self) -> serde_json::Map<String, serde_json::Value> {
         let Retention { versions, trash_days, purge_days, backups, audit_days } = self.retention;
-        let SignIn { issuer, user_group, admin_group, audit_group, .. } = &self.sign_in;
+        let SignIn { issuer, user_group, admin_group, audit_group, confirm_risky_actions, .. } = &self.sign_in;
         let all = serde_json::json!({
             "public_url": self.public_url, "tls": self.tls.is_some(), "require_fips": self.require_fips,
             "issuer": issuer, "user_group": user_group, "admin_group": admin_group, "audit_group": audit_group,
+            "confirm_risky_actions": confirm_risky_actions,
             "desktop_and_documents": self.desktop_and_documents, "full_timelines": self.full_timelines,
             "viewers_see_past": self.viewers_see_past, "sync_kept_folders": self.sync_kept_folders, "versions": versions, "trash_days": trash_days,
             "purge_days": purge_days, "backups": backups, "audit_days": audit_days,
@@ -209,7 +214,7 @@ mod tests {
     fn the_example_is_a_good_start() {
         let config = Config::load(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/filgruvan.example.toml"))).unwrap();
         assert!(config.require_fips && config.tls.is_some() && config.is_https());
-        assert!(!config.full_timelines && !config.viewers_see_past);
+        assert!(!config.full_timelines && !config.viewers_see_past && !config.sign_in.confirm_risky_actions);
         // It says that these are what they are anyway.
         assert_eq!(format!("{:?}", config.retention), format!("{:?}", Retention::default()));
         assert_eq!(config.desktop_and_documents, Offer::default());

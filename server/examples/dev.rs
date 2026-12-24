@@ -3,7 +3,8 @@
 //! `target/dev`, or in a folder named after `--`; delete it to start over.
 //! A port after that is for a second one beside it. The stand-in gets the next.
 //! After that, `apart` has each Mac choose for itself what to keep downloaded,
-//! and `cache` runs one for this machine, on the second port after its own.
+//! `cache` runs one for this machine, on the second port after its own, and
+//! `confirm` asks for a passkey before each risky action.
 
 #[path = "../tests/support/idp.rs"]
 #[allow(dead_code)]
@@ -37,9 +38,11 @@ async fn main() -> Result<(), String> {
         "public_url = \"http://localhost:{port}\"\nlisten = \"127.0.0.1:{port}\"\ndata = \"data\"\nstorage = \"nas\"\n\
          master_key = \"master.key\"\ndesktop_and_documents = \"suggest\"\nrequire_fips = false\n\
          sync_kept_folders = {synced}\ndocument_reader = {socket:?}\n[sign_in]\nissuer = \"{}\"\nclient_id = \"{}\"\n\
-         client_secret_file = \"secret\"\nuser_group = \"filgruvan-users\"\nadmin_group = \"filgruvan-admins\"\n",
+         client_secret_file = \"secret\"\nuser_group = \"filgruvan-users\"\nadmin_group = \"filgruvan-admins\"\n\
+         confirm_risky_actions = {}\n",
         idp.issuer,
-        idp::CLIENT
+        idp::CLIENT,
+        wants("confirm")
     );
     fs::write(dir.join("filgruvan.toml"), settings).map_err(|e| e.to_string())?;
     let config = Config::load(&dir.join("filgruvan.toml"))?;

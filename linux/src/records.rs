@@ -190,6 +190,15 @@ fn all<T: DeserializeOwned>(db: &Connection, table: &str) -> Result<HashMap<Stri
     Ok(found)
 }
 
+/// Whether what is synced here is of the person with this space of their own.
+pub fn are_of(path: &Path, own: &str) -> Result<bool> {
+    if !path.exists() {
+        return Ok(true);
+    }
+    let query = "SELECT NOT EXISTS (SELECT 1 FROM items) OR EXISTS (SELECT 1 FROM items WHERE id = ?1)";
+    Ok(connect(path)?.query_row(query, [own], |r| r.get(0))?)
+}
+
 pub fn connect(path: &Path) -> Result<Connection> {
     let db = Connection::open(path)?;
     db.busy_timeout(Duration::from_secs(10))?;

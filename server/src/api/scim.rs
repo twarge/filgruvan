@@ -585,11 +585,13 @@ pub fn overview(db: &Connection) -> Result<Value> {
 /// Answers with the address and the token, this once. A token from before
 /// stops, and what Pocket ID said until now stays.
 async fn turn_on(State(app): State<App>, Admin(session): Admin) -> Result<Json<Value>> {
+    let config = app.config.clone();
     let token = format!("{TOKEN}{}", new_secret());
     let hash = sha256(token.as_bytes());
     app.db
         .run(move |tx| {
             Session::admin(tx, &session.id)?;
+            auth::confirm(tx, &config, &session, "set_up_scim")?;
             tx.execute("DELETE FROM scim", ())?;
             let row = (hash, now(), &session.user.id);
             tx.execute("INSERT INTO scim (token, created_at, created_by) VALUES (?1, ?2, ?3)", row)?;

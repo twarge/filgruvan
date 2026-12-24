@@ -68,11 +68,23 @@ export class Failure extends Error {
     super(body.message ?? "The server didn’t answer as expected.");
     this.status = status;
     this.code = body.code;
+    this.action = body.action;
     this.item = body.item;
   }
 }
 
 export async function api(method, path, body, signal) {
+  try {
+    return await call(method, path, body, signal);
+  } catch (error) {
+    // A page that can't be shown says so itself.
+    if (method === "GET" || !["admin_closed", "unconfirmed"].includes(error.code)) throw error;
+    if (!await prove(error)) throw new DOMException("No passkey", "AbortError");
+    return api(method, path, body, signal);
+  }
+}
+
+async function call(method, path, body, signal) {
   const raw = body instanceof Blob;
   let answer;
   try {
@@ -101,6 +113,35 @@ export async function attempt(work) {
     if (!(error instanceof Failure)) console.error(error);
   }
 }
+
+// MARK: The passkey, for administrators
+
+const NOT_OPENED = {
+  "no-access": "Pocket ID says that you may not do this any more.",
+  "no-passkey": "Pocket ID didn’t ask for your passkey just now. Please try again.",
+  "someone-else": "That was someone else’s passkey. Use the one of the person who is signed in here.",
+  unavailable: "Pocket ID can’t be reached right now, and nobody can administer without it. Try again in a moment.",
+};
+export const whyNotOpened = (reason) => h("div", { className: "note", role: "alert" }, icon("alert"), NOT_OPENED[reason] ?? "That didn’t finish. Please try again.");
+
+/** What the small window with Pocket ID in it says at its end, to all tabs. */
+export const passkeys = new BroadcastChannel("filgruvan-passkeys");
+
+/** Asks for the passkey in a window of its own, so that what someone was doing
+ * here isn't lost. Resolves to whether to try that again. */
+const prove = ({ code, action }) => dialog((close) => {
+  const query = new URLSearchParams({ return_to: "/opened", ...(action && { confirm: action }) });
+  const said = h("div"), heard = ({ data }) => data.reason ? said.replaceChildren(whyNotOpened(data.reason)) : close(true);
+  passkeys.addEventListener("message", heard);
+  const open = () => {
+    said.replaceChildren();
+    if (!window.open(`/auth/admin?${query}`, "filgruvan-passkey", "popup,width=520,height=720")) toast("Your browser blocked the window for the passkey. Allow it, then try again.");
+  };
+  const body = h("div", { className: "body" }, h("h2", {}, "Use your passkey"),
+    h("p", { className: "soft" }, code === "unconfirmed" ? "This server asks for it before each action like this one." : "Administration stays open for 10 minutes, and that is over. What you were doing goes on afterwards."),
+    said, h("div", { className: "buttons" }, button("Cancel", () => close(false)), button("Use passkey", open, { kind: "main", autofocus: true })));
+  return [body, () => passkeys.removeEventListener("message", heard)];
+});
 
 // MARK: Words and numbers
 
@@ -139,13 +180,15 @@ export function toast(message, action) {
   setTimeout(() => { node.remove(); if (!toasts.children.length) toasts.hidePopover(); }, action ? 9000 : 6000);
 }
 
-/** Shows a dialog and resolves when it closes. `build` gets a way to close it. */
+/** Shows a dialog and resolves when it closes. `build` gets a way to close it,
+ * and can return what to do then beside what to show. */
 export function dialog(build, { large = false } = {}) {
   return new Promise((resolve) => {
     let result;
-    const node = h("dialog", { className: large ? "large" : "", onclose: () => { node.remove(); resolve(result); } });
+    const node = h("dialog", { className: large ? "large" : "", onclose: () => { node.remove(); after?.(); resolve(result); } });
     const close = (value) => { result = value; node.close(); };
-    node.append(build(close));
+    const [body, after] = [build(close)].flat();
+    node.append(body);
     node.addEventListener("click", (e) => { if (e.target === node) close(); });
     document.body.append(node);
     node.showModal();

@@ -287,11 +287,18 @@ private func item(_ change: (inout Item) -> Void = { _ in }) -> Item {
     @Test(arguments: [
         ("signed_out", NSFileProviderError.notAuthenticated), ("not_found", .noSuchItem), ("cursor_expired", .syncAnchorExpired),
         ("over_quota", .insufficientQuota), ("forbidden", .cannotSynchronize), ("unavailable", .serverUnreachable),
-        ("internal", .serverUnreachable), ("name_taken", .filenameCollision),
+        ("sign_in_again", .notAuthenticated), ("internal", .serverUnreachable), ("name_taken", .filenameCollision),
     ])
     func speaksTheSystemsLanguage(code: String, expected: NSFileProviderError.Code) {
         let error = providerError(Problem(status: 0, code: code, message: ""))
         #expect(error.domain == NSFileProviderErrorDomain && error.code == expected.rawValue)
+    }
+
+    /// The app takes the files off the Mac only if someone ended its session.
+    /// After a restore, they may be newer than what the server has.
+    @Test func aRestoredServerTakesNothingAway() {
+        #expect(Problem.isSignedOut(Problem(status: 401, code: "signed_out", message: "")))
+        #expect(!Problem.isSignedOut(Problem(status: 401, code: "sign_in_again", message: "")))
     }
 
     @Test func sendsAgainWhatTheServerLost() async throws {

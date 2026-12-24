@@ -4,7 +4,7 @@
 use crate::{
     app::App,
     audit::{self, By, Entry, Event, Filter, Origin, Page, Trail, Who},
-    auth::Session,
+    auth::{self, Session, vouched},
     crypto::{new_id, new_secret, sha256},
     db::{self, now},
     error::{Error, Result},
@@ -35,7 +35,8 @@ pub fn routes() -> Router<App> {
 
 const AUDITORS: &str = "That’s for administrators and auditors.";
 
-/// Someone who may read the log, signed in.
+/// Someone who may read the log, in a browser where they showed their passkey
+/// a few minutes ago.
 struct Auditor(Session);
 
 impl FromRequestParts<App> for Auditor {
@@ -43,7 +44,11 @@ impl FromRequestParts<App> for Auditor {
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self> {
         let session = <Session as FromRequestParts<App>>::from_request_parts(parts, app).await?;
-        if app.config.reads_audit(&session.user) { Ok(Self(session)) } else { Err(Error::Forbidden(AUDITORS)) }
+        if !app.config.reads_audit(&session.user) {
+            return Err(Error::Forbidden(AUDITORS));
+        }
+        session.is_open()?;
+        Ok(Self(session))
     }
 }
 
@@ -71,19 +76,21 @@ impl FromRequestParts<App> for Reader {
     }
 }
 
-/// A key is worth what whoever made it may do now.
+/// A key is worth what whoever made it may do now, and nothing once the
+/// provider refuses them.
 async fn with_key(app: &App, key: &str, address: String) -> Result<By> {
     let (token, config) = (sha256(key.as_bytes()), app.config.clone());
     app.db
         .run(move |tx| {
-            let query = "SELECT k.id, k.name, k.used_at, u.is_admin, u.groups FROM audit_keys k JOIN users u ON u.id = k.created_by
+            let query = "SELECT k.id, k.name, k.used_at, u.is_admin, u.groups, u.id FROM audit_keys k JOIN users u ON u.id = k.created_by
                          WHERE k.token = ?1 AND k.expires_at > ?2";
             let found = tx.query_row(query, (token, now()), |r| {
                 let groups: Vec<String> = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?, config.may_audit(r.get(3)?, &groups)))
+                let may = config.may_audit(r.get(3)?, &groups);
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?, may, r.get::<_, String>(5)?))
             });
-            let (id, name, used, may) = found.optional()?.ok_or(Error::SignedOut)?;
-            if !may {
+            let (id, name, used, may, maker) = found.optional()?.ok_or(Error::SignedOut)?;
+            if !may || !vouched(tx, &maker)? {
                 return Err(Error::SignedOut);
             }
             if used.is_none_or(|used| now() - used > 5 * 60_000) {
@@ -198,19 +205,31 @@ struct Key {
     by: String,
     expires: i64,
     used: Option<i64>,
+    /// Whether it works now.
+    works: bool,
 }
 
 async fn keys(State(app): State<App>, _: Auditor) -> Result<Json<Vec<Key>>> {
+    let config = app.config.clone();
     app.db
-        .run(|tx| {
+        .run(move |tx| {
             let mut query = tx.prepare(
-                "SELECT k.id, k.name, k.created_at, u.name, k.expires_at, k.used_at FROM audit_keys k
+                "SELECT k.id, k.name, k.created_at, u.name, k.expires_at, k.used_at, u.is_admin, u.groups, u.id FROM audit_keys k
                  JOIN users u ON u.id = k.created_by WHERE k.expires_at > ?1 ORDER BY k.created_at DESC",
             )?;
             let rows = query.query_map([now()], |r| {
-                Ok(Key { id: r.get(0)?, name: r.get(1)?, created: r.get(2)?, by: r.get(3)?, expires: r.get(4)?, used: r.get(5)? })
+                let groups: Vec<String> = serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default();
+                let works = config.may_audit(r.get(6)?, &groups);
+                let key = Key { id: r.get(0)?, name: r.get(1)?, created: r.get(2)?, by: r.get(3)?, expires: r.get(4)?, used: r.get(5)?, works };
+                Ok((key, r.get::<_, String>(8)?))
             })?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
+            let mut keys = vec![];
+            for row in rows {
+                let (mut key, maker) = row?;
+                key.works = key.works && vouched(tx, &maker)?;
+                keys.push(key);
+            }
+            Ok(keys)
         })
         .await
         .map(Json)
@@ -240,6 +259,7 @@ async fn create_key(State(app): State<App>, Auditor(session): Auditor, Json(q): 
             if !config.reads_audit(&Session::user(tx, &session.id)?) {
                 return Err(Error::Forbidden(AUDITORS));
             }
+            auth::confirm(tx, &config, &session, "create_key")?;
             let row = (&id, token, &name, now(), &session.user.id, expires);
             tx.execute("INSERT INTO audit_keys (id, token, name, created_at, created_by, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", row)?;
             Entry::new(Event::CreateKey, &session.by()).with("key", &id).with("expires", expires).saying(name).save(tx)

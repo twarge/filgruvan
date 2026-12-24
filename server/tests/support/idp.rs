@@ -45,6 +45,9 @@ pub struct Idp {
     p256: PKey<Private>,
     p384: PKey<Private>,
     pub people: Mutex<HashMap<String, Person>>,
+    /// How many seconds ago someone who is asked for their passkey used it. None
+    /// if it doesn't say, as a provider that doesn't know the question.
+    pub passkey: Mutex<Option<i64>>,
     codes: Mutex<HashMap<String, (HashMap<String, String>, String)>>,
     refresh: Mutex<HashMap<String, (String, String)>>,
     access: Mutex<HashMap<String, String>>,
@@ -66,6 +69,7 @@ impl Idp {
             p256: ec(Nid::X9_62_PRIME256V1),
             p384: ec(Nid::SECP384R1),
             people: Mutex::new(people.collect()),
+            passkey: Mutex::new(Some(0)),
             codes: Mutex::default(),
             refresh: Mutex::default(),
             access: Mutex::default(),
@@ -120,11 +124,11 @@ impl Idp {
         self.sign(&claims)
     }
 
-    fn issue(&self, who: &str, nonce: Option<&str>) -> Json<Value> {
+    fn issue(&self, who: &str, more: Value) -> Json<Value> {
         let (access, refresh) = (new_secret(), new_secret());
         self.access.lock().unwrap().insert(access.clone(), who.into());
         self.refresh.lock().unwrap().insert(refresh.clone(), (who.into(), String::new()));
-        let id_token = self.sign(&self.claims(who, nonce.map_or(json!({}), |n| json!({ "nonce": n }))));
+        let id_token = self.sign(&self.claims(who, more));
         Json(json!({ "access_token": access, "token_type": "Bearer", "expires_in": 3600, "id_token": id_token, "refresh_token": refresh }))
     }
 }
@@ -182,7 +186,7 @@ async fn token(State(idp): Idps, headers: HeaderMap, Form(q): Form<HashMap<Strin
     if headers.get(header::AUTHORIZATION).is_none_or(|v| v != expected.as_str()) {
         return refuse(StatusCode::UNAUTHORIZED, "invalid_client");
     }
-    let (who, nonce) = match q["grant_type"].as_str() {
+    let (who, more) = match q["grant_type"].as_str() {
         "authorization_code" => {
             let Some((asked, who)) = idp.codes.lock().unwrap().remove(&q["code"]) else {
                 return refuse(StatusCode::BAD_REQUEST, "invalid_grant");
@@ -191,18 +195,24 @@ async fn token(State(idp): Idps, headers: HeaderMap, Form(q): Form<HashMap<Strin
             if asked["code_challenge"] != challenge || asked["redirect_uri"] != q["redirect_uri"] {
                 return refuse(StatusCode::BAD_REQUEST, "invalid_grant");
             }
-            (who, asked.get("nonce").cloned())
+            // Otherwise it is enough that they are signed in here.
+            let ago = if asked.get("prompt").is_some_and(|p| p == "login") { *idp.passkey.lock().unwrap() } else { Some(3 * 3600) };
+            let mut more = json!({ "nonce": asked["nonce"] });
+            if let Some(ago) = ago {
+                more["auth_time"] = json!(jiff::Timestamp::now().as_second() - ago);
+            }
+            (who, more)
         }
         // Works once.
         _ => match idp.refresh.lock().unwrap().remove(&q["refresh_token"]) {
-            Some((who, _)) => (who, None),
+            Some((who, _)) => (who, json!({})),
             None => return refuse(StatusCode::BAD_REQUEST, "invalid_grant"),
         },
     };
     if idp.people.lock().unwrap()[&who].disabled {
         return refuse(StatusCode::BAD_REQUEST, "invalid_grant");
     }
-    idp.issue(&who, nonce.as_deref()).into_response()
+    idp.issue(&who, more).into_response()
 }
 
 async fn userinfo(State(idp): Idps, headers: HeaderMap) -> Response {

@@ -9,7 +9,7 @@ use super::Admin;
 use crate::{
     app::App,
     audit::{self, By, Entry, Event, Origin, Who},
-    auth::Client,
+    auth::{self, Client},
     config::is_local,
     crypto::{new_id, new_secret, sha256, unhex},
     db::now,
@@ -195,6 +195,8 @@ async fn add(State(app): State<App>, Admin(session): Admin, Json(q): Json<New>) 
     if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
         return Err(Error::Invalid("Give it a name of up to 100 characters.".into()));
     }
+    let (config, by) = (app.config.clone(), session.clone());
+    app.db.run(move |tx| auth::confirm(tx, &config, &by, "add_cache")).await?;
     let code = app.codes.make(&name, session.by());
     let link = app.config.url(&format!("/cache/{code}"));
     Ok(Json(json!({ "line": format!("curl -fsSL {link} | sh"), "link": link })))
@@ -326,7 +328,8 @@ async fn join(State(app): State<App>, Key(key): Key, client: Client, Json(q): Js
                 // They may not be an administrator any more.
                 Some(id) => {
                     let query = "SELECT name FROM users WHERE id = ?1 AND is_admin";
-                    tx.query_row(query, [id], |r| r.get(0)).optional()?.ok_or(Error::NotFound)?
+                    let name = tx.query_row(query, [id], |r| r.get(0)).optional()?.ok_or(Error::NotFound)?;
+                    if auth::vouched(tx, id)? { name } else { return Err(Error::NotFound) }
                 }
                 None => String::new(),
             };

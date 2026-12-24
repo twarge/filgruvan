@@ -3,7 +3,7 @@
 use clap::{Parser, Subcommand};
 use filer::{
     account::{self, Account},
-    error::{Error, Result},
+    error::{Error, Result, SIGN_IN_AGAIN},
     records, run, server, sign_in,
     sync::Settings,
 };
@@ -91,6 +91,16 @@ async fn start(text: &str, folder: Option<PathBuf>, by_code: bool) -> Result<()>
     };
     let others = Account::all()?;
     if let Some(known) = others.iter().find(|other| other.address == address && other.ended.is_none()) {
+        // The server was restored from a backup, perhaps.
+        if known.server()?.own_space().await.is_err_and(|e| e.is(SIGN_IN_AGAIN)) {
+            let (token, person) = sign_in::sign_in(server::Server::new(address, None)?, by_code).await?;
+            sign_in::renew(known, &token).await?;
+            println!("Signed in as {person}. {} goes on where it was.", known.folder.display());
+            if !run::wake() {
+                println!("Start syncing with: systemctl --user start filer, or: filer run");
+            }
+            return Ok(());
+        }
         return stop(format!("{} is in sync with it already, for {}.", known.folder.display(), known.person));
     }
     let folder = match folder {
