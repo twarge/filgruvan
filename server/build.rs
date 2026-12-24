@@ -36,7 +36,7 @@ fn main() {
     println!("cargo:rustc-link-search=native={sdk}/usr/lib/swift");
     println!("cargo:rustc-link-search=native={}", toolchain.display());
     println!("cargo:rustc-link-lib=static=filgruvan_corecrypto");
-    for framework in ["CryptoKit", "Foundation", "Security"] {
+    for framework in ["CryptoKit", "Foundation", "Network", "Security"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
 }

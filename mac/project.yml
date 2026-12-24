@@ -52,8 +52,11 @@ targets:
             UTTypeDescription: Shared folder
             UTTypeConformsTo: [com.apple.icon-decoration.badge]
             UTTypeIcons: { UTTypeSymbolName: person.2.fill }
+        # Also for the extension. Apple wants it here, and not there.
+        NSLocalNetworkUsageDescription: Large files that others in your office already have can come from a cache there, instead of over the internet.
         NSAppTransportSecurity: &ats
-          # Only so that a server on this Mac can be tried without a certificate.
+          # So that a server on this Mac can be tried without a certificate, and
+          # for a cache in the office. Its certificate is checked by `Neighbours`.
           NSAllowsLocalNetworking: true
     entitlements:
       path: Support/App.entitlements

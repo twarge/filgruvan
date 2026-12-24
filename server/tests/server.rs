@@ -8,8 +8,10 @@ use bytes::Bytes;
 use filgruvan::{
     app::{self, App, Lock},
     audit, auth,
+    blocks::{BLOCK, ENTRY},
+    cache,
     config::Config,
-    crypto::{new_secret, sha256},
+    crypto::{Key, new_secret, sha256, unhex},
     db::Db,
     keys::MasterKeys,
     serve,
@@ -183,6 +185,17 @@ impl World {
         send("POST", &format!("{}{path}", self.base), &headers, body.to_string()).await
     }
 
+    /// The code of a link for a new cache.
+    async fn cache_code(&self, name: &str) -> String {
+        let made = self.browser("ann").await.call("POST", "/api/admin/caches", json!({ "name": name })).await.ok();
+        cache::link(made["link"].as_str().unwrap()).unwrap().1
+    }
+
+    async fn as_cache(&self, key: &str, path: &str, body: &Value) -> Answer {
+        let headers = [("authorization", &*format!("Bearer {key}")), ("content-type", "application/json")];
+        send("POST", &format!("{}{path}", self.base), &headers, body.to_string()).await
+    }
+
     async fn logout_everywhere(&self, token: &str) -> u16 {
         let headers = [("content-type", "application/x-www-form-urlencoded")];
         let url = format!("{}/auth/backchannel-logout", self.base);
@@ -236,6 +249,353 @@ impl Person<'_> {
 
 fn sample(len: usize) -> Vec<u8> {
     (0..len).map(|i| (i * 7 % 253) as u8).collect()
+}
+
+/// A running cache with what it needs, and a server that knows it.
+struct Office {
+    world: World,
+    dir: tempfile::TempDir,
+    settings: cache::Settings,
+    running: tokio::task::JoinHandle<Result<(), String>>,
+}
+
+const CACHE_KEY: &str = "filgruvan-the-key-of-a-cache-in-the-office";
+/// Of one that has joined, but never started.
+const OTHER_KEY: &str = "filgruvan-the-key-of-a-cache-somewhere-else";
+
+impl Office {
+    async fn new() -> Self {
+        let world = World::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        private(&dir.path().join("cache.key"), CACHE_KEY);
+        let settings = cache::Settings {
+            server: world.base.parse().unwrap(),
+            listen: ([127, 0, 0, 1], free_port()).into(),
+            address: None,
+            data: dir.path().join("data"),
+            size: 1,
+            key_file: dir.path().join("cache.key"),
+            store: None,
+            tls: None,
+            require_fips: false,
+        };
+        let other = json!({ "code": world.cache_code("Elsewhere").await, "address": "https://192.0.2.1:8444", "certificate": "ab".repeat(32),
+            "version": "1", "held": 0, "size": 1, "sent": 0, "fetched": 0 });
+        world.as_cache(OTHER_KEY, "/api/caches/join", &other).await.ok();
+        assert_eq!(cache::join(&settings, &world.cache_code("Office").await).await.unwrap(), "Office");
+        let running = Self::start(&settings).await;
+        let office = Self { world, dir, settings, running };
+        office.is_known().await;
+        office
+    }
+
+    /// Waits until the server has heard that it is there.
+    async fn is_known(&self) {
+        let ann = self.world.browser("ann").await;
+        for _ in 0..200 {
+            if !ann.get("/api/me").await.ok()["cache"].is_null() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("it hasn’t checked in");
+    }
+
+    async fn start(settings: &cache::Settings) -> tokio::task::JoinHandle<Result<(), String>> {
+        let running = tokio::spawn(cache::run(settings.clone(), std::future::pending()));
+        while tokio::net::TcpStream::connect(settings.listen).await.is_err() {
+            assert!(!running.is_finished());
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        running
+    }
+
+    async fn restart(&mut self, change: impl FnOnce(&mut cache::Settings)) {
+        self.running.abort();
+        _ = (&mut self.running).await;
+        while tokio::net::TcpStream::connect(self.settings.listen).await.is_ok() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        change(&mut self.settings);
+        self.running = Self::start(&self.settings).await;
+    }
+
+    async fn part(&self, ticket: &str, index: u64) -> Answer {
+        let url = format!("http://{}/parts/{index}", self.settings.listen);
+        send("GET", &url, &[("authorization", &format!("Bearer {ticket}"))], "").await
+    }
+
+    /// As a cache asks the server.
+    async fn asks(&self, key: &str, method: &str, path: &str, body: Value) -> Answer {
+        let headers = [("authorization", &*format!("Bearer {key}")), ("content-type", "application/json")];
+        send(method, &format!("{}/api/nearby/{path}", self.world.base), &headers, body.to_string()).await
+    }
+
+    /// As a device puts it together.
+    async fn read(&self, told: &Value) -> Vec<u8> {
+        let size = told["size"].as_u64().unwrap();
+        let bytes = base64::prelude::BASE64_STANDARD.decode(told["key"].as_str().unwrap()).unwrap();
+        let (key, id) = (Key::from_bytes(bytes.try_into().unwrap()), unhex::<16>(told["object"].as_str().unwrap()).unwrap());
+        let mut data = vec![];
+        for index in 0..size.div_ceil(CHUNK) {
+            let sealed = self.part(told["ticket"].as_str().unwrap(), index).await;
+            assert_eq!(sealed.status, 200);
+            data.extend(key.open(&[&id[..], &size.to_le_bytes(), &index.to_le_bytes()].concat(), &sealed.body).unwrap());
+        }
+        data
+    }
+
+    fn kept(&self) -> usize {
+        fs::read_dir(self.dir.path().join("data/parts")).unwrap().count()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_office_gets_a_file_from_its_cache() {
+    let mut office = Office::new().await;
+    let data = sample(2 * CHUNK as usize + 99);
+    let (id, object) = {
+        let (ann, bob) = (office.world.mac("ann").await, office.world.mac("bob").await);
+        let own = ann.space("My Files").await;
+        let id = ann.put(&own, "plan.bin", &data).await;
+        let path = format!("/api/items/{id}/nearby");
+        assert_eq!(bob.get(&path).await.status, 404);
+
+        // Many at once, each with a ticket of its own.
+        let told = futures_util::future::join_all((0..12).map(async |_| ann.get(&path).await.ok())).await;
+        let read = futures_util::future::join_all(told.iter().map(|told| office.read(told))).await;
+        assert!(read.iter().all(|read| *read == data));
+        assert_eq!(office.kept(), 3);
+        assert_eq!(told[0]["address"], format!("http://{}/", office.settings.listen));
+        assert_eq!(ann.get("/api/me").await.ok()["cache"]["address"], told[0]["address"]);
+        let log = log(&office.world.browser("ann").await, "type=download").await;
+        assert_eq!(log.iter().filter(|e| e["details"]["through"] == "Office").count(), 12, "{log:?}");
+
+        // Nothing without a ticket, or past the end. What is kept is not readable.
+        let ticket = told[0]["ticket"].as_str().unwrap();
+        for (ticket, index, status) in [("guess", 0, 401), ("", 0, 401), (ticket, 3, 404), (ticket, u64::MAX, 404), (ticket, 2, 200)] {
+            assert_eq!(office.part(ticket, index).await.status, status, "{index}");
+        }
+        for file in fs::read_dir(office.dir.path().join("data/parts")).unwrap() {
+            let bytes = fs::read(file.unwrap().path()).unwrap();
+            assert!(!data.chunks(64).any(|piece| piece.len() == 64 && bytes.windows(64).step_by(1 << 16).any(|w| w == piece)));
+        }
+        (id, told[0]["object"].as_str().unwrap().to_owned())
+    };
+
+    // It still has them after a restart, and gets again what was damaged.
+    let sealed = office.world.app.config.storage.join("objects").join(&object[..2]).join(&object);
+    let aside = office.dir.path().join("aside");
+    let first = office.dir.path().join(format!("data/parts/{object}-0"));
+    fs::write(&first, vec![1; fs::metadata(&first).unwrap().len() as usize]).unwrap();
+    office.restart(|_| {}).await;
+    let ann = office.world.mac("ann").await;
+    let near = async || ann.get(&format!("/api/items/{id}/nearby")).await.ok();
+    assert_eq!(office.read(&near().await).await, data);
+    let told = near().await;
+    fs::rename(&sealed, &aside).unwrap();
+    assert_eq!(office.read(&told).await, data, "nothing is left to fetch");
+    fs::rename(&aside, &sealed).unwrap();
+    drop(ann);
+
+    // With the store in reach it needs no copy.
+    let storage = office.world.app.config.storage.clone();
+    let empty = office.dir.path().join("empty");
+    office.restart(|settings| (settings.store, settings.data) = (Some(storage), empty.clone())).await;
+    let ann = office.world.mac("ann").await;
+    let told = ann.get(&format!("/api/items/{id}/nearby")).await.ok();
+    assert_eq!(office.read(&told).await, data);
+    assert_eq!(fs::read_dir(empty.join("parts")).unwrap().count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cache_gets_only_what_devices_asked_it_for() {
+    let office = Office::new().await;
+    let w = &office.world;
+    let (ann, bob) = (w.mac("ann").await, w.mac("bob").await);
+    let own = ann.space("My Files").await;
+    let folder = ann.call("POST", "/api/folders", json!({ "parent": own, "name": "Plans" })).await.ok()["id"].as_str().unwrap().to_owned();
+    let id = ann.put(&folder, "a.bin", &sample(100)).await;
+    let people = ann.get("/api/people").await.ok();
+    let to_bob = people.as_array().unwrap().iter().find(|p| p["name"] == "Bob").unwrap()["principal"].clone();
+    let sharing = format!("/api/items/{folder}/sharing");
+    ann.call("PUT", &sharing, json!({ "kind": "user", "principal": to_bob, "role": "viewer" })).await.ok();
+    let near = async |who: &Person<'_>| who.get(&format!("/api/items/{id}/nearby")).await.ok();
+    let show = async |key: &str, told: &Value| office.asks(key, "POST", "tickets", json!({ "ticket": told["ticket"] })).await.status;
+
+    // Before anyone asks, it gets nothing. Another cache or a guess never does.
+    let told = near(&ann).await;
+    let part = format!("objects/{}/parts/0", told["object"].as_str().unwrap());
+    assert_eq!(office.asks(CACHE_KEY, "GET", &part, json!({})).await.status, 404);
+    assert_eq!(show("guess", &told).await, 401);
+    assert_eq!(show(&CACHE_KEY.replace("key", "kez"), &told).await, 401);
+    assert_eq!(w.raw("POST", "/api/nearby/tickets").await, 401);
+    assert_eq!(w.raw("GET", &format!("/api/nearby/{part}")).await, 401);
+    assert_eq!(show(OTHER_KEY, &told).await, 404);
+    // That used it up. A ticket works once.
+    assert_eq!(show(CACHE_KEY, &told).await, 404);
+    let told = near(&ann).await;
+    assert_eq!((show(CACHE_KEY, &told).await, show(CACHE_KEY, &told).await), (200, 404));
+    assert_eq!(office.asks(CACHE_KEY, "GET", &part, json!({})).await.body.len(), 128);
+    assert_eq!(office.asks(OTHER_KEY, "GET", &part, json!({})).await.status, 404);
+    assert_eq!(office.asks(CACHE_KEY, "GET", &part.replace("parts/0", "parts/1"), json!({})).await.status, 404);
+
+    // Whoever lost access or signed out since, and contents that were replaced.
+    let told = near(&bob).await;
+    ann.call("PUT", &sharing, json!({ "kind": "user", "principal": to_bob, "role": null })).await.ok();
+    assert_eq!(bob.get(&format!("/api/items/{id}")).await.status, 404);
+    assert_eq!(show(CACHE_KEY, &told).await, 404);
+    let told = near(&ann).await;
+    ann.upload(b"new", json!({ "item": id })).await.ok();
+    assert_eq!(show(CACHE_KEY, &told).await, 404);
+    let told = near(&ann).await;
+    w.app.db.run(|tx| Ok(tx.execute("DELETE FROM sessions WHERE user = (SELECT id FROM users WHERE name = 'Ann')", ())?)).await.unwrap();
+    assert_eq!(show(CACHE_KEY, &told).await, 404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cache_joins_with_a_link_and_can_be_removed() {
+    let w = World::new().await;
+    let (ann, bob) = (w.browser("ann").await, w.browser("bob").await);
+    let new = |name: &str| json!({ "name": name });
+    assert_eq!(bob.call("POST", "/api/admin/caches", new("Mine")).await.status, 403);
+    assert_eq!(bob.get("/api/admin/caches").await.status, 403);
+    for name in [" ", "a\nb", &"x".repeat(101)] {
+        assert_eq!(ann.call("POST", "/api/admin/caches", new(name)).await.status, 400);
+    }
+
+    // The line has a script. To look at it uses nothing up.
+    let made = ann.call("POST", "/api/admin/caches", new(" Oslo ")).await.ok();
+    let link = made["link"].as_str().unwrap();
+    assert_eq!(made["line"], format!("curl -fsSL {link} | sh"));
+    let path = link.strip_prefix("http://localhost").unwrap().split_once('/').unwrap().1;
+    let code = path.strip_prefix("cache/").unwrap().to_owned();
+    for _ in 0..2 {
+        let script = send("GET", &format!("{}/{path}", w.base), &[], "").await;
+        let text = String::from_utf8(script.body.to_vec()).unwrap();
+        assert!(script.status == 200 && text.contains(&format!("link='{link}'")) && !text.contains("='@"), "{text}");
+        assert!(script.headers["content-type"].to_str().unwrap().starts_with("text/plain"));
+    }
+    let program = send("GET", &format!("{}/{path}/program", w.base), &[], "").await;
+    assert_eq!(program.body.len() as u64, fs::metadata(std::env::current_exe().unwrap()).unwrap().len());
+    let wrong = send("GET", &format!("{}/cache/guess", w.base), &[], "").await;
+    assert!(String::from_utf8(wrong.body.to_vec()).unwrap().contains("exit 1"));
+    assert_eq!(send("GET", &format!("{}/cache/guess/program", w.base), &[], "").await.status, 404);
+
+    // What makes no sense doesn't use it up either, but joining does.
+    let here = |change: &dyn Fn(&mut Value)| {
+        let mut here = json!({ "code": code, "address": "https://10.20.0.5:8444", "certificate": "ab".repeat(32),
+            "version": "1", "held": 0, "size": 5, "sent": 0, "fetched": 0 });
+        change(&mut here);
+        here
+    };
+    let join = "/api/caches/join";
+    for (what, value) in [("address", "http://10.20.0.5:8444"), ("address", "https://10.20.0.5/x"), ("certificate", "ab")] {
+        assert_eq!(w.as_cache(CACHE_KEY, join, &here(&|here| here[what] = json!(value))).await.status, 400);
+    }
+    assert_eq!(w.as_cache("short", join, &here(&|_| ())).await.status, 401);
+    assert_eq!(w.as_cache(CACHE_KEY, join, &here(&|here| here["code"] = json!("guess"))).await.status, 404);
+    assert_eq!(w.as_cache(CACHE_KEY, "/api/caches/here", &here(&|_| ())).await.status, 401, "it hasn’t joined");
+    assert_eq!(w.as_cache(CACHE_KEY, join, &here(&|_| ())).await.ok()["name"], "Oslo");
+    assert_eq!(w.as_cache(OTHER_KEY, join, &here(&|_| ())).await.status, 404, "a link works once");
+
+    // It is offered once it runs, and for as long as it is heard of.
+    let near = async || ann.get("/api/me").await.ok()["cache"].clone();
+    let listed = async || ann.get("/api/admin/caches").await.ok()[0].clone();
+    assert!(near().await.is_null() && listed().await["seen"].is_null());
+    let check_in = async |change: &dyn Fn(&mut Value)| w.as_cache(CACHE_KEY, "/api/caches/here", &here(change)).await.ok();
+    check_in(&|here| here["held"] = json!(3)).await;
+    assert_eq!(near().await, json!({ "address": "https://10.20.0.5:8444/", "certificate": "ab".repeat(32) }));
+    let now = listed().await;
+    assert_eq!((&now["name"], &now["is_there"], &now["held"], &now["by"]), (&json!("Oslo"), &json!(true), &json!(3), &json!("Ann")));
+    assert_eq!(now["offices"], json!(["127.0.0.1/32"]));
+    let later = |ms: i64| {
+        let query = "UPDATE caches SET seen_at = seen_at - ?1, networks = replace(networks, '127.0.0.1/32', '192.0.2.1/32')";
+        w.app.db.run(move |tx| Ok(tx.execute(query, [ms])?))
+    };
+    later(0).await.unwrap();
+    assert!(near().await.is_null(), "that is another office");
+    check_in(&|here| here["address"] = json!("https://10.20.0.6:8444")).await;
+    assert_eq!(near().await["address"], "https://10.20.0.6:8444/");
+    check_in(&|here| here["address"] = json!("https://10.20.0.6:8444")).await;
+    w.app.db.run(|tx| Ok(tx.execute("UPDATE caches SET seen_at = seen_at - 16 * 60000", ())?)).await.unwrap();
+    assert!(near().await.is_null() && listed().await["is_there"] == false);
+
+    // The same machine once more is still one cache.
+    let again = w.cache_code("Bergen").await;
+    w.as_cache(CACHE_KEY, join, &here(&|here| here["code"] = json!(again))).await.ok();
+    let all = ann.get("/api/admin/caches").await.ok();
+    assert_eq!((all.as_array().unwrap().len(), &all[0]["name"]), (1, &json!("Bergen")));
+    check_in(&|_| ()).await;
+
+    // Once removed it gets nothing.
+    let one = format!("/api/admin/caches/{}", all[0]["id"].as_str().unwrap());
+    assert_eq!(bob.call("DELETE", &one, json!({})).await.status, 403);
+    ann.call("DELETE", &one, json!({})).await.ok();
+    assert_eq!(ann.call("DELETE", &one, json!({})).await.status, 404);
+    assert_eq!(w.as_cache(CACHE_KEY, "/api/caches/here", &here(&|_| ())).await.status, 401);
+    assert!(near().await.is_null());
+
+    // An hour is too late, and so is a link from someone who isn't an administrator any more.
+    let from_ann = w.cache_code("Late").await;
+    w.app.db.run(|tx| Ok(tx.execute("UPDATE users SET is_admin = 0 WHERE name = 'Ann'", ())?)).await.unwrap();
+    assert_eq!(w.as_cache(CACHE_KEY, join, &here(&|here| here["code"] = json!(from_ann))).await.status, 404);
+    w.app.db.run(|tx| Ok(tx.execute("UPDATE users SET is_admin = 1 WHERE name = 'Ann'", ())?)).await.unwrap();
+
+    let kinds: Vec<_> = log(&ann, "type=add_cache,change_cache,remove_cache").await.iter().map(|e| e["type"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(kinds, ["add_cache", "change_cache", "add_cache", "remove_cache"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_says_what_it_is_made_of() {
+    let w = World::new().await;
+    let (ann, bob) = (w.mac("ann").await, w.mac("bob").await);
+    let own = ann.space("My Files").await;
+    let data = sample(CHUNK as usize + 3 * BLOCK + 99);
+    let id = ann.put(&own, "plan.bin", &data).await;
+    let path = format!("/api/items/{id}/blocks");
+    // Many at once, and it is made only once.
+    let answers = futures_util::future::join_all((0..20).map(|_| ann.get(&path))).await;
+    for answer in &answers {
+        assert_eq!((answer.status, answer.body.len()), (200, 68 * ENTRY));
+        assert!(data.chunks(BLOCK).zip(answer.body.chunks(ENTRY)).all(|(block, entry)| sha256(block) == entry[4..]));
+    }
+    let count = async |sql: &'static str| w.app.db.run(move |tx| Ok(tx.query_row(sql, (), |r| r.get::<_, i64>(0))?)).await.unwrap();
+    assert_eq!((count("SELECT count(*) FROM blocks").await, count("SELECT count(*) FROM objects").await), (1, 2));
+    let content = ann.get(&format!("/api/items/{id}/content")).await;
+    for (name, of) in [("x-filgruvan-revision", "x-filgruvan-revision"), ("x-filgruvan-object", "etag")] {
+        assert_eq!(answers[0].headers[name], content.headers[of].to_str().unwrap().trim_matches('"'));
+    }
+    assert_eq!(bob.get(&path).await.status, 404);
+    // The list and the pieces fetched after it are one entry.
+    ann.raw("GET", &format!("/api/items/{id}/content"), &[("range", "bytes=0-9")], "").await;
+    let log = log(&w.browser("ann").await, "type=download").await;
+    assert_eq!(log.iter().map(|e| e["details"]["part"].clone()).collect::<Vec<_>>(), [json!("changes"), Value::Null], "{log:?}");
+
+    // Also of a file in a package. The package as such has none.
+    let upload = ann.call("POST", "/api/uploads", json!({ "size": data.len() })).await.ok()["id"].as_str().unwrap().to_owned();
+    for (i, part) in data.chunks(CHUNK as usize).enumerate() {
+        ann.raw("PUT", &format!("/api/uploads/{upload}/parts/{i}"), &[], part.to_vec()).await.ok();
+    }
+    let object = ann.call("POST", &format!("/api/uploads/{upload}/finish"), json!({})).await.ok()["id"].as_str().unwrap().to_owned();
+    let entries = json!([{ "path": "a", "kind": "file", "object": object }]);
+    let save = json!({ "key": "k".repeat(32), "parent": own, "name": "c.rtfd", "entries": entries });
+    let package = ann.call("POST", "/api/packages", save).await.ok()["item"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(ann.get(&format!("/api/items/{package}/blocks")).await.status, 400);
+    assert_eq!(ann.get(&format!("/api/items/{package}/blocks?object={object}")).await.body, answers[0].body);
+    assert_eq!(ann.get(&format!("/api/items/{id}/blocks?object={object}")).await.status, 404, "it isn’t in this one");
+
+    // They go when the contents do.
+    w.app.tidy().await.unwrap();
+    assert_eq!(ann.get(&path).await.status, 200);
+    for item in [&id, &package] {
+        ann.call("DELETE", &format!("/api/items/{item}?for_good=true"), json!({})).await.ok();
+    }
+    w.app.db.run(|tx| Ok(tx.execute("UPDATE objects SET dropped_at = 1 WHERE dropped_at IS NOT NULL", ())?)).await.unwrap();
+    for _ in 0..2 {
+        w.app.tidy().await.unwrap();
+    }
+    assert_eq!(count("SELECT count(*) FROM objects").await, 0, "something was left behind");
 }
 
 /// Pocket ID lets one choose, for each client, what signs its tokens.
@@ -979,6 +1339,12 @@ fn routes(files: &[&str]) -> std::collections::BTreeSet<String> {
 #[tokio::test(flavor = "multi_thread")]
 async fn each_route_asks_who_may() {
     let w = World::new().await;
+    let mut here = json!({ "code": w.cache_code("Office").await, "address": "http://127.0.0.1:9", "certificate": "", "version": "1",
+        "held": 0, "size": 1, "sent": 0, "fetched": 0 });
+    for path in ["/api/caches/join", "/api/caches/here"] {
+        w.as_cache(CACHE_KEY, path, &here).await.ok();
+        here["code"] = json!(null);
+    }
     // Bob's folder. Ann is an administrator, whom that gives no access; Dan has
     // none either, Cat may view and Eve change.
     w.idp.people.lock().unwrap().get_mut("eve").unwrap().groups = vec!["users".into()];
@@ -1023,6 +1389,11 @@ async fn each_route_asks_who_may() {
         ("GET", "/api/items/{id}/content", file.clone(), none(), VIEW),
         ("GET", "/api/items/{id}/content", format!("{file}/content?version={old}"), none(), VIEW),
         ("GET", "/api/items/{id}/content", package.clone(), none(), VIEW),
+        // Too small for a list.
+        ("GET", "/api/items/{id}/blocks", file.clone(), none(), [404, 404, 204, 204]),
+        ("GET", "/api/items/{id}/blocks", format!("{package}/blocks?object={object}"), none(), [404, 404, 204, 204]),
+        ("GET", "/api/items/{id}/nearby", file.clone(), none(), VIEW),
+        ("GET", "/api/items/{id}/nearby", format!("{package}/nearby?object={object}"), none(), VIEW),
         ("GET", "/api/items/{id}/fork", file.clone(), none(), VIEW),
         ("GET", "/api/items/{id}/picture", file.clone(), none(), [404, 404, 204, 204]),
         ("GET", "/api/items/{id}/picture", format!("{file}/picture?version={old}"), none(), [404, 404, 204, 204]),
@@ -1197,7 +1568,7 @@ async fn only_administrators_manage() {
     let (ann, bob) = (w.browser("ann").await, w.mac("bob").await);
     let own = bob.space("My Files").await;
     let folder = bob.call("POST", "/api/folders", json!({ "parent": own, "name": "Plans" })).await.ok()["id"].as_str().unwrap().to_owned();
-    let all = routes(&[include_str!("../src/api/admin.rs"), include_str!("../src/api/logo.rs")]);
+    let all = routes(&[include_str!("../src/api/admin.rs"), include_str!("../src/api/caches.rs"), include_str!("../src/api/logo.rs")]);
     for route in all.into_iter().filter(|route| route.starts_with("/api/admin/")) {
         let path = route.replace("{theme}", "light").replace("{id}", &folder).replace("{folder}", &folder) + "?kind=user&principal=x";
         for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {

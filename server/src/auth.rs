@@ -32,6 +32,8 @@ use std::{
 use url::{Url, form_urlencoded};
 
 const MINUTE: i64 = 60_000;
+/// With the identity provider.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(15);
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 /// How often the provider is asked whether a session may go on…
@@ -264,7 +266,7 @@ impl Provider {
             ("content-type", "application/x-www-form-urlencoded".into()),
             ("accept", "application/json".into()),
         ];
-        let answer = fetch("POST", &known.metadata.token_endpoint, &headers, body.into_bytes()).await;
+        let answer = fetch("POST", &known.metadata.token_endpoint, &headers, body.into_bytes(), PATIENCE).await;
         match answer.map_err(Refusal::Away)? {
             r if r.status == 200 => {
                 serde_json::from_slice(&r.body).map_err(|e| Refusal::Away(format!("its tokens: {e}")))
@@ -354,7 +356,7 @@ impl Jwk {
 async fn get_json<T: DeserializeOwned>(url: &str, bearer: Option<&str>) -> Answer<T> {
     let mut headers = vec![("accept", "application/json".to_owned())];
     headers.extend(bearer.map(|token| ("authorization", format!("Bearer {token}"))));
-    let answer = fetch("GET", url, &headers, vec![]).await.map_err(Refusal::Away)?;
+    let answer = fetch("GET", url, &headers, vec![], PATIENCE).await.map_err(Refusal::Away)?;
     if answer.status != 200 {
         return Err(Refusal::Away(format!("status {} from {url}", answer.status)));
     }
@@ -363,7 +365,7 @@ async fn get_json<T: DeserializeOwned>(url: &str, bearer: Option<&str>) -> Answe
 
 /// Keeps something for ten minutes, and not very many of them: anyone can
 /// start signing in.
-fn remember<K: std::hash::Hash + Eq + Clone, V>(map: &Mutex<HashMap<K, (i64, V)>>, key: K, value: V) {
+pub fn remember<K: std::hash::Hash + Eq + Clone, V>(map: &Mutex<HashMap<K, (i64, V)>>, key: K, value: V) {
     let mut map = map.lock().unwrap();
     map.retain(|_, (at, _)| now() - *at < 10 * MINUTE);
     if map.len() >= 10_000

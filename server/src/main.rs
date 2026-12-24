@@ -3,6 +3,7 @@ use filgruvan::{
     app::{self, Lock},
     audit::{By, Entry, Event},
     auth::Provider,
+    cache,
     config::Config,
     crypto, db,
     keys::MasterKeys,
@@ -14,9 +15,10 @@ use std::{path::PathBuf, process::ExitCode};
 #[derive(Parser)]
 #[command(version, about = "Self-hosted, encrypted file sync")]
 struct Arguments {
-    /// The configuration file
-    #[arg(short, long, global = true, default_value = "/etc/filgruvan/filgruvan.toml")]
-    config: PathBuf,
+    /// The configuration file. By default /etc/filgruvan/filgruvan.toml. For the
+    /// cache it is cache.toml there, or in ~/.config/filgruvan if there is none
+    #[arg(short, long, global = true)]
+    config: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -41,6 +43,18 @@ enum Command {
     },
     /// Replace the master key, with the server stopped
     RotateKey,
+    /// Hold encrypted copies of large files for the devices in an office
+    Cache {
+        /// Set it up here with a link that an administrator got on the website
+        #[arg(long, value_name = "LINK")]
+        join: Option<String>,
+        /// Run it as yourself, now and whenever you are logged in
+        #[arg(long, conflicts_with = "join")]
+        start: bool,
+        /// Stop what --start began
+        #[arg(long, conflicts_with_all = ["join", "start"])]
+        stop: bool,
+    },
     /// Take the text out of a document. The reader service runs this
     ReadDocument,
 }
@@ -64,7 +78,46 @@ fn run(arguments: Arguments) -> Result<(), String> {
     if let Command::ReadDocument = arguments.command {
         return reader::answer(std::io::stdin(), std::io::stdout().lock()).map_err(|e| e.to_string());
     }
-    let config = Config::load(&arguments.config)?;
+    if let Command::Cache { join, start, stop } = arguments.command {
+        let path = arguments.config.map_or_else(cache::home::settings, Ok)?;
+        if stop {
+            println!("{}", cache::home::stop()?);
+            return Ok(());
+        }
+        let set_up = |link: &str, size| {
+            crypto::self_test()?;
+            let (server, code) = cache::link(link).ok_or("That is no link such as https://files.example.com/cache/…")?;
+            cache::home::create(&path, &server, size)?;
+            let settings = cache::Settings::load(&path)?;
+            settings.prepare()?;
+            let name = runtime()?.block_on(cache::join(&settings, &code))?;
+            println!("{} knows this cache now, as “{name}”.", settings.server.host_str().unwrap_or("The server"));
+            Ok::<_, String>(())
+        };
+        if let Some(link) = join {
+            return set_up(&link, cache::home::SIZE);
+        }
+        if !path.exists() && !start && cache::home::can_ask() {
+            let wanted = cache::home::ask()?;
+            set_up(&wanted.link, wanted.size)?;
+            if wanted.at_login {
+                println!("{}\nTo end that: filgruvan cache --stop", cache::home::start(&path)?);
+            } else {
+                println!("To run it: filgruvan cache");
+            }
+            return Ok(());
+        }
+        if !path.exists() {
+            return Err(format!("There is no {}. Set the cache up with --join and a link from an administrator", path.display()));
+        }
+        if start {
+            println!("{}", cache::home::start(&path)?);
+            return Ok(());
+        }
+        let settings = cache::Settings::load(&path)?;
+        return runtime()?.block_on(async { cache::run(settings, stop_signal()).await });
+    }
+    let config = Config::load(&arguments.config.unwrap_or("/etc/filgruvan/filgruvan.toml".into()))?;
     match arguments.command {
         Command::Init => init(&config),
         Command::Serve => runtime()?.block_on(async {
@@ -81,7 +134,7 @@ fn run(arguments: Arguments) -> Result<(), String> {
         }
         Command::Restore { name, .. } => restore(&config, name),
         Command::RotateKey => rotate_key(&config),
-        Command::ReadDocument => unreachable!(),
+        Command::Cache { .. } | Command::ReadDocument => unreachable!(),
     }
 }
 

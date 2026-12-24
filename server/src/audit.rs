@@ -111,6 +111,9 @@ events! {
     "server" {
         SetLogo "set_logo" "Another logo"
         RemoveLogo "remove_logo" "The logo was removed"
+        AddCache "add_cache" "An office has a new cache for large files"
+        ChangeCache "change_cache" "A cache has another address, certificate or office"
+        RemoveCache "remove_cache" "A cache may not get files any more"
         ChangeSettings "change_settings" "The server started with other settings than the last time"
         ServerStart "server_start" "The server started"
         ServerStop "server_stop" "The server was stopped. Without this, the start after it follows a crash"

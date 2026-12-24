@@ -272,7 +272,12 @@ extension Server {
             try? FileManager.default.removeItem(at: place)
         }
         do {
-            try await fetch("/api/items/\(id)/parts/\(entry.object!)", entry.size, entry.hash, to: place)
+            let contents = entry.hash.map { Contents(item: id, object: entry.object!, size: entry.size, hash: $0) }
+            if let contents, try await assemble(contents, from: old, to: place, progress: Progress()) {
+                // It is there, and right.
+            } else {
+                try await fetch("/api/items/\(id)/parts/\(entry.object!)", entry.size, entry.hash, to: place)
+            }
             if let fork = entry.fork {
                 let file = place.deletingLastPathComponent().appending(path: ".\(UUID().uuidString)")
                 defer { try? FileManager.default.removeItem(at: file) }

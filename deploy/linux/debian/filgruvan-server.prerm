@@ -2,7 +2,7 @@
 set -e
 
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
-    systemctl stop filgruvan.service || true
+    systemctl stop filgruvan.service filgruvan-cache.service || true
 fi
 
 #DEBHELPER#

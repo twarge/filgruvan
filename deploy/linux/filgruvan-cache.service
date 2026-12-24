@@ -1,0 +1,41 @@
+[Unit]
+Description=Filgruvan cache for an office
+Documentation=file:///etc/filgruvan/cache.toml
+Wants=network-online.target
+After=network-online.target remote-fs.target
+
+[Service]
+ExecStart=/usr/local/bin/filgruvan --config /etc/filgruvan/cache.toml cache
+User=filgruvan
+Group=filgruvan
+Restart=always
+RestartSec=5
+
+# It needs its own folder, and the network. If the store is mounted here, it only
+# reads there. The settings are read-only too.
+CacheDirectory=filgruvan
+CacheDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+UMask=0077
+# Keep its key and tickets out of crash files and swap.
+LimitCORE=0
+MemorySwapMax=0
+
+[Install]
+WantedBy=multi-user.target

@@ -1,7 +1,8 @@
-name: Server for Linux
+name: Server
 
-# Tests the server on Linux and builds its package, which is kept with each run for 14 days.
-# A tag such as server-v0.1.0 also puts it on the releases page.
+# Tests the server and builds its package for Linux, and the program alone for offices'
+# caches, also for Macs. They are kept with each run for 14 days. A tag such as
+# server-v0.1.0 also puts them on the releases page, where server/src/api/setup.sh gets them.
 on:
   push:
     branches: [main]
@@ -88,6 +89,39 @@ jobs:
           path: packages/*
           if-no-files-found: error
           retention-days: 14
+      - name: Take the program out of the package
+        run: |
+          dpkg-deb -x packages/filgruvan-server_*.deb unpacked
+          mkdir programs && cp unpacked/usr/bin/filgruvan "programs/filgruvan-linux-$(uname -m)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: program-${{ runner.arch }}
+          path: programs/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # Apple's cryptography is only on a Mac, so this also tests what runs there.
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.97 --profile minimal && rustup default 1.97
+      # Some tests compare Apple's cryptography with OpenSSL's.
+      - run: cd server && OPENSSL_DIR=$(brew --prefix openssl@3) cargo test --locked --no-fail-fast
+      - run: cd server && cargo build --locked --release --bin filgruvan
+      - run: mkdir programs && cp server/target/release/filgruvan programs/filgruvan-macos-aarch64 && programs/filgruvan-macos-aarch64 --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: program-macOS
+          path: programs/*
+          if-no-files-found: error
+          retention-days: 14
 
   # On a whole system, as it is about the service: installing, updating, a version that
   # doesn't start, removing, and taking over from deploy/linux/install.sh.
@@ -113,7 +147,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/server-v')
-    needs: [test, install]
+    needs: [test, install, mac]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -124,8 +158,14 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: packages
-          pattern: deb-*
+          pattern: '{deb,program}-*'
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: source
+          path: source
+      # The packages have these in them, the programs alone don't.
+      - run: tar xf source/*.tar.xz --wildcards --no-wildcards-match-slash --strip-components=1 -C packages '*/LICENSE' '*/THIRD-PARTY-LICENSES'
       - run: cd packages && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
       # Anyone can check where a package comes from: gh attestation verify FILE -R twarge/filgruvan
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2

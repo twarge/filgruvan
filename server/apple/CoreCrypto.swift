@@ -9,6 +9,7 @@
 
 import CryptoKit
 import Foundation
+import Network
 import Security
 
 private func data(_ pointer: UnsafePointer<UInt8>?, _ count: Int) -> Data {
@@ -255,22 +256,23 @@ public func objectFree(_ object: UnsafeMutableRawPointer) {
     Unmanaged<AnyObject>.fromOpaque(object).release()
 }
 
-// MARK: Requests to the identity provider
+// MARK: Requests to other servers
 
 /// An HTTPS request through URLSession, blocking the calling thread. `headers`
 /// is "Name: value" lines. `done` gets the status (0 if there was no answer)
-/// and the body, or the error's description.
+/// and the body, or the error's description. `over` is 4 or 6 to use only such
+/// addresses, or 0.
 @_cdecl("fg_http")
 public func http(
-    _ method: UnsafePointer<CChar>, _ url: UnsafePointer<CChar>, _ headers: UnsafePointer<CChar>,
-    _ body: UnsafePointer<UInt8>?, _ bodyCount: Int, _ context: UnsafeMutableRawPointer,
+    _ over: Int32, _ method: UnsafePointer<CChar>, _ url: UnsafePointer<CChar>, _ headers: UnsafePointer<CChar>,
+    _ body: UnsafePointer<UInt8>?, _ bodyCount: Int, _ patience: Double, _ context: UnsafeMutableRawPointer,
     _ done: @convention(c) (UnsafeMutableRawPointer, Int32, UnsafePointer<UInt8>?, Int) -> Void
 ) {
     func finish(_ status: Int, _ data: Data) {
         data.withUnsafeBytes { done(context, Int32(status), $0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
     }
     guard let url = URL(string: String(cString: url)) else { return finish(0, Data("not a URL".utf8)) }
-    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: patience)
     request.httpMethod = String(cString: method)
     for line in String(cString: headers).split(separator: "\n") {
         guard let colon = line.firstIndex(of: ":") else { continue }
@@ -279,6 +281,10 @@ public func http(
             forHTTPHeaderField: String(line[..<colon]))
     }
     if let body { request.httpBody = data(body, bodyCount) }
+    if over != 0 {
+        let answer = exchange(request, over == 4 ? .v4 : .v6)
+        return finish(answer.status, answer.data)
+    }
     let answer = Answer()
     let task = Answer.session.dataTask(with: request) { data, response, error in
         answer.status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -288,6 +294,71 @@ public func http(
     task.resume()
     answer.ready.wait()
     finish(answer.status, answer.data)
+}
+
+/// The same over one kind of address, which URLSession leaves nobody to choose.
+/// Only for small answers from our own server, which it asks to end the connection.
+private func exchange(_ request: URLRequest, _ version: NWProtocolIP.Options.Version) -> (status: Int, data: Data) {
+    guard let url = request.url, let host = url.host, let scheme = url.scheme else { return (0, Data("not a URL".utf8)) }
+    let isSecure = scheme == "https"
+    let tls = NWProtocolTLS.Options()
+    sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv12)
+    let parameters = NWParameters(tls: isSecure ? tls : nil)
+    (parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options)?.version = version
+    guard let port = NWEndpoint.Port(rawValue: UInt16(url.port ?? (isSecure ? 443 : 80))) else { return (0, Data("not a port".utf8)) }
+    let name = host.trimmingCharacters(in: ["[", "]"])
+    let connection = NWConnection(host: NWEndpoint.Host(name), port: port, using: parameters)
+    defer { connection.cancel() }
+
+    var lines = ["\(request.httpMethod ?? "GET") \(url.path(percentEncoded: true))\(url.query(percentEncoded: true).map { "?\($0)" } ?? "") HTTP/1.1"]
+    lines.append("host: \(name.contains(":") ? "[\(name)]" : name)\(url.port.map { ":\($0)" } ?? "")")
+    lines += (request.allHTTPHeaderFields ?? [:]).map { "\($0): \($1)" }
+    lines += ["connection: close", "content-length: \(request.httpBody?.count ?? 0)", "", ""]
+    let all = Data(lines.joined(separator: "\r\n").utf8) + (request.httpBody ?? Data())
+
+    let answer = Collected()
+    connection.stateUpdateHandler = { state in
+        switch state {
+        case .ready:
+            connection.send(content: all, completion: .contentProcessed { if let error = $0 { answer.end(error) } })
+            answer.read(connection)
+        // It would wait for a network with such addresses to turn up.
+        case .waiting(let error), .failed(let error): answer.end(error)
+        default: break
+        }
+    }
+    connection.start(queue: DispatchQueue(label: "filgruvan.exchange"))
+    guard answer.ready.wait(timeout: .now() + request.timeoutInterval) == .success else {
+        return (0, Data("no answer in \(Int(request.timeoutInterval)) seconds".utf8))
+    }
+    return answer.lock.withLock {
+        guard let head = answer.data.range(of: Data("\r\n\r\n".utf8)),
+            let status = String(decoding: answer.data[..<head.lowerBound], as: UTF8.self).split(separator: " ").dropFirst().first.flatMap({ Int($0) })
+        else { return (0, Data((answer.error.map { "\($0)" } ?? "no answer").utf8)) }
+        return (status, answer.data[head.upperBound...])
+    }
+}
+
+private final class Collected: @unchecked Sendable {
+    let ready = DispatchSemaphore(value: 0)
+    let lock = NSLock()
+    var data = Data()
+    var error: NWError?
+
+    func end(_ error: NWError?) {
+        lock.withLock { self.error = error }
+        ready.signal()
+    }
+
+    func read(_ connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [self] data, _, isComplete, error in
+            let size = lock.withLock {
+                self.data += data ?? Data()
+                return self.data.count
+            }
+            if isComplete || error != nil || size > 1 << 20 { end(error) } else { read(connection) }
+        }
+    }
 }
 
 /// Written by the completion handler before `ready` is signalled, read after.

@@ -3,6 +3,8 @@
 #   make server && sudo deploy/mac/install.sh 192.168.1.20:/var/nfs/shared/filgruvan
 # The argument is the NAS share, as UniFi Drive shows it for NFS. It never
 # touches existing settings, keys or data.
+#   make server && sudo deploy/mac/install.sh cache
+# makes this Mac a cache for an office instead, see docs/office-cache.md.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 [ "$(id -u)" = 0 ] || { echo "Run this with sudo." >&2; exit 1; }
@@ -12,7 +14,10 @@ daemons=/Library/LaunchDaemons
 settings=/usr/local/etc/filgruvan
 data=/usr/local/var/filgruvan
 
-if [ ! -e "$daemons/com.twarge.filgruvan.mount.plist" ] && [[ "${1:-}" != *:/* ]]; then
+is_cache=
+[ "${1:-}" != cache ] || { is_cache=yes; shift; }
+
+if [ -z "$is_cache" ] && [ ! -e "$daemons/com.twarge.filgruvan.mount.plist" ] && [[ "${1:-}" != *:/* ]]; then
     echo "Name the NAS share, for example 192.168.1.20:/var/nfs/shared/filgruvan" >&2
     exit 1
 fi
@@ -34,6 +39,25 @@ fi
 install -d -m 0755 /usr/local/bin /usr/local/etc /usr/local/var /usr/local/var/log
 install -d -o _filgruvan -g _filgruvan -m 0700 "$settings" "$settings/tls"
 install -d -o _filgruvan -g _filgruvan -m 0700 "$data"
+if [ -n "$is_cache" ]; then
+    log=/usr/local/var/log/filgruvan-cache.log
+    [ -e "$log" ] || install -o _filgruvan -g _filgruvan -m 0640 /dev/null "$log"
+    if [ ! -e "$settings/cache.toml" ]; then
+        sed -e "s|/var/cache/filgruvan|$data/cache|" server/cache.example.toml > "$settings/cache.toml"
+        chown _filgruvan:_filgruvan "$settings/cache.toml"
+        chmod 0600 "$settings/cache.toml"
+    fi
+    install -m 0755 "$binary" /usr/local/bin/filgruvan.new
+    mv /usr/local/bin/filgruvan.new /usr/local/bin/filgruvan
+    install -m 0644 deploy/mac/com.twarge.filgruvan.cache.plist "$daemons/"
+    if launchctl print system/com.twarge.filgruvan.cache >/dev/null 2>&1; then
+        launchctl kickstart -k system/com.twarge.filgruvan.cache
+        echo "Updated and restarted."
+    else
+        echo "Installed. docs/office-cache.md goes on from here."
+    fi
+    exit
+fi
 [ -d "$data/nas" ] || install -d -o _filgruvan -g _filgruvan -m 0700 "$data/nas"
 [ -e /usr/local/var/log/filgruvan.log ] || install -o _filgruvan -g _filgruvan -m 0640 /dev/null /usr/local/var/log/filgruvan.log
 if [ ! -e "$settings/filgruvan.toml" ]; then

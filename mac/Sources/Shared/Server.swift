@@ -165,7 +165,7 @@ struct Server: Sendable {
         Task.detached { try? await self.call("DELETE", "/api/uploads/\(upload)") }
     }
 
-    private static func read(_ descriptor: Int32, at offset: Int64, _ length: Int) throws -> Data {
+    static func read(_ descriptor: Int32, at offset: Int64, _ length: Int) throws -> Data {
         var data = Data(count: length)
         var done = 0
         while done < length {
@@ -256,6 +256,14 @@ struct Server: Sendable {
         return data
     }
 
+    /// Something that may not be there, with what the answer says of it.
+    func answer(_ path: String, _ query: [String: String] = [:], range: Range<Int64>? = nil) async throws -> (Data, HTTPURLResponse) {
+        var request = request("GET", url(path, query))
+        if let range { request.setValue("bytes=\(range.lowerBound)-\(range.upperBound - 1)", forHTTPHeaderField: "Range") }
+        let (data, response) = try await Self.session.data(for: request)
+        return (data, try Self.check(response, data))
+    }
+
     /// Downloads what isn't an item of its own: a part of a package, or a
     /// resource fork. A small one takes the shorter way through memory.
     @discardableResult
@@ -310,10 +318,7 @@ struct Server: Sendable {
 
     /// Downloads a part of a file.
     func download(_ id: String, _ range: Range<Int64>) async throws -> (Data, revision: Int64) {
-        var request = request("GET", url("/api/items/\(id)/content"))
-        request.setValue("bytes=\(range.lowerBound)-\(range.upperBound - 1)", forHTTPHeaderField: "Range")
-        let (data, response) = try await Self.session.data(for: request)
-        let answer = try Self.check(response, data)
+        let (data, answer) = try await answer("/api/items/\(id)/content", range: range)
         guard answer.statusCode == 206, data.count == range.count else { throw URLError(.badServerResponse) }
         return (data, try Self.revision(answer))
     }

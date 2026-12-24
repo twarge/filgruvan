@@ -385,7 +385,32 @@ impl Store {
     }
 }
 
+/// A chunk of an object in a store, still encrypted. It takes no key, so a
+/// cache can do it too.
+pub fn sealed_chunk(root: &Path, id: &str, size: u64, index: u64) -> Result<Vec<u8>> {
+    let name = parse_id(id)?;
+    let file = File::open(root.join("objects").join(&id[..2]).join(id))?;
+    let mut header = [0; 40];
+    file.read_exact_at(&mut header, 0).map_err(cut_short)?;
+    let expected = [&MAGIC[..], &name, &size.to_le_bytes(), &CHUNK.to_le_bytes()].concat();
+    if header[..] != expected || index >= chunks(size) {
+        return Err(StoreError::Damaged(format!("{id} is another object, or has no such chunk")));
+    }
+    let mut sealed = vec![0; sealed_chunk_len(size, index)];
+    file.read_exact_at(&mut sealed, HEADER as u64 + index * SEALED_CHUNK).map_err(cut_short)?;
+    Ok(sealed)
+}
+
+pub fn sealed_chunk_len(size: u64, index: u64) -> usize {
+    chunk_len(size, index) + OVERHEAD
+}
+
 impl Object {
+    /// For someone who may read all that it opens, which is this object only.
+    pub fn key(&self) -> &Key {
+        &self.key
+    }
+
     /// The authenticated context of a chunk.
     fn context(&self, index: u64) -> [u8; 32] {
         let mut context = [0; 32];
@@ -419,7 +444,7 @@ impl Object {
     }
 
     pub fn read_chunk(&self, index: u64) -> Result<Vec<u8>> {
-        let mut sealed = vec![0; chunk_len(self.size, index) + OVERHEAD];
+        let mut sealed = vec![0; sealed_chunk_len(self.size, index)];
         self.file.read_exact_at(&mut sealed, HEADER as u64 + index * SEALED_CHUNK).map_err(cut_short)?;
         self.key
             .open(&self.context(index), &sealed)

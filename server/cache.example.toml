@@ -1,0 +1,31 @@
+# For `filgruvan cache`, on a machine in an office with many Macs. It isn't the
+# server's own configuration. docs/office-cache.md says how to set it up.
+# Relative paths resolve from this directory.
+
+# The Filgruvan server's address, the same as on the Macs.
+server = "https://files.example.com"
+listen = "0.0.0.0:8444"
+
+# Where the Macs reach it. Without this, it is the address that this machine has.
+# address = "https://10.20.0.5:8444"
+
+# Where it keeps the encrypted files, and how much of them in GB. What nobody
+# has used for longest goes first. Nothing here needs a backup.
+data = "/var/cache/filgruvan"
+size = 200
+
+# `filgruvan cache --join` makes it, and the certificate below if there is none.
+key_file = "cache.key"
+
+# If the server's storage is on a NAS in this office, mount the same share here,
+# read-only. Files then come from there and not through the internet at all.
+# store = "/mnt/filgruvan"
+
+# On Linux, require OpenSSL FIPS mode at startup, as the server does.
+require_fips = true
+
+# Any certificate will do, also one that nobody vouches for: the server tells the
+# Macs which one it is. ECDSA with P-256 or P-384, or RSA.
+[tls]
+certificate = "cache.pem"
+key = "cache-tls.key"

@@ -1,6 +1,6 @@
 // Managing the server, and one's own devices.
 
-import { api, attempt, button, confirm, count, date, dialog, empty, h, icon, menu, meter, quiet, size, toast } from "./ui.js";
+import { api, ask, attempt, button, confirm, count, date, dialog, empty, h, icon, menu, meter, quiet, size, toast } from "./ui.js";
 import { glyph, keep, syncsKept } from "./files.js";
 import { go, loadSpaces, logoAddress, render, state, toggle } from "./app.js";
 import { face, roles, sort } from "./share.js";
@@ -162,6 +162,37 @@ const editor = (space, groups, teams, users) => dialog((close) => {
     h("div", { className: "buttons" }, button("Cancel", () => close()), h("button", { className: "button main" }, space ? "Save" : "Create")));
 });
 
+/** Machines in offices that hold copies of encrypted files. See docs/office-cache.md. */
+export async function caches() {
+  const all = await api("GET", "/api/admin/caches");
+  const add = async () => {
+    const name = await ask("Add a cache", "Which office is it in?", "", "Continue");
+    const made = name && await attempt(() => api("POST", "/api/admin/caches", { name }));
+    if (!made) return;
+    const copy = () => attempt(async () => { await navigator.clipboard.writeText(made.line); toast("The line is copied."); });
+    await dialog((close) => h("div", { className: "body" }, h("h2", {}, `Set up “${name}”`),
+      h("p", { className: "soft" }, "Paste this into a terminal on the machine in the office that should be the cache. That is a Mac with Apple silicon or a Linux computer that is always on, best with a cable."),
+      h("p", { className: "key" }, made.line),
+      h("p", { className: "soft" }, "It works once, within an hour. The cache then shows up here."),
+      h("div", { className: "buttons" }, button("Copy", copy), button("Done", () => close(), { kind: "main" }))));
+    render();
+  };
+  const remove = async (cache) => {
+    if (await confirm(`Remove “${cache.name}”?`, "Devices in that office get their files from the server again. To end the program too, run “filgruvan cache --stop” on its machine.", "Remove"))
+      await attempt(() => api("DELETE", `/api/admin/caches/${cache.id}`)), render();
+  };
+  const make = () => button("Add a cache", add, { icon: "plus", kind: "main" });
+  if (!all.length) return page("Caches", null, empty("No caches yet", "A cache is a machine in an office with many Macs. Large files come through the internet once, and from there to each Mac. It can’t read them.", make()));
+  return page("Caches", make(), h("p", { className: "soft" }, "Devices use a cache if they come from the same internet address as it does."), h("br"), h("table", {},
+    h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", { className: "w-date" }, "Last heard of"), h("th", { className: "w-date" }, "Address"), h("th", { className: "w-date end" }, "Holds"), h("th", { className: "act" }))),
+    h("tbody", {}, all.map((cache) => h("tr", {},
+      h("td", { title: cache.by ? `Added by ${cache.by}` : "" }, h("div", { className: "name" }, icon("cache"), h("span", { className: "cut" }, cache.name))),
+      h("td", { className: "w-date soft" }, !cache.seen ? "Not started yet" : cache.is_there ? date(cache.seen) : h("span", { className: "tag red" }, date(cache.seen))),
+      h("td", { className: "w-date soft cut", title: `For devices from ${cache.offices.join(", ") || "nowhere yet"}. Version ${cache.version}` }, new URL(cache.address).host),
+      h("td", { className: "w-date end num soft", title: `Since it started, it sent ${size(cache.sent)} and fetched ${size(cache.fetched)}` }, used(cache.held, cache.size)),
+      h("td", { className: "act" }, quiet(`Remove ${cache.name}`, "trash", () => remove(cache))))))));
+}
+
 /** Every folder that people share. Administrators see that, not what is in it. */
 export async function shares() {
   const all = await api("GET", "/api/admin/shares");
@@ -253,7 +284,7 @@ const DONE = {
   share: "Shared", change_role: "Changed a role", unshare: "Ended a share", share_space: "Changed sharing",
   add_user: "Is new here", change_user: "Changed in Pocket ID", delete_user: "Removed a person", create_group: "Made a group", change_group: "Changed a group", delete_group: "Deleted a group",
   create_space: "Made a space", rename_space: "Renamed a space", set_quota: "Changed a limit", delete_space: "Deleted a space",
-  set_logo: "Changed the logo", remove_logo: "Removed a logo", change_settings: "Changed settings", server_start: "Server started", server_stop: "Server stopped", back_up: "Backed up",
+  set_logo: "Changed the logo", remove_logo: "Removed a logo", add_cache: "Added a cache", change_cache: "A cache moved", remove_cache: "Removed a cache", change_settings: "Changed settings", server_start: "Server started", server_stop: "Server stopped", back_up: "Backed up",
   restore_backup: "Restored a backup", rotate_key: "Replaced the master key", erase: "Erased from the NAS",
   read_log: "Read this log", create_key: "Made a key for it", delete_key: "Deleted a key for it",
 };

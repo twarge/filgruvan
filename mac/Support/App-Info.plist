@@ -46,6 +46,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Large files that others in your office already have can come from a cache there, instead of over the internet.</string>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>

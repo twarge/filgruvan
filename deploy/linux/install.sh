@@ -18,10 +18,11 @@ install -d -o filgruvan -g filgruvan -m 0700 /var/lib/filgruvan
 # Through a new file, so that a running server keeps the old one until it restarts.
 install -m 0755 "$binary" /usr/local/bin/filgruvan.new
 mv /usr/local/bin/filgruvan.new /usr/local/bin/filgruvan
-install -m 0644 deploy/linux/filgruvan.service /etc/systemd/system/filgruvan.service
+install -m 0644 deploy/linux/filgruvan.service deploy/linux/filgruvan-cache.service /etc/systemd/system/
 install -d -m 0755 /usr/local/lib/filgruvan-reader
 install -m 0644 deploy/linux/filgruvan-reader.socket deploy/linux/filgruvan-reader@.service /etc/systemd/system/
 systemctl daemon-reload
+systemctl try-restart filgruvan-cache
 systemctl enable --quiet filgruvan-reader.socket
 systemctl restart filgruvan-reader.socket
 command -v pdftotext >/dev/null || echo "PDFs can't be searched by contents without: sudo apt install poppler-utils"

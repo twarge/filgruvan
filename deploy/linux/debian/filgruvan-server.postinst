@@ -20,6 +20,11 @@ if [ "$1" = configure ]; then
     fi
 fi
 
+# On a machine that is an office's cache. It has nothing that an update could harm.
+if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
+    systemctl try-restart filgruvan-cache.service || true
+fi
+
 # It ran until preinst stopped it, for this update or one that was called off.
 if [ -e /run/filgruvan-server.restart ]; then
     systemctl start filgruvan.service || true
