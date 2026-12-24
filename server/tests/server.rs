@@ -4,6 +4,8 @@
 mod idp;
 #[path = "support/links.rs"]
 mod links;
+#[path = "support/scim.rs"]
+mod scim;
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD as B64};
 use bytes::Bytes;
@@ -1204,7 +1206,7 @@ async fn only_administrators_manage() {
     let (ann, bob) = (w.browser("ann").await, w.mac("bob").await);
     let own = bob.space("My Files").await;
     let folder = bob.call("POST", "/api/folders", json!({ "parent": own, "name": "Plans" })).await.ok()["id"].as_str().unwrap().to_owned();
-    let all = routes(&[include_str!("../src/api/admin.rs"), include_str!("../src/api/logo.rs")]);
+    let all = routes(&[include_str!("../src/api/admin.rs"), include_str!("../src/api/logo.rs"), include_str!("../src/api/scim.rs")]);
     for route in all.into_iter().filter(|route| route.starts_with("/api/admin/")) {
         let path = route.replace("{theme}", "light").replace("{id}", &folder).replace("{folder}", &folder) + "?kind=user&principal=x";
         for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
@@ -1223,7 +1225,8 @@ async fn only_administrators_manage() {
     let id = ann.call("POST", "/api/admin/groups", group.clone()).await.ok()["id"].clone();
     assert_eq!(ann.call("POST", "/api/admin/groups", group).await.status, 400, "the same name again");
     let groups = ann.get("/api/admin/groups").await.ok();
-    assert_eq!((&groups["local"][0]["name"], &groups["provider"]), (&json!("Family"), &json!(["admins", "design", "users"])));
+    let provider = ["admins", "design", "users"].map(|name| json!({ "name": name, "label": name }));
+    assert_eq!((&groups["local"][0]["name"], &groups["provider"]), (&json!("Family"), &json!(provider)));
     let sharing = format!("/api/items/{folder}/sharing");
     let to = json!({ "kind": "local", "principal": id, "role": "viewer" });
     let now = bob.call("PUT", &sharing, to).await.ok();

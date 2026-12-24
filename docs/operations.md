@@ -49,7 +49,9 @@ Replace the final word with the desired [subcommand](../server/src/main.rs). Use
 
 ## Routine administration
 
-**People and permissions.** Pocket ID supplies identities and group membership. Confirm a new user has signed in before looking them up for sharing. Use **Groups** for locally managed groups and **Shared folders** to review grants. Use team spaces for shared storage with its own quota. An administrator can manage shares without automatically seeing their contents in the UI. The host can decrypt files. See [storage and trust](../README.md#encryption-and-fips-coverage).
+**People and permissions.** Pocket ID supplies identities and group membership. Confirm a new user has signed in before looking them up for sharing. Use **Groups** for locally managed groups, and to have Pocket ID send [its groups' names and changes](sharing.md#names-and-changes-from-pocket-id). Use **Shared folders** to review grants. Use team spaces for shared storage with its own quota. An administrator can manage shares without automatically seeing their contents in the UI. The host can decrypt files. See [storage and trust](../README.md#encryption-and-fips-coverage).
+
+**Public links.** They are off until you switch them on under **Public links**, where you can also demand a password or an end, and turn off any link. Visitors then reach the server without signing in, so it has to be reachable for them. Restoring a backup switches them off: look through the list before switching them on again, as links that were turned off since the backup are in it. Behind a reverse proxy all visitors count as one. See [public links](public-links.md).
 
 **Auditing.** Members of `audit_group`, if it is set, can read all activity without being administrators. Programs read it with a key. Have one on another machine store it, if whoever runs this server must not be able to change the record. See [the audit log](audit.md).
 

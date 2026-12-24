@@ -212,6 +212,7 @@ import Testing
         let sharing = Sharing(server: ann.server)
         await sharing.open(inner.id)
         #expect(sharing.shares?.inherited.map(\.through) == [outer.name])
+        #expect(sharing.shares.map { shares in shares.inherited.map { shares.way(of: $0) } } == [outer.name])
         await sharing.set(person, .editor)
         let seen = try await bobs.see(inner.id)
         #expect(seen.fixed == true && seen.role == .editor && seen.parent == outer.id)

@@ -84,8 +84,8 @@ type, is an error: otherwise an auditor would take what comes back for all there
 | Field | |
 |---|---|
 | `id` | Never given to another entry, also not after a backup was restored |
-| `actor` | `user`, `program` with a key, `server` by itself or on a command at its machine, or `unknown` for someone who isn't signed in |
-| `from` | `via` is `web`, `device`, `key`, `command`, or `link` for someone with a [public link](public-links.md). `session` is the one in the list of devices and opens nothing. `request` is the same for all that one request did |
+| `actor` | `user`, `program` with a key or Pocket ID over SCIM, `server` by itself or on a command at its machine, or `unknown` for someone who isn't signed in |
+| `from` | `via` is `web`, `device`, `key`, `scim`, `command`, or `link` for someone with a [public link](public-links.md). `session` is the one in the list of devices and opens nothing. `request` is the same for all that one request did |
 | `item` | As it was called and where it was right after the change. For deletions, right before |
 | `participants` | Those it was done to: `user`, `group` for one from Pocket ID, `local` for one made here |
 | `details` | Depends on the type. `was` is what it was before |
@@ -165,6 +165,11 @@ instead, from the time of the last entry you have, and note that some may be mis
 | `create_group` | `people` | A new group | `added`, `removed` |
 | `change_group` | `people` | Another name or other members | `added`, `removed`, `was` |
 | `delete_group` | `people` | A group was deleted | `members` |
+| `push_person` | `people` | Pocket ID said [over SCIM](sharing.md#names-and-changes-from-pocket-id) that someone is new, changed, disabled or gone | `change` (`added`, `changed` or `removed`), `active`, `subject`, `user_name` |
+| `push_group` | `people` | The same of a group. What its members lost at once has entries too: `change_user`, `session_ended` | `change`, `added`, `removed`, `was` |
+| `name_group` | `people` | An administrator said which group of a sign-in one from SCIM is | |
+| `set_up_scim` | `people` | An administrator made a token for Pocket ID | |
+| `end_scim` | `people` | That token was turned off | |
 | `create_space` | `spaces` | A new shared space | `quota` |
 | `rename_space` | `spaces` | Another name | `was`, `name` |
 | `set_quota` | `spaces` | Another storage limit | `was`, `quota` |
@@ -219,6 +224,10 @@ forgotten. Any of them can also lead to `access_refused`.
 | `/api/admin/spaces`, `/api/admin/spaces/{id}`, `/api/admin/spaces/{id}/members` | `create_space`, `rename_space`, `set_quota`, `delete_space`, `share_space`, `share`, `change_role`, `unshare` |
 | `/api/admin/shares/{folder}` | `unshare` |
 | `/api/admin/groups`, `/api/admin/groups/{id}` | `create_group`, `change_group`, `delete_group`, `unshare` |
+| `/api/admin/scim`, `/api/admin/scim/groups/{id}` | `set_up_scim`, `end_scim`, `name_group` |
+| `/scim/v2/Users`, `/scim/v2/Users/{id}` | `push_person`, `session_ended`. Looking isn't, nor saying the same again |
+| `/scim/v2/Groups`, `/scim/v2/Groups/{id}` | `push_group`, `change_user`, `session_ended`. Looking isn't, nor saying the same again |
+| `/scim/v2/{*unknown}` | Not |
 | `/api/admin/logo/{theme}` | `set_logo`, `remove_logo` |
 | `/api/admin/public-links`, `/api/admin/public-links/{id}`, `/api/admin/public-links/rules` | `end_public_link`, `set_public_links`. Looking isn't |
 | `/api/admin/overview`, `/api/admin/users`, `/api/admin/shares`, `/api/admin/sessions` | Looking isn't |

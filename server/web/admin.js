@@ -90,8 +90,8 @@ const setLimit = async (space, name, quota) => {
 };
 
 export async function people() {
-  const [users, { local }] = await Promise.all([api("GET", "/api/admin/users"), api("GET", "/api/admin/groups")]);
-  const groupsOf = (user) => [...user.groups, ...local.filter((g) => g.members.includes(user.id)).map((g) => g.name)].join(", ");
+  const [users, { local, provider }] = await Promise.all([api("GET", "/api/admin/users"), api("GET", "/api/admin/groups")]);
+  const groupsOf = (user) => [...user.groups.map((name) => provider.find((g) => g.name === name)?.label ?? name), ...local.filter((g) => g.members.includes(user.id)).map((g) => g.name)].join(", ");
   const remove = async (user) => {
     if (await confirm(`Remove ${user.name}?`, `This deletes their own space, ${size(user.used)} in all, for everyone they shared folders in it with, and signs out their devices. What they added to other people’s folders and to shared spaces stays. To keep them from signing in again, remove them from the group in Pocket ID.`, "Remove and delete files"))
       await attempt(() => api("DELETE", `/api/admin/users/${user.id}`)), render();
@@ -145,10 +145,11 @@ const editor = (space, groups, teams, users) => dialog((close) => {
     const add = h("select", { "aria-label": "Share with", onchange: () => {
       const [kind, ...rest] = add.value.split(":"), principal = rest.join(":");
       const known = { user: users, local: teams }[kind]?.find((x) => x.id === principal);
-      members.push({ kind, principal, role: "editor", name: known?.name ?? principal });
+      const name = known?.name ?? groups.find((g) => g.name === principal)?.label ?? principal;
+      members.push({ kind, principal, role: "editor", name });
       draw();
     } }, h("option", { value: "" }, "Add a group or person…"),
-    h("optgroup", { label: "Groups in Pocket ID" }, groups.filter((g) => !has("group", g)).map((g) => h("option", { value: `group:${g}` }, g))),
+    h("optgroup", { label: "Groups in Pocket ID" }, groups.filter((g) => !has("group", g.name)).map((g) => h("option", { value: `group:${g.name}` }, g.label))),
     h("optgroup", { label: "Groups made here" }, teams.filter((t) => !has("local", t.id)).map((t) => h("option", { value: `local:${t.id}` }, t.name))),
     h("optgroup", { label: "People" }, users.filter((u) => !has("user", u.id)).map((u) => h("option", { value: `user:${u.id}` }, u.name))));
     list.replaceChildren(...members.map((m) => h("div", {}, face(m.kind), h("span", { className: "grow cut" }, m.name, " ", h("span", { className: "soft" }, sort(m.kind))),
@@ -179,7 +180,7 @@ export async function shares() {
 }
 
 export async function groups() {
-  const [{ local, provider }, users] = await Promise.all([api("GET", "/api/admin/groups"), api("GET", "/api/admin/users")]);
+  const [{ local, provider, scim }, users] = await Promise.all([api("GET", "/api/admin/groups"), api("GET", "/api/admin/users")]);
   const names = (members) => users.filter((u) => members.includes(u.id)).map((u) => u.name).join(", ") || "Nobody";
   const edit = async (group) => {
     const result = await groupEditor(group, users);
@@ -189,14 +190,60 @@ export async function groups() {
     if (await confirm(`Delete “${group.name}”?`, "Whatever is shared with this group is no longer shared with the people in it. No files are deleted.", "Delete group"))
       await attempt(() => api("DELETE", `/api/admin/groups/${group.id}`)), await loadSpaces(), render();
   };
-  const table = (head, rows) => h("table", {}, h("thead", {}, h("tr", {}, h("th", { className: "w-mid" }, head), h("th", {}, "People"), h("th", { className: "act" }))), h("tbody", {}, rows));
+  const named = scim?.groups.length > 0;
+  const table = (head, rows, short) => h("table", {}, h("thead", {}, h("tr", {}, h("th", { className: "w-mid" }, head), short && h("th", { className: "w-mid hide" }, "Short name"), h("th", {}, "People"), h("th", { className: "act" }))), h("tbody", {}, rows));
   return page("Groups", button("New group", () => edit(null), { icon: "plus", kind: "main" }),
     local.length ? table("Made here", local.map((g) => h("tr", {}, h("td", {}, h("div", { className: "name" }, icon("people"), h("button", { type: "button", onclick: () => edit(g) }, g.name))),
       h("td", { className: "soft", title: names(g.members) }, names(g.members)),
       h("td", { className: "act" }, quiet(`Actions for ${g.name}`, "more", (e) => menu(e.currentTarget, [["Name and people…", "people", () => edit(g)], null, ["Delete…", "trash", () => remove(g), true]]))))))
       : h("p", { className: "soft" }, "No groups made here yet. Folders and spaces can be shared with a group, and everyone in it gets them."), h("br"), h("br"),
-    table("In Pocket ID", provider.map((name) => h("tr", {}, h("td", {}, h("div", { className: "name" }, icon("people"), h("span", { className: "cut" }, name))), h("td", { className: "soft" }, names(users.filter((u) => u.groups.includes(name)).map((u) => u.id))), h("td")))), h("br"),
-    h("p", { className: "soft" }, "Who is in these is decided in Pocket ID. They appear here once someone in them has signed in."));
+    table("In Pocket ID", provider.map(({ name, label }) => h("tr", {}, h("td", { title: name }, h("div", { className: "name" }, icon("people"), h("span", { className: "cut" }, label))),
+      named && h("td", { className: "w-mid hide soft", title: name }, name),
+      h("td", { className: "soft" }, names(users.filter((u) => u.groups.includes(name)).map((u) => u.id))),
+      h("td", { className: "act" }, named && quiet(`Actions for ${label}`, "more", (e) => menu(e.currentTarget, [["Which group it is…", "people", () => identify(name, scim.groups)]]))))), named), h("br"),
+    h("p", { className: "soft" }, "Who is in these is decided in Pocket ID. They appear here once someone in them has signed in."), h("br"), h("br"),
+    provisioning(scim, provider));
+}
+
+/** Pocket ID calls a group one thing when someone signs in, and another over SCIM. */
+async function identify(name, groups) {
+  const id = await dialog((close) => {
+    const pick = h("select", { autofocus: true }, groups.map((g) => h("option", { value: g.id }, `${g.display} (${g.members === 1 ? "1 person" : `${g.members.toLocaleString()} people`})`)));
+    pick.value = (groups.find((g) => g.name === name) ?? groups.find((g) => !g.name) ?? groups[0]).id;
+    return h("form", { onsubmit: (e) => { e.preventDefault(); close(pick.value); } }, h("h2", {}, `Which group is “${name}”?`),
+      h("label", { className: "field" }, "In Pocket ID it is called", pick),
+      h("p", { className: "soft" }, "Filgruvan shows that name from then on. Who has access stays the same."),
+      h("div", { className: "buttons" }, button("Cancel", () => close()), h("button", { className: "button main" }, "Save")));
+  });
+  if (id) await attempt(() => api("PUT", `/api/admin/scim/groups/${id}`, { name })), render();
+}
+
+/** What Pocket ID says by itself, over SCIM. See docs/sharing.md. */
+function provisioning(scim, provider) {
+  const setUp = async () => {
+    if (scim && !await confirm("Make a new token?", "Pocket ID can’t say anything with the one it has now until you paste the new one there.", "New token")) return;
+    const made = await attempt(() => api("POST", "/api/admin/scim"));
+    if (!made) return;
+    const line = (title, text) => h("div", {}, h("div", { className: "row" }, h("b", { className: "grow" }, title),
+      button("Copy", () => attempt(async () => { await navigator.clipboard.writeText(text); toast("Copied."); }), { "aria-label": `Copy the ${title}` })), h("p", { className: "key" }, text));
+    await dialog((close) => h("div", { className: "body" }, h("h2", {}, "Set it up in Pocket ID"),
+      h("p", {}, "Open the client for Filgruvan there, and under “SCIM provisioning” enter these two. Leave “Sync groups” on, then choose “Enable provisioning” and “Sync now”."),
+      line("SCIM endpoint", made.address), line("SCIM token", made.token),
+      h("p", { className: "soft" }, "Copy the token now, as it can’t be shown again."),
+      h("div", { className: "buttons" }, button("Done", () => close(), { kind: "main" }))));
+    render();
+  };
+  const turnOff = async () => {
+    if (await confirm("Stop listening to Pocket ID?", "Groups go back to their short names, and whoever leaves one keeps what they had through it until Filgruvan next asks, which it does every hour. Signing in works as before. Turn provisioning off in Pocket ID too.", "Turn off"))
+      await attempt(() => api("DELETE", "/api/admin/scim")), render();
+  };
+  const unnamed = scim?.groups.length ? provider.filter((g) => !scim.groups.some((s) => s.name === g.name)) : [];
+  return h("section", { className: "card" }, h("h2", {}, "Names and changes from Pocket ID"),
+    !scim ? h("p", { className: "soft" }, "Pocket ID can tell Filgruvan what its groups are called, such as “Filgruvan Users” for filgruvan-users, and within minutes when someone leaves one or is disabled.")
+      : scim.used ? status("good", h("span", {}, `Pocket ID has sent ${count(scim.groups.length, "group")}. Last heard from it `, date(scim.used)))
+        : status("warn", "Nothing has come from Pocket ID yet"),
+    unnamed.length > 0 && h("p", { className: "soft" }, `It isn’t clear what Pocket ID calls ${unnamed.map((g) => g.name).join(", ")}. Choose “Which group it is…” beside ${unnamed.length > 1 ? "them" : "it"} above.`),
+    h("div", { className: "row" }, button(scim ? "New token…" : "Set up…", setUp), scim && button("Turn off…", turnOff)));
 }
 
 const groupEditor = (group, users) => dialog((close) => {
@@ -253,6 +300,7 @@ const DONE = {
   share: "Shared", change_role: "Changed a role", unshare: "Ended a share", share_space: "Changed sharing",
   create_public_link: "Made a public link", change_public_link: "Changed a public link", end_public_link: "Ended a public link", open_public_link: "Opened a public link", public_link_refused: "Link didn’t open",
   add_user: "Is new here", change_user: "Changed in Pocket ID", delete_user: "Removed a person", create_group: "Made a group", change_group: "Changed a group", delete_group: "Deleted a group",
+  push_person: "Told of a person", push_group: "Told of a group", name_group: "Named a group", set_up_scim: "Set up SCIM", end_scim: "Turned off SCIM",
   create_space: "Made a space", rename_space: "Renamed a space", set_quota: "Changed a limit", delete_space: "Deleted a space",
   set_logo: "Changed the logo", remove_logo: "Removed a logo", set_public_links: "Set public links", change_settings: "Changed settings", server_start: "Server started", server_stop: "Server stopped", back_up: "Backed up",
   restore_backup: "Restored a backup", rotate_key: "Replaced the master key", erase: "Erased from the NAS",

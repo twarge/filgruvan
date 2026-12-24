@@ -62,6 +62,16 @@ pub struct SignIn {
     pub audit_group: Option<String>,
 }
 
+impl SignIn {
+    pub fn admits(&self, groups: &[String]) -> bool {
+        groups.iter().any(|group| *group == self.user_group || *group == self.admin_group)
+    }
+
+    pub fn is_admin(&self, groups: &[String]) -> bool {
+        groups.contains(&self.admin_group)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Offer {

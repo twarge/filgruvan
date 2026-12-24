@@ -6,6 +6,7 @@
 //! if Pocket ID no longer authorises the user. There is no password fallback.
 
 use crate::{
+    api::scim,
     app::{App, Inner},
     audit::{self, By, Entry, Event, Origin, Trail},
     config::{Config, SignIn},
@@ -319,12 +320,11 @@ impl Provider {
     }
 
     fn admits(&self, claims: &Claims) -> bool {
-        let SignIn { user_group, admin_group, .. } = &self.settings;
-        claims.groups.iter().any(|g| g == user_group || g == admin_group)
+        self.settings.admits(&claims.groups)
     }
 
     fn is_admin(&self, claims: &Claims) -> bool {
-        claims.groups.contains(&self.settings.admin_group)
+        self.settings.is_admin(&claims.groups)
     }
 }
 
@@ -597,6 +597,9 @@ fn save_user(db: &Connection, claims: Claims, is_admin: bool, from: Option<&Orig
         (new_id(), &claims.sub, &name, &email, groups, is_admin, now()),
         |r| r.get(0),
     )?;
+    // Pocket ID vouches for them, whatever it said over SCIM before.
+    db.execute("UPDATE scim_people SET away = 0 WHERE subject = ?1 AND away", [&claims.sub])?;
+    scim::link_up(db)?;
     let has_space: bool = db.query_row("SELECT EXISTS (SELECT 1 FROM spaces WHERE owner = ?1)", [&id], |r| r.get(0))?;
     if !has_space {
         model::create_space(db, "My Files", Some(&id), None)?;
@@ -761,6 +764,33 @@ pub async fn recheck_due(app: &App) {
         }
         Err(e) => tracing::warn!("rechecking sessions: {e:?}"),
     }
+}
+
+/// Checks the devices of these people now, by their subjects. For when Pocket
+/// ID says that something changed.
+pub fn recheck_people(app: &App, subjects: Vec<String>) {
+    if subjects.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    tokio::spawn(async move {
+        let devices = app.db.run(move |tx| {
+            let mut query = tx.prepare(
+                "SELECT s.id FROM sessions s JOIN users u ON u.id = s.user
+                 WHERE s.refresh_token IS NOT NULL AND u.subject IN (SELECT value FROM json_each(?1))",
+            )?;
+            let ids = query.query_map([json!(subjects).to_string()], |r| r.get(0))?;
+            Ok(ids.collect::<rusqlite::Result<Vec<String>>>()?)
+        });
+        match devices.await {
+            Ok(devices) => {
+                for id in devices {
+                    recheck(&app, &id).await;
+                }
+            }
+            Err(e) => tracing::warn!("rechecking devices: {e:?}"),
+        }
+    });
 }
 
 /// A refresh token works once, so two checks of one session must not overlap.

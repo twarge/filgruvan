@@ -326,6 +326,41 @@ CREATE INDEX IF NOT EXISTS links_by_node ON links(node);
 CREATE INDEX IF NOT EXISTS links_by_maker ON links(created_by);
 ";
 
+/// What Pocket ID says over SCIM, see `api::scim`. Like the pictures, these need
+/// no version of their own.
+const SCIM: &str = "
+CREATE TABLE IF NOT EXISTS scim (          -- one row, or none if it isn't set up
+    token BLOB NOT NULL,               -- SHA-256 of what Pocket ID holds
+    created_at INTEGER NOT NULL,
+    created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+    used_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS scim_people (
+    id TEXT PRIMARY KEY,
+    subject TEXT NOT NULL UNIQUE,      -- as in `users`, if they ever sign in
+    said TEXT NOT NULL,                -- JSON of their names and addresses, to be said again
+    active INTEGER NOT NULL,           -- not disabled there
+    listed INTEGER NOT NULL DEFAULT 1, -- 0 once Pocket ID removed them
+    away INTEGER NOT NULL DEFAULT 0,   -- turned away until they sign in again
+    created_at INTEGER NOT NULL,
+    changed_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS scim_groups (
+    id TEXT PRIMARY KEY,
+    external TEXT NOT NULL UNIQUE,     -- its id there
+    display TEXT NOT NULL,             -- for people to read
+    name TEXT UNIQUE,                  -- as in `users.groups` and `grants`, once known
+    created_at INTEGER NOT NULL,
+    changed_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS scim_members (
+    team TEXT NOT NULL REFERENCES scim_groups(id) ON DELETE CASCADE,
+    person TEXT NOT NULL REFERENCES scim_people(id) ON DELETE CASCADE,
+    PRIMARY KEY (team, person)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS scim_members_by_person ON scim_members(person);
+";
+
 /// All that a search by name reads, see `model::search`. Like the pictures, it
 /// needs no version of its own.
 const NAMES: &str = "
@@ -410,6 +445,7 @@ impl Db {
                 connection.execute_batch(RESTORES)?;
                 connection.execute_batch(TEXTS)?;
                 connection.execute_batch(LINKS)?;
+                connection.execute_batch(SCIM)?;
                 connection.execute_batch(NAMES)?;
                 let tx = connection.transaction()?;
                 for column in AUDIT_COLUMNS {

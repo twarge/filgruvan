@@ -348,6 +348,9 @@ a file. Turn them off in the account window.
 People and Pocket ID groups can be chosen once someone has signed in.
 Administrators can make more groups under *Groups*, and see or end every share
 under *Shared folders*. They see who shares what, but not the contents.
+To show *Filgruvan Users* instead of `filgruvan-users`, and to hear at once when
+someone leaves a group, choose *Set up…* there and enter what it shows [in Pocket
+ID](docs/sharing.md#names-and-changes-from-pocket-id).
 [How sharing works](docs/sharing.md) has the details.
 
 ## Public links
@@ -458,7 +461,7 @@ History shares the NAS with your files, so keep a separate backup.
 | You suspect file damage | Run `filgruvan verify` to decrypt and check every file. |
 | The master key may have leaked | Stop the server, run `filgruvan rotate-key`, restart the server and back up the new key offline. |
 | A Mac is missing | End its session under *Signed-in devices*. Within a minute of coming online, the Mac removes downloaded files and keeps unsent changes in a separate folder. |
-| Someone leaves | Disable their account in Pocket ID. Back-channel logout ends sessions immediately when configured. Otherwise, sessions end within an hour. |
+| Someone leaves | Disable their account in Pocket ID. Back-channel logout, or [provisioning](docs/sharing.md#names-and-changes-from-pocket-id), ends sessions soon when configured. Otherwise, sessions end within an hour. |
 
 ### Recover from a server disk failure
 

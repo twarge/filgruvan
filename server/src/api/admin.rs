@@ -1,7 +1,7 @@
 //! Managing the server. An administrator decides who shares what and how much
 //! room they get, but sees nobody's files here.
 
-use super::{Admin, list_sessions};
+use super::{Admin, list_sessions, scim};
 use crate::{
     app::App,
     audit::{By, Entry, Event},
@@ -222,7 +222,7 @@ async fn spaces(State(app): State<App>, _: Admin) -> Result<Json<Value>> {
                 }));
             }
             // The groups people have, to choose from when sharing.
-            Ok(json!({ "spaces": spaces, "groups": sharing::provider_groups(tx)?, "teams": sharing::teams(tx)? }))
+            Ok(json!({ "spaces": spaces, "groups": sharing::labelled_groups(tx)?, "teams": sharing::teams(tx)? }))
         })
         .await
         .map(Json)
@@ -367,9 +367,12 @@ struct NewGroup {
     members: Vec<String>,
 }
 
-/// Those made here, and the names of those from Pocket ID.
+/// Those made here, those from Pocket ID, and what it says over SCIM.
 async fn groups(State(app): State<App>, _: Admin) -> Result<Json<Value>> {
-    let list = |tx: &_| Ok(json!({ "local": sharing::teams(tx)?, "provider": sharing::provider_groups(tx)? }));
+    let list = |tx: &_| {
+        let provider = sharing::labelled_groups(tx)?;
+        Ok(json!({ "local": sharing::teams(tx)?, "provider": provider, "scim": scim::overview(tx)? }))
+    };
     app.db.run(move |tx| list(tx)).await.map(Json)
 }
 

@@ -32,6 +32,12 @@ struct Shares: Decodable, Sendable {
     let home: Home
     let grants: [Grant]
     let inherited: [Grant]
+
+    /// The folder above that gives this, unless it is the shared space, which
+    /// the window names already.
+    func way(of grant: Grant) -> String? {
+        home.owner == nil && grant.through == home.name ? nil : grant.through
+    }
 }
 
 /// An address that shows an item to anyone who has it, without an account.

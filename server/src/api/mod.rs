@@ -7,6 +7,7 @@ mod files;
 mod keeping;
 mod links;
 mod logo;
+pub mod scim;
 mod sharing;
 mod texts;
 
@@ -45,6 +46,7 @@ pub fn routes() -> Router<App> {
         .merge(audit::routes())
         .merge(logo::routes())
         .merge(links::routes())
+        .merge(scim::routes())
         .route("/api/{*unknown}", any(async || Error::NotFound))
 }
 

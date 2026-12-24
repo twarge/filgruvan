@@ -106,6 +106,11 @@ events! {
         CreateGroup "create_group" "A new group"
         ChangeGroup "change_group" "Another name or other members"
         DeleteGroup "delete_group" "A group was deleted"
+        PushPerson "push_person" "The identity provider said over SCIM that someone is new, changed, disabled or gone"
+        PushGroup "push_group" "The identity provider said over SCIM that a group is new, changed or gone"
+        NameGroup "name_group" "An administrator said which group of a sign-in one from SCIM is"
+        SetUpScim "set_up_scim" "An administrator made a token for the identity provider to say such things with"
+        EndScim "end_scim" "That token was turned off, and what came with it forgotten"
     }
     "spaces" {
         CreateSpace "create_space" "A new shared space"
@@ -149,7 +154,7 @@ pub enum Who {
     /// Someone who isn't signed in.
     Unknown,
     User { id: String, name: String },
-    /// Something that reads the log with a key.
+    /// Something that reads the log with a key, or Pocket ID over SCIM.
     Program { id: String, name: String },
 }
 
@@ -167,7 +172,7 @@ impl Who {
 pub struct Origin {
     #[serde(skip)]
     pub address: String,
-    /// `web`, `device`, `key`, `command`, or `link` for a public one.
+    /// `web`, `device`, `key`, `scim`, `command`, or `link` for a public one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
     /// The name of the browser or device.

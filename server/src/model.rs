@@ -925,9 +925,9 @@ pub fn name_key(name: &str) -> String {
 }
 
 /// What a name may be long on a Mac, in units of UTF-16.
-const LONGEST_NAME: usize = 255;
+pub const LONGEST_NAME: usize = 255;
 
-fn length(name: &str) -> usize {
+pub fn length(name: &str) -> usize {
     name.encode_utf16().count()
 }
 

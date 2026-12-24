@@ -98,11 +98,13 @@ private struct Editor: View {
         Divider()
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                Row(person: Person(kind: shares.home.owner == nil ? .local : .user, principal: "", name: shares.home.name), more: "") {
-                    Text(shares.home.owner == nil ? "Shared space" : "Owner").foregroundStyle(.secondary)
+                if shares.home.owner == nil {
+                    Row(before: "Shared from:", person: Person(kind: .local, principal: "", name: shares.home.name), more: "") {}
+                } else {
+                    Row(person: Person(kind: .user, principal: "", name: shares.home.name), more: "") { Text("Owner").foregroundStyle(.secondary) }
                 }
                 ForEach(shares.inherited) { grant in
-                    Row(person: grant.person, more: grant.through.map { "through “\($0)”" } ?? "") { Text(grant.role.words).foregroundStyle(.secondary) }
+                    Row(before: "Already shared with:", person: grant.person, more: shares.way(of: grant).map { "through “\($0)”" } ?? "") { Text(grant.role.words).foregroundStyle(.secondary) }
                 }
                 ForEach(shares.grants) { grant in
                     Row(person: grant.person, more: grant.person.more) {
@@ -213,6 +215,7 @@ private struct RolePicker: View {
 }
 
 private struct Row<Trailing: View>: View {
+    var before = ""
     let person: Person
     let more: String
     @ViewBuilder let trailing: Trailing
@@ -220,7 +223,9 @@ private struct Row<Trailing: View>: View {
     var body: some View {
         HStack {
             Image(systemName: person.symbol).frame(width: 20).foregroundStyle(.secondary)
-            Text("\(person.name) \(Text(more).foregroundStyle(.secondary))").lineLimit(1)
+            Text("\(Text(before.isEmpty ? "" : "\(before) ").foregroundStyle(.secondary))\(person.name) \(Text(more).foregroundStyle(.secondary))")
+                .lineLimit(1)
+                .help([before, person.name, more].filter { !$0.isEmpty }.joined(separator: " "))
             Spacer()
             trailing
         }

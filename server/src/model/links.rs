@@ -203,8 +203,10 @@ fn link(row: &Row) -> rusqlite::Result<Link> {
 /// What a link's maker may do now, if they are still spoken for.
 fn maker(db: &Connection, id: &str) -> Result<Option<Access>> {
     let mut query =
-        
-        db.prepare_cached("SELECT id, name, email, groups, is_admin FROM users WHERE id = ?1 AND seen_at > ?2")?;
+        db.prepare_cached(
+        "SELECT id, name, email, groups, is_admin FROM users WHERE id = ?1 AND seen_at > ?2
+         AND NOT EXISTS (SELECT 1 FROM scim_people WHERE subject = users.subject AND away)",
+    )?;
     let user = query.query_row((id, now() - SPOKEN_FOR), |r| {
         Ok(User {
             id: r.get(0)?,
