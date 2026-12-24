@@ -288,6 +288,66 @@ func layer(_ shapes: [Shape]) -> String {
     "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1024\" height=\"1024\" viewBox=\"0 0 64 64\">\n\(svg(shapes))\n</svg>\n"
 }
 
+// MARK: The symbol in Finder
+
+/// The cart from the side, in one colour, for beside the drive's name. 100 by 100, with y going down.
+/// Outlined, as the others there are, but all of it areas, as a symbol can't have lines.
+let symbol: CGPath = {
+    var all: CGPath = CGMutablePath()
+    func drawn(_ width: CGFloat, along path: CGPath) -> CGPath { path.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 4) }
+    func shape(_ points: [(CGFloat, CGFloat)], round: CGFloat, turned: CGAffineTransform = .identity) -> CGPath {
+        let path = CGMutablePath()
+        path.addLines(between: points.map { CGPoint(x: $0.0, y: $0.1) }, transform: turned)
+        path.closeSubpath()
+        return path.union(drawn(2 * round, along: path))
+    }
+    /// Draws round something, and hides what is behind it.
+    func add(_ outline: CGPath) { all = all.subtracting(outline).union(drawn(6.5, along: outline)) }
+
+    for (x, y, width, height, degrees, lines) in [(33, 32, 28, 50, -12, 0), (62, 28, 34, 48, 8, 2)] as [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, Int)] {
+        let turned = CGAffineTransform(translationX: x, y: y).rotated(by: degrees * .pi / 180)
+        let (w, h, f) = (width / 2, height / 2, CGFloat(10))
+        add(shape([(-w, -h), (w - f, -h), (w, f - h), (w, h), (-w, h)], round: 1, turned: turned))
+        let writing = CGMutablePath()
+        for line in 0..<lines {
+            let y = 13 - h + CGFloat(line) * 11
+            writing.addLines(between: [CGPoint(x: 9 - w, y: y), CGPoint(x: w - 9, y: y)], transform: turned)
+        }
+        if lines > 0 { all = all.union(drawn(5, along: writing)) }
+    }
+    add(shape([(7, 45), (93, 45), (80, 77), (20, 77)], round: 2))
+    for x in [32, 68] as [CGFloat] { add(CGPath(ellipseIn: CGRect(x: x - 9, y: 72, width: 18, height: 18), transform: nil)) }
+    return all
+}()
+
+/// Apple's template for a symbol, with only the one size and weight that it can't do without.
+let template: String = {
+    // The middle of the capital letters of size M, which a symbol stands beside.
+    let place = CGAffineTransform(translationX: 1400, y: 1090.77).scaledBy(x: 1.15, y: 1.15).translatedBy(x: 0, y: -48)
+    let placed = Shape(0)
+    placed.path.addPath(symbol, transform: place)
+    let guides = [("S", 696.0), ("M", 1126), ("L", 1556)].map { size, base in
+        """
+        <line id="Baseline-\(size)" x1="263" x2="3036" y1="\(base)" y2="\(base)"/>
+        <line id="Capline-\(size)" x1="263" x2="3036" y1="\(base - 70.459)" y2="\(base - 70.459)"/>
+        """
+    }.joined(separator: "\n")
+    return """
+    <svg xmlns="http://www.w3.org/2000/svg" width="3300" height="2200" version="1.1">
+    <g id="Notes"><text id="template-version" x="3036" y="1933">Template v.3.0</text></g>
+    <g id="Guides">
+    \(guides)
+    <line id="left-margin-Regular-M" x1="1394" x2="1394" y1="1030.785" y2="1150.121"/>
+    <line id="right-margin-Regular-M" x1="1521" x2="1521" y1="1030.785" y2="1150.121"/>
+    </g>
+    <g id="Symbols"><g id="Regular-M">
+    \(svg(placed))
+    </g></g>
+    </svg>
+
+    """
+}()
+
 // MARK: The files
 
 let support = URL(filePath: #filePath).deletingLastPathComponent()
@@ -308,3 +368,4 @@ for (name, shapes) in [
     try Data(layer(shapes).utf8).write(to: support.appending(path: "AppIcon.icon/Assets/\(name).svg"))
 }
 try Data(web.utf8).write(to: support.appending(path: "../../server/web/icon.svg"))
+try Data(template.utf8).write(to: support.appending(path: "Symbols.xcassets/mine.cart.symbolset/mine.cart.svg"))
