@@ -563,6 +563,10 @@ impl Recent {
     }
 
     /// Once it is recorded for certain.
+    pub fn forget(&self, key: &str) {
+        self.0.lock().unwrap().remove(key);
+    }
+
     pub fn note(&self, key: String) {
         const MOST: usize = 50_000;
         let mut known = self.0.lock().unwrap();

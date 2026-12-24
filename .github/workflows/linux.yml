@@ -64,7 +64,12 @@ jobs:
               apt-get install -y -qq --no-install-recommends ca-certificates cargo-1.97 gcc libc6-dev libssl-dev openssl pkgconf rustc-1.97 unzip
               echo /usr/lib/rust-1.97/bin >> "$GITHUB_PATH"
           fi
-      - run: openssl version && cd linux && cargo test --locked --no-fail-fast
+      # Not as root, who may write to folders that are read-only.
+      - run: |
+          openssl version
+          useradd --create-home tester
+          chown -R tester .
+          runuser -u tester -- env HOME=/home/tester PATH="$PATH" sh -c 'cd linux && cargo test --locked --no-fail-fast'
 
   deb:
     needs: source

@@ -658,24 +658,43 @@ pub(super) struct Reading {
     app: App,
     session: String,
     in_part: bool,
+    noted: std::sync::Arc<Noted>,
+}
+
+/// What is taken for recorded already, so that another piece asked for at the
+/// same time isn't as well. If it then wasn't, that is taken back.
+struct Noted(App, std::sync::Mutex<Vec<String>>);
+
+impl Drop for Noted {
+    fn drop(&mut self) {
+        self.1.get_mut().unwrap().drain(..).for_each(|key| self.0.recent.forget(&key));
+    }
 }
 
 impl Reading {
     pub fn new(app: &App, session: &Session, in_part: bool) -> Self {
-        Self { app: app.clone(), session: session.id.clone(), in_part }
+        let noted = std::sync::Arc::new(Noted(app.clone(), std::sync::Mutex::default()));
+        Self { app: app.clone(), session: session.id.clone(), in_part, noted }
     }
     /// A version's object, or for what comes with the contents nothing.
     fn key(&self, item: &str, object: &str) -> String {
         format!("{} {item} {object}", self.session)
     }
     pub fn record(&self, db: &rusqlite::Connection, item: &Item, object: &str, entry: Record) -> Result<()> {
-        if self.in_part && self.app.recent.has(&self.key(&item.id, object), TOGETHER) {
+        let key = self.key(&item.id, object);
+        if self.in_part && self.app.recent.has(&key, TOGETHER) {
             return Ok(());
         }
-        entry.item(db, &item.id)?.with("size", item.size).save(db)
+        entry.item(db, &item.id)?.with("size", item.size).save(db)?;
+        if self.in_part {
+            self.app.recent.note(key.clone());
+            self.noted.1.lock().unwrap().push(key);
+        }
+        Ok(())
     }
     /// Once that is certain.
     pub fn done(&self, item: &str, objects: &[&str]) {
+        self.noted.1.lock().unwrap().clear();
         objects.iter().for_each(|object| self.app.recent.note(self.key(item, object)));
     }
 }
