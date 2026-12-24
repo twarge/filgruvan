@@ -231,7 +231,7 @@ Tried with [Network framework](https://developer.apple.com/documentation/network
 
 The first is recommended. The ticket is for one Mac, one object and one giver. The Mac that asks also gets the list of hashes from the server, never from the other Mac.
 
-**Encryption by the server's rules:** contents only pass between two Macs, so the server's FIPS mode isn't involved. The Macs use only what macOS has. Whether that is a *validated* module depends on [the version of macOS](../README.md#encryption-and-fips-coverage), as for everything else on a Mac.
+**Encryption by the server's rules:** contents only pass between two Macs, so the server's FIPS mode isn't involved. The Macs use only what macOS has. Whether that is a *validated* module depends on [the version of macOS](encryption.md), as for everything else on a Mac.
 
 **The audit log:** the server writes the `download` when it gives out the ticket, before the first byte, as now. New is `through` with the giver's session or the cache. As now, an entry doesn't prove that all of it arrived.
 

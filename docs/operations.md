@@ -1,20 +1,20 @@
 # Running Filgruvan
 
-Start with [the handbook](guide.md) for client behavior and [the review](correctness-review.md) for known failure scenarios. This guide covers the single-server deployment with the sync review fixes. Use the [installation instructions](../README.md#set-up-a-server) for the exact host commands.
+Start with [the handbook](guide.md) for client behavior and [the review](correctness-review.md) for known failure scenarios. This guide covers the single-server deployment with the sync review fixes. Use the [installation instructions](install.md#set-up-a-server) for the exact host commands.
 
 ## Choose an installation
 
 - **Local evaluation on a Mac** — install Rust 1.90 or newer and Xcode. Run `make dev` at the repository root and open <http://localhost:8443>. The simulated identity provider uses port 8444. Ann is an administrator. Bob and Cleo are regular users. Eve lacks the sign-in group. Use separate browser profiles for two users. Stop with Control-C. State persists under `server/target/dev`. The simulator lets you select an identity, so keep it local and use test files only.
-- **Mac or Ubuntu with network storage** — follow the [NAS and service installation](../README.md#1-prepare-the-nas) and the checklist below. The host runs one Rust process serving the API and [web interface](../server/web). Pocket ID is a separate service.
+- **Mac or Ubuntu with network storage** — follow the [NAS and service installation](install.md#1-prepare-the-nas) and the checklist below. The host runs one Rust process serving the API and [web interface](../server/web). Pocket ID is a separate service.
 - **Hosted** — follow the [AWS guide](../deploy/aws/README.md) or [single rented server guide](../deploy/digitalocean/README.md). Adapt the storage and recovery plan to the host.
 
 ## Initial deployment checklist
 
 1. Choose stable hostnames for the files service and Pocket ID. Confirm clients can reach both and trust their certificates. The files service must also reach the issuer.
 2. Mount the store and verify the intended export is mounted and writable by the service account. Keep the SQLite data directory local. A writable empty mount point can conceal a missing volume. Confirm the mount before initialization.
-3. Copy [Pocket ID's sample environment](../deploy/pocket-id/.env.example) to `.env` beside the [Compose file](../deploy/pocket-id/compose.yaml). Set APP_URL and a persistent ENCRYPTION_KEY. Install the certificate and key at the configured paths. Follow the [Pocket ID steps](../README.md#2-configure-pocket-id). Restrict initial access until you have claimed the first administrator account.
+3. Copy [Pocket ID's sample environment](../deploy/pocket-id/.env.example) to `.env` beside the [Compose file](../deploy/pocket-id/compose.yaml). Set APP_URL and a persistent ENCRYPTION_KEY. Install the certificate and key at the configured paths. Follow the [Pocket ID steps](install.md#2-configure-pocket-id). Restrict initial access until you have claimed the first administrator account.
 4. Register the confidential client with the files origin plus `/auth/callback` and `/auth/backchannel-logout`. Add the initial administrator to both configured groups. Keep the client secret in the separate file named by `client_secret_file`.
-5. Build and install using the [host instructions](../README.md#3-install-the-server). Configure the installed TOML using the [annotated example](../server/filgruvan.example.toml). Relative paths resolve from the configuration directory. The Linux service grants write access to the default mount. Review [ReadWritePaths](../deploy/linux/filgruvan.service) if changing that path.
+5. Build and install using the [host instructions](install.md#3-install-the-server). Configure the installed TOML using the [annotated example](../server/filgruvan.example.toml). Relative paths resolve from the configuration directory. The Linux service grants write access to the default mount. Review [ReadWritePaths](../deploy/linux/filgruvan.service) if changing that path.
 6. For a **new** installation, run `init` once under the service identity. Make an offline copy of the master key immediately. For existing data, use [restore](#restore-a-server) instead. Run `check` and confirm the expected storage capacity, certificate if configured, and issuer before starting the service.
 7. Start the service and run the [first sign-in check](guide.md#first-sign-in). Confirm a regular user can open a shared folder, a viewer cannot edit it, and a change on one device reaches another. Inspect Overview and confirm a database backup appears before entrusting data to the installation.
 
@@ -72,7 +72,7 @@ A provider other than Pocket ID has to support `prompt=login` and say when someo
 
 ### What there is to do
 
-**People and permissions.** Pocket ID supplies identities and group membership. Confirm a new user has signed in before looking them up for sharing. Use **Groups** for locally managed groups, and to have Pocket ID send [its groups' names and changes](sharing.md#names-and-changes-from-pocket-id). Use **Shared folders** to review grants. Use team spaces for shared storage with its own quota. An administrator can manage shares without automatically seeing their contents in the UI. The host can decrypt files. See [storage and trust](../README.md#encryption-and-fips-coverage).
+**People and permissions.** Pocket ID supplies identities and group membership. Confirm a new user has signed in before looking them up for sharing. Use **Groups** for locally managed groups, and to have Pocket ID send [its groups' names and changes](sharing.md#names-and-changes-from-pocket-id). Use **Shared folders** to review grants. Use team spaces for shared storage with its own quota. An administrator can manage shares without automatically seeing their contents in the UI. The host can decrypt files. See [storage and trust](encryption.md).
 
 **Public links.** They are off until you switch them on under **Public links**, where you can also demand a password or an end, and turn off any link. Visitors then reach the server without signing in, so it has to be reachable for them. Restoring a backup switches them off: look through the list before switching them on again, as links that were turned off since the backup are in it. Each also rests until its maker has signed in again. Behind a reverse proxy all visitors count as one. See [public links](public-links.md).
 

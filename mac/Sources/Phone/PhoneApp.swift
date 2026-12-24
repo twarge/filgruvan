@@ -27,12 +27,19 @@ struct PhoneApp: App {
 @MainActor
 final class Delegate: NSObject, UIApplicationDelegate {
     private let notifier = SystemNotifier()
+    #if DEBUG
+    private(set) lazy var servers = ScreenshotMode.servers ?? Servers(notifier: notifier)
+    #else
     private(set) lazy var servers = Servers(notifier: notifier)
+    #endif
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         let servers = servers
         AppDependencyManager.shared.add { servers }
         notifier.answered = { notice, answer in Task { await servers.answer(notice, putBack: answer == .putBack) } }
+        #if DEBUG
+        ScreenshotMode.start(servers)
+        #endif
         return true
     }
 }

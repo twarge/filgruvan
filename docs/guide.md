@@ -27,7 +27,7 @@ Use macOS 15 or later. If you received a built app, put **Filgruvan.app** in App
 
 Open Filer, enter the files address, complete sign-in and click **Enable** when Finder asks. Keep **Open at login** enabled. Look under Locations in Finder. The menu bar icon opens account settings and **Sync Status…**.
 
-For another server use **Account… → Add Server…**. To use a different account on the same server, sign out of Pocket ID in the browser first. Check the location name before moving files. Renaming a drive changes its local path, including paths in scripts. See [multiple accounts](../README.md#connect-another-server-or-account). Each location has its own download choices, even when two accounts can see the same shared folder.
+For another server use **Account… → Add Server…**. To use a different account on the same server, sign out of Pocket ID in the browser first. Check the location name before moving files. Renaming a drive changes its local path, including paths in scripts. See [multiple accounts](install.md#connect-another-server-or-account). Each location has its own download choices, even when two accounts can see the same shared folder.
 
 ### iPhone and iPad
 
@@ -35,7 +35,7 @@ Use iOS or iPadOS 18 or later. For a source build, open [the Xcode project](../m
 
 ### Linux
 
-A service keeps full copies in `~/Filer`. Follow [Set up a Linux computer](../README.md#set-up-a-linux-computer), then check with `filer status`. Sharing, history and deleted files are on the website. The [design notes](linux-client.md) say how it treats conflicts and what was tested.
+A service keeps full copies in `~/Filer`. Follow [Set up a Linux computer](install.md#set-up-a-linux-computer), then check with `filer status`. Sharing, history and deleted files are on the website. The [design notes](linux-client.md) say how it treats conflicts and what was tested.
 
 ### Browser only
 
@@ -81,7 +81,7 @@ When two different saves start from the same version, the first accepted save no
 
 ### What to keep outside the drive
 
-Keep active databases, Git repositories, virtual machines and live photo or video libraries elsewhere. Sync an exported or closed archive when appropriate. Some libraries, temporary files and names ending in `.nosync` are excluded. An app bundle or Xcode project can arrive file by file. Check [limitations](../README.md#limitations) before adopting [Desktop and Documents](../README.md#keep-desktop-and-documents-in-filgruvan), which is optional and affects both folders together. [Siri and Shortcuts](../README.md#use-siri-and-shortcuts) can find and open files by name.
+Keep active databases, Git repositories, virtual machines and live photo or video libraries elsewhere. Sync an exported or closed archive when appropriate. Some libraries, temporary files and names ending in `.nosync` are excluded. An app bundle or Xcode project can arrive file by file. Check [limitations](features.md#limitations) before adopting [Desktop and Documents](install.md#keep-desktop-and-documents-in-filgruvan), which is optional and affects both folders together. [Siri and Shortcuts](install.md#use-siri-and-shortcuts) can find and open files by name.
 
 ### Sign out or replace a device
 

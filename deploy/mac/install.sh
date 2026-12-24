@@ -80,5 +80,5 @@ if launchctl print system/com.twarge.filgruvan.server >/dev/null 2>&1; then
     launchctl kickstart -k system/com.twarge.filgruvan.server
     echo "Updated and restarted."
 else
-    echo "Installed. The README's “Set up a server” goes on from here."
+    echo "Installed. docs/install.md, “Set up a server”, goes on from here."
 fi

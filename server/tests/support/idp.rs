@@ -108,7 +108,7 @@ impl Idp {
         let now = jiff::Timestamp::now().as_second();
         let mut claims = json!({
             "iss": self.issuer, "aud": CLIENT, "iat": now, "exp": now + 3600, "sub": who, "sid": format!("sid-{who}"),
-            "name": person.name, "email": format!("{who}@example.com"), "groups": person.groups,
+            "name": person.name, "email": format!("{}@example.com", who.replace(' ', ".")), "groups": person.groups,
         });
         claims.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         claims

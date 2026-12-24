@@ -63,7 +63,13 @@ struct FilgruvanApp: App {
 @MainActor
 final class Delegate: NSObject, NSApplicationDelegate {
     private let notifier = SystemNotifier()
+    #if DEBUG
+    private(set) lazy var servers = ScreenshotMode.servers ?? Servers(notifier: notifier)
+
+    func applicationDidFinishLaunching(_ notification: Notification) { ScreenshotMode.start(servers) }
+    #else
     private(set) lazy var servers = Servers(notifier: notifier)
+    #endif
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         let servers = servers

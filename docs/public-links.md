@@ -151,7 +151,7 @@ This is a proposal. Nothing of it is built.
 
 ### What works today
 
-The Mac app and the Linux client can be [signed in to several servers](../README.md#connect-another-server-or-account). So if the other server's Pocket ID has an account for someone, they get a shared folder from there beside their own. It is a real share, to view or to edit, with their name in the log. The cost: an account and a passkey more for each person, and someone who has to make it.
+The Mac app and the Linux client can be [signed in to several servers](install.md#connect-another-server-or-account). So if the other server's Pocket ID has an account for someone, they get a shared folder from there beside their own. It is a real share, to view or to edit, with their name in the log. The cost: an account and a passkey more for each person, and someone who has to make it.
 
 ### How others do it
 

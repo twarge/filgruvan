@@ -31,4 +31,4 @@ if systemctl is-active --quiet filgruvan; then systemctl restart filgruvan; echo
 if [ "$(cat /proc/sys/crypto/fips_enabled 2>/dev/null)" != 1 ]; then
     echo "This system isn't in FIPS mode. On Ubuntu Pro: sudo pro enable fips-updates, then restart it."
 fi
-echo "Installed. The README's “Set up a server” goes on from here."
+echo "Installed. docs/install.md, “Set up a server”, goes on from here."

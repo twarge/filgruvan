@@ -58,6 +58,10 @@ private struct Commands: View {
 /// An app without a Dock icon has to step forward by itself.
 @MainActor
 func show(_ window: String, _ openWindow: OpenWindowAction) {
+    #if DEBUG
+    // That has a window of its own.
+    if ScreenshotMode.servers != nil { return }
+    #endif
     openWindow(id: window)
     NSApp.activate()
 }

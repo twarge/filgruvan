@@ -1,6 +1,6 @@
 # A Linux client
 
-A study from 23 December 2026, at commit `f53ba01`: how Seafile and Nextcloud do it, and what Filgruvan should do. The first version was then built this way, in `linux/`. The [README](../README.md#set-up-a-linux-computer) says how to use it, and the [last part](#what-was-built-and-tested) what was tested.
+A study from 23 December 2026, at commit `f53ba01`: how Seafile and Nextcloud do it, and what Filgruvan should do. The first version was then built this way, in `linux/`. The [README](install.md#set-up-a-linux-computer) says how to use it, and the [last part](#what-was-built-and-tested) what was tested.
 
 ## Short answer
 
