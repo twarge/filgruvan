@@ -290,7 +290,12 @@ impl Work<'_> {
                 return Ok(Some(there.id));
             }
         }
-        let details = Details { created: Some(current.created), modified: past.modified, attributes: current.attributes.clone() };
+        let details = Details {
+            created: Some(current.created),
+            modified: past.modified,
+            attributes: current.attributes.clone(),
+            label: current.label.clone(),
+        };
         if past.kind == Kind::Link {
             let name = free_name(db, &into.id, &past.name)?;
             let target = current.target.as_deref().unwrap_or("");

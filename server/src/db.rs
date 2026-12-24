@@ -452,11 +452,14 @@ CREATE TABLE IF NOT EXISTS audit_keys (
     used_at INTEGER
 ) WITHOUT ROWID;
 ";
-const AUDIT_COLUMNS: &[&str] = &[
-    "item TEXT",                       // its id
-    "result TEXT",                     // done, refused or failed
-    "more TEXT",                       // JSON, see `audit::Entry`
+/// Columns that came later, by table.
+const COLUMNS: &[(&str, &str)] = &[
+    ("audit", "item TEXT"),            // its id
+    ("audit", "result TEXT"),          // done, refused or failed
+    ("audit", "more TEXT"),            // JSON, see `audit::Entry`
+    ("nodes", "label TEXT"),           // such as CUI, see `model::labels`
 ];
+const LABELS: &str = "CREATE INDEX IF NOT EXISTS nodes_labelled ON nodes(label) WHERE label IS NOT NULL;";
 
 /// Goes up with each change of the tables that needs one. The server only
 /// opens its own.
@@ -509,14 +512,15 @@ impl Db {
                 connection.execute_batch(OPENED)?;
                 connection.execute_batch(NAMES)?;
                 let tx = connection.transaction()?;
-                for column in AUDIT_COLUMNS {
+                for (table, column) in COLUMNS {
                     let name = column.split(' ').next();
-                    let there = "SELECT EXISTS (SELECT 1 FROM pragma_table_info('audit') WHERE name = ?1)";
-                    if !tx.query_row(there, [name], |r| r.get::<_, bool>(0))? {
-                        tx.execute_batch(&format!("ALTER TABLE audit ADD COLUMN {column}"))?;
+                    let there = "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)";
+                    if !tx.query_row(there, (table, name), |r| r.get::<_, bool>(0))? {
+                        tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column}"))?;
                     }
                 }
                 tx.execute_batch(AUDIT)?;
+                tx.execute_batch(LABELS)?;
                 tx.commit()?;
             }
             Ok::<_, rusqlite::Error>((connection, seq))

@@ -256,7 +256,7 @@ mod tests {
     fn what_changes_nothing_leaves_no_line() {
         let w = World::new();
         let (d, file) = (w.folder(&w.own, "d"), w.file(&w.own, "f"));
-        let details = Details { created: Some(5), modified: Some(6), attributes: Some("tags".into()) };
+        let details = Details { created: Some(5), modified: Some(6), attributes: Some("tags".into()), ..Details::default() };
         change(&w, &w.ann, &file, Patch { executable: Some(true), details, ..Patch::default() });
         change(&w, &w.ann, &file, Patch { name: Some("f".into()), ..into(&w.own) });
         save(&w, &w.ann, &file, 10); // The same contents.

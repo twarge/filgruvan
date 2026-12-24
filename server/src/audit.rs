@@ -77,6 +77,7 @@ events! {
         Rename "rename" "Another name"
         Move "move" "Another folder"
         ChangeDetails "change_details" "Dates, tags or whether it is a program"
+        Label "label" "A label such as CUI was put on it and all in it, changed or taken away"
         AddPicture "add_picture" "A small picture for a file that had none"
         Download "download" "Contents were asked for and allowed"
         Preview "preview" "The same, to show in the browser"
@@ -125,6 +126,7 @@ events! {
         AddCache "add_cache" "An office has a new cache for large files"
         ChangeCache "change_cache" "A cache has another address, certificate or office"
         RemoveCache "remove_cache" "A cache may not get files any more"
+        SetLabels "set_labels" "An administrator chose which labels people can put on files"
         SetPublicLinks "set_public_links" "An administrator switched public links on or off, or set what they need"
         ChangeSettings "change_settings" "The server started with other settings than the last time"
         ServerStart "server_start" "The server started"
@@ -240,6 +242,9 @@ struct Item {
     name: String,
     /// From its space down.
     path: String,
+    /// Such as CUI.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
     space: Space,
 }
 
@@ -281,11 +286,11 @@ impl Entry {
 
     /// The item it is about, as it is right now. What isn't there is left out.
     pub fn item(mut self, db: &Connection, id: &str) -> Result<Self> {
-        let query = "SELECT kind, parent IS NULL, space, name FROM nodes WHERE id = ?1";
+        let query = "SELECT kind, parent IS NULL, space, name, label FROM nodes WHERE id = ?1";
         let found = db.prepare_cached(query)?.query_row([id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+            Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get(4)?))
         });
-        let Some((kind, is_space, space, name)) = found.optional()? else { return Ok(self) };
+        let Some((kind, is_space, space, name, label)) = found.optional()? else { return Ok(self) };
         let kind = match kind.as_str() {
             "folder" if is_space => Kind::Space,
             "folder" => Kind::Folder,
@@ -295,7 +300,7 @@ impl Entry {
         };
         let home = sharing::home(db, &space)?;
         let space = Space { id: space, name: home.name, owner: home.owner };
-        self.item = Some(Item { id: id.into(), kind, name, path: path(db, id)?, space });
+        self.item = Some(Item { id: id.into(), kind, name, path: path(db, id)?, label, space });
         Ok(self)
     }
 

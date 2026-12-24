@@ -29,6 +29,7 @@ use unicode_normalization::UnicodeNormalization;
 
 pub mod history;
 pub mod keeping;
+pub mod labels;
 pub mod links;
 pub mod package;
 pub mod sharing;
@@ -117,6 +118,12 @@ pub struct Item {
     /// It has a public link, as those are told who could make one.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub linked: bool,
+    /// Such as CUI, see `labels`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// It has one, which this person may take away or change.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_unlabel: bool,
     /// A shared folder that this person can't move or delete, as they can't
     /// change the folder it is in.
     pub fixed: bool,
@@ -421,6 +428,9 @@ impl Access {
         let trashed: Option<i64> = row.get("trashed_at")?;
         let by: Option<String> = row.get("trashed_by")?;
         let quietly: bool = row.get("trashed_quietly")?;
+        let label: Option<String> = row.get("label")?;
+        // Nothing with a label is shown by a public link.
+        let public = label.is_none() && trashed.is_none() && self.may_share(&zone);
         let parent = within.clone().filter(|_| !root.top);
         let kind = match (&parent, row.get_ref("kind")?.as_str()?) {
             (None, _) => Kind::Space,
@@ -432,8 +442,10 @@ impl Access {
         Ok(Some(Item {
             space: self.tops[&zone].clone(),
             can_share: kind == Kind::Folder && trashed.is_none() && self.may_share(&zone),
-            can_link: matches!(kind, Kind::Folder | Kind::File | Kind::Package) && trashed.is_none() && self.may_share(&zone),
-            linked: trashed.is_none() && self.may_share(&zone) && row.get("linked")?,
+            can_link: matches!(kind, Kind::Folder | Kind::File | Kind::Package) && public,
+            linked: public && row.get("linked")?,
+            can_unlabel: label.is_some() && self.may_share(&zone),
+            label,
             kind,
             parent,
             name: root.name.map_or_else(|| row.get("name"), Ok)?,
@@ -1048,6 +1060,10 @@ pub struct Details {
     pub modified: Option<i64>,
     /// Finder tags and extended attributes, in a form only the Macs read.
     pub attributes: Option<String>,
+    /// For something new that is a copy, the label of what it was made from.
+    /// What is there already gets another with `labels::set`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 impl Details {
@@ -1066,11 +1082,12 @@ fn insert(
     let (id, now) = (new_id(), now());
     db.execute(
         "INSERT INTO nodes (id, space, zone, parent, name, name_key, kind, executable, seq, content_rev, meta_rev,
-             created_at, modified_at, attributes)
-         VALUES (?1, ?2, ?12, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?8, ?9, ?10, ?11)",
+             created_at, modified_at, attributes, label)
+         VALUES (?1, ?2, ?12, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?8, ?9, ?10, ?11, ?13)",
         params![
             id, parent.home, parent.id, name, name_key(name), kind.in_db(), executable, next_seq(db)?,
-            details.created.unwrap_or(now), details.modified.unwrap_or(now), details.attributes, parent.zone
+            details.created.unwrap_or(now), details.modified.unwrap_or(now), details.attributes, parent.zone,
+            labels::for_new(db, &parent.id, details.label.as_deref())?
         ],
     )?;
     Ok(id)
@@ -1125,7 +1142,7 @@ pub struct Patch {
 
 impl Patch {
     fn only_moves_to_trash(&self) -> bool {
-        let Details { created, modified, attributes } = &self.details;
+        let Details { created, modified, attributes, label: _ } = &self.details;
         self.parent.is_none() && self.name.is_none() && self.executable.is_none() && self.target.is_none()
             && created.is_none() && modified.is_none() && attributes.is_none()
     }
@@ -1236,6 +1253,12 @@ pub fn update(db: &Connection, access: &Access, id: &str, patch: &Patch) -> Resu
         log(Event::Move)?.with("was_in", was_in).with("now_in", &parent.folder).with("path_was", &path_was)
             .with("other_access", around != parent.zone).save(db)?;
     }
+    if old.label.is_none()
+        && let Some(label) = labels::of(db, id)?
+    {
+        let entry = log(Event::Label)?.with("label", &label).with("items", subtree(db, id)?.len());
+        entry.saying(label).because("moved").save(db)?;
+    }
     if name != was {
         note(db, id, user, "renamed", Some(&was))?;
         log(Event::Rename)?.with("was", &was).with("name", &name).saying(format!("{was} to {name}")).save(db)?;
@@ -1312,7 +1335,7 @@ fn move_into(db: &Connection, id: &str, to: &Place) -> Result<()> {
         let nodes = query.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         change_zone(db, nodes, &to.zone)?;
     }
-    Ok(())
+    labels::take_on(db, id, &to.folder)
 }
 
 /// `nodes` come with the zones they are in, folders before what is in them. A
@@ -1827,6 +1850,7 @@ impl Saving<'_> {
             created: commit.details.created.or(Some(item.created)),
             modified: commit.details.modified,
             attributes: commit.details.attributes.clone().or(item.attributes.clone()),
+            label: item.label.clone(),
         };
         self.make(&parent, &name, &details, commit.executable.or(Some(item.executable)), Source::Conflict(&item.id))
     }
@@ -2372,7 +2396,7 @@ mod tests {
     fn a_stale_save_keeps_both_versions() {
         let w = World::new();
         let file = w.file(&w.team, "notes.txt");
-        let look = Patch { executable: Some(true), details: Details { created: Some(7), modified: None, attributes: Some("tags".into()) }, ..Patch::default() };
+        let look = Patch { executable: Some(true), details: Details { created: Some(7), modified: None, attributes: Some("tags".into()), label: None }, ..Patch::default() };
         w.ann(|db, a| update(db, a, &file.id, &look)).unwrap();
         let first = w.put(&w.ann, 20, over(&file, file.content_rev)).unwrap();
         assert!(first.item.content_rev > file.content_rev && first.item.size == 20);

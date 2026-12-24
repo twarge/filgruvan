@@ -27,6 +27,7 @@ const LONGEST: usize = 200;
 pub const TICKET: i64 = DAY / 2;
 
 const NOT_YOURS: &str = "Only those who decide with whom this is shared can make a public link to it.";
+const LABELLED: &str = "This has a label, so no public link can show it.";
 const SWITCHED_OFF: &str = "Public links are switched off on this server.";
 
 /// What administrators allow. All of it is off until one says otherwise.
@@ -143,6 +144,8 @@ pub enum State {
     Expired,
     /// The item is in the trash.
     InTrash,
+    /// The item has a label, such as CUI.
+    Labelled,
     /// Its maker may not share the item now, or hasn't been heard of for long.
     Resting,
     /// Public links are switched off here.
@@ -237,6 +240,9 @@ fn look(db: &Connection, rules: &Rules, link: &Link, maker: Option<&Access>) -> 
     if is_gone(db, &link.item)? {
         return Ok(Err(State::InTrash));
     }
+    if labels::of(db, &link.item)?.is_some() {
+        return Ok(Err(State::Labelled));
+    }
     let item = match maker.map(|access| item(db, access, &link.item)) {
         Some(Err(Error::NotFound)) | None => None,
         Some(item) => Some(item?),
@@ -269,7 +275,8 @@ pub fn made_by(db: &Connection, access: &Access) -> Result<Vec<Link>> {
     list(db, "l.created_by = ?1", [&access.user.id])
 }
 
-/// An item that this person may make public.
+/// An item whose links this person decides about. It may have a label, and
+/// then they can only end them.
 fn publishable(db: &Connection, access: &Access, id: &str) -> Result<Item> {
     let item = item(db, access, id)?;
     if matches!(item.kind, Kind::Link) || item.within.is_none() {
@@ -278,9 +285,19 @@ fn publishable(db: &Connection, access: &Access, id: &str) -> Result<Item> {
     if is_gone(db, id)? {
         return Err(Error::NotFound);
     }
-    if !item.can_link {
+    if !access.may_share(&item.zone) {
         access.kept_from.replace(Some(item.id));
         return Err(Error::Forbidden(NOT_YOURS));
+    }
+    Ok(item)
+}
+
+/// The same for one that may be shown to anyone.
+fn unlabelled(db: &Connection, access: &Access, id: &str) -> Result<Item> {
+    let item = publishable(db, access, id)?;
+    if item.label.is_some() {
+        access.kept_from.replace(Some(item.id));
+        return Err(Error::Forbidden(LABELLED));
     }
     Ok(item)
 }
@@ -323,7 +340,7 @@ fn log(db: &Connection, by: &By, event: Event, link: &Link) -> Result<Entry> {
 /// Makes a link. The other half of the answer goes into its address, and is
 /// known here only this once.
 pub fn create(db: &Connection, access: &Access, id: &str, new: New) -> Result<(Link, String)> {
-    let item = publishable(db, access, id)?;
+    let item = unlabelled(db, access, id)?;
     rules(db)?.allow(new.password.is_some(), new.expires)?;
     if db.query_row("SELECT count(*) FROM links WHERE node = ?1", [id], |r| r.get::<_, i64>(0))? >= MOST {
         return Err(Error::Invalid("This has too many public links already. Turn some off first.".into()));
@@ -363,7 +380,7 @@ pub fn change(db: &Connection, access: &Access, id: &str, change: Change) -> Res
         publishable(db, access, &link.item)?;
         return Err(Error::Forbidden("Only the person who made this link can change it."));
     }
-    publishable(db, access, &link.item)?;
+    unlabelled(db, access, &link.item)?;
     let expires = change.expires.unwrap_or(link.expires);
     let password = match &change.password {
         Some(password) => password.is_some(),
@@ -475,6 +492,7 @@ pub fn open(db: &Connection, token: &str) -> Result<std::result::Result<Opened, 
     let why = match state {
         State::Expired => "expired",
         State::InTrash => "in_trash",
+        State::Labelled => "labelled",
         State::SwitchedOff => "switched_off",
         State::Resting | State::Works => "maker_may_not_share",
     };
@@ -515,10 +533,11 @@ impl Opened {
     }
 
     /// The way from what is shared to an item in it. Nothing above that, in the
-    /// trash or elsewhere is there, and it all sounds the same.
+    /// trash, with a label or elsewhere is there, and it all sounds the same.
     fn way(&self, db: &Connection, id: &str) -> Result<Vec<Crumb>> {
         let line = line_of(db, id)?;
-        if line.iter().any(|step| step.trashed) {
+        // What is in a labelled folder has a label too.
+        if line.iter().any(|step| step.trashed) || labels::of(db, id)?.is_some() {
             return Err(Error::NotFound);
         }
         let way = line.into_iter().skip_while(|step| step.id != self.top.id);
@@ -536,7 +555,7 @@ impl Opened {
     pub fn children(&self, db: &Connection, id: &str, after: Option<&str>, limit: usize) -> Result<(Vec<Shown>, Option<String>)> {
         self.way(db, id)?;
         let page = children(db, &self.access, id, after, limit)?;
-        Ok((page.items.iter().filter(|item| item.kind != Kind::Link).map(Shown::from).collect(), page.next))
+        Ok((page.items.iter().filter(|item| item.kind != Kind::Link && item.label.is_none()).map(Shown::from).collect(), page.next))
     }
 
     /// The contents of a file or package as they are now.
@@ -551,9 +570,9 @@ impl Opened {
         self.way(db, id)?;
         let mut query = db.prepare_cached(
             "WITH RECURSIVE down(id, path) AS (
-                 SELECT id, name FROM nodes WHERE parent = ?1 AND trashed_at IS NULL AND kind != 'link'
+                 SELECT id, name FROM nodes WHERE parent = ?1 AND trashed_at IS NULL AND kind != 'link' AND label IS NULL
                  UNION ALL SELECT n.id, down.path || '/' || n.name FROM nodes n JOIN down ON n.parent = down.id
-                 WHERE n.trashed_at IS NULL AND n.kind != 'link' LIMIT ?2)
+                 WHERE n.trashed_at IS NULL AND n.kind != 'link' AND n.label IS NULL LIMIT ?2)
              SELECT down.path, n.kind, n.executable, n.modified_at, o.id, o.size FROM down JOIN nodes n ON n.id = down.id
              LEFT JOIN versions v ON v.id = n.version LEFT JOIN objects o ON o.id = v.object",
         )?;
@@ -730,6 +749,40 @@ mod tests {
         assert_eq!(w.visit(&token).unwrap(), ["beside.txt"]);
         w.patch(&beside.id, Patch { parent: Some(above.id.clone()), ..Patch::default() });
         assert!(!w.shows(&token, &beside.id));
+    }
+
+    #[test]
+    fn nothing_with_a_label_is_public() {
+        let w = on();
+        let folder = w.folder(&w.own, "Plans");
+        let (inside, open_file) = (w.folder(&folder.id, "Inside"), w.file(&folder.id, "open.txt"));
+        let deep = w.file(&inside.id, "deep.txt");
+        let (link, token) = w.publish(&w.ann, &folder.id).unwrap();
+        let (_, direct) = w.publish(&w.ann, &deep.id).unwrap();
+        let label = |item: &Item, label| w.ann(|db, a| labels::set(db, a, &item.id, label)).unwrap();
+        label(&inside, Some("CUI"));
+        assert_eq!(w.visit(&token).unwrap(), ["open.txt"]);
+        assert!(!w.shows(&token, &inside.id));
+        w.db.run_blocking(|db| {
+            let opened = open(db, &token)?.ok().unwrap();
+            assert!(opened.contents(db, &deep.id).is_err() && opened.contents(db, &open_file.id).is_ok());
+            let all = opened.everything(db, &folder.id, 9)?.unwrap();
+            assert_eq!(all.iter().map(|entry| entry.path.as_str()).collect::<Vec<_>>(), ["open.txt"]);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(w.visit(&direct), Err("labelled"));
+        // No new one, nor another address for the old one. It can be ended.
+        let now = label(&folder, Some("CUI"));
+        assert!(!now.can_link && !now.linked);
+        assert_eq!(w.visit(&token), Err("labelled"));
+        assert!(matches!(w.publish(&w.ann, &folder.id), Err(Error::Forbidden(LABELLED))));
+        assert!(w.ann(|db, a| change(db, a, &link.id, Change { renew: true, ..Change::default() })).is_err());
+        assert_eq!(w.ann(|db, a| of_item(db, a, &folder.id)).unwrap()[0].state, State::Labelled);
+        label(&folder, None);
+        assert_eq!(w.visit(&token).unwrap(), ["Inside", "open.txt"], "without it, all works again");
+        label(&folder, Some("CUI"));
+        w.ann(|db, a| end(db, a, &link.id)).unwrap();
     }
 
     #[test]

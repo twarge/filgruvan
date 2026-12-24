@@ -93,7 +93,7 @@ type, is an error: otherwise an auditor would take what comes back for all there
 | `id` | Never given to another entry, also not after a backup was restored |
 | `actor` | `user`, `program` with a key or Pocket ID over SCIM, `server` by itself or on a command at its machine, or `unknown` for someone who isn't signed in |
 | `from` | `via` is `web`, `device`, `key`, `scim`, `command`, or `link` for someone with a [public link](public-links.md). `session` is the one in the list of devices and opens nothing. `request` is the same for all that one request did |
-| `item` | As it was called and where it was right after the change. For deletions, right before |
+| `item` | As it was called and where it was right after the change. For deletions, right before. `label` is only there if it has [one](labels.md), such as `CUI` |
 | `participants` | Those it was done to: `user`, `group` for one from Pocket ID, `local` for one made here |
 | `details` | Depends on the type. `was` is what it was before |
 | `summary` | For people to read. Programs shouldn't take it apart |
@@ -147,6 +147,7 @@ instead, from the time of the last entry you have, and note that some may be mis
 | `rename` | `files` | Another name | `was`, `name` |
 | `move` | `files` | Another folder | `was_in`, `now_in`, `path_was`, and `other_access` if other people can see it there |
 | `change_details` | `files` | Dates, tags or whether it is a program | `changed` |
+| `label` | `files` | A [label](labels.md) such as CUI was put on it and all in it, changed, or taken away. The `reason` is `moved` if it got it by going into a labelled folder | `was`, `label`, `items` (how many have it now, or lost it) |
 | `add_picture` | `files` | A small picture for a file that had none | |
 | `download` | `files` | Someone was given the contents | `size`, `version`, `part`, `through` |
 | `preview` | `files` | The same, to show in the browser | `size`, `version`, `part` |
@@ -187,6 +188,7 @@ instead, from the time of the last entry you have, and note that some may be mis
 | `add_cache` | `server` | An office has [a new cache](office-cache.md). By whoever got the link for it | `cache`, `address`, `offices` |
 | `change_cache` | `server` | The cache has another address, certificate or office | `cache`, `address`, `offices` |
 | `remove_cache` | `server` | It may not get files any more | `cache` |
+| `set_labels` | `server` | An administrator chose which labels people can put on files | `was`, `now` |
 | `set_public_links` | `server` | An administrator switched public links on or off, or set what they need | `was`, `now` |
 | `change_settings` | `server` | The server started with other settings than the last time | Each with `was` and `now` |
 | `server_start` | `server` | The server started | `version`, `fips`, `settings` |
@@ -218,6 +220,7 @@ forgotten. Any of them can also lead to `access_refused`.
 | `/api/nearby/tickets`, `/api/nearby/objects/{object}/parts/{part}` | Not. A cache asks for what `nearby` recorded, and gets it encrypted |
 | `/api/items/{id}/picture` | `add_picture`. Looking isn't |
 | `/api/items/{id}/versions/{version}/restore` | `restore_version` |
+| `/api/items/{id}/label` | `label` |
 | `/api/items/{id}/keep`, `/api/keeps` | `keep` |
 | `/api/items/{id}/sharing` | `share`, `change_role`, `unshare`. Looking isn't |
 | `/api/items/{id}/public-links`, `/api/public-links/{id}` | `create_public_link`, `change_public_link`, `end_public_link`. Looking isn't |
@@ -231,7 +234,7 @@ forgotten. Any of them can also lead to `access_refused`.
 | `/api/history/{id}/restore` | `restore_past`, and what it did |
 | `/api/uploads`, `/api/uploads/small`, `/api/uploads/known`, `/api/uploads/{id}`, `/api/uploads/{id}/parts/{part}`, `/api/uploads/{id}/finish` | Not until they become a file |
 | `/api/spaces`, `/api/items/{id}/children`, `/api/items/{id}/timeline`, `/api/items/{id}/versions`, `/api/history/{id}`, `/api/history/{id}/moments`, `/api/changes`, `/api/events`, `/api/people`, `/api/me`, `/api/sessions`, `/api/logo/{theme}`, `/api/public-links`, `/s/{token}` | Looking isn't |
-| `/api/search`, `/api/search/text` | Not |
+| `/api/search`, `/api/search/text`, `/api/labelled` | Not |
 | `/api/admin/backup` | `back_up` |
 | `/api/admin/users/{id}` | `delete_user`, `end_session`, `unshare` |
 | `/api/admin/spaces`, `/api/admin/spaces/{id}`, `/api/admin/spaces/{id}/members` | `create_space`, `rename_space`, `set_quota`, `delete_space`, `share_space`, `share`, `change_role`, `unshare` |
@@ -245,6 +248,7 @@ forgotten. Any of them can also lead to `access_refused`.
 | `/api/admin/caches`, `/api/admin/caches/{id}`, `/api/caches/join` | `add_cache`, `remove_cache`. Making a link isn't |
 | `/api/caches/here` | `change_cache`. That a cache is still there isn't |
 | `/cache/{code}`, `/cache/{code}/program` | Not |
+| `/api/admin/labels`, `/api/admin/labels/{id}` | `label`, `set_labels`. Looking isn't |
 | `/api/admin/public-links`, `/api/admin/public-links/{id}`, `/api/admin/public-links/rules` | `end_public_link`, `set_public_links`. Looking isn't |
 | `/api/admin/overview`, `/api/admin/users`, `/api/admin/shares`, `/api/admin/sessions` | Looking isn't |
 | `/api/audit/events`, `/api/audit/types` | `read_log` |
