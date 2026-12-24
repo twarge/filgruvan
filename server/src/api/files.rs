@@ -710,23 +710,29 @@ async fn content(
         return zipped(app, &item, object).await;
     }
     let mut response = send(&app, object, size, &headers).await?;
-    let mut set = |name, value: &str| response.headers_mut().insert(name, HeaderValue::from_str(value).unwrap());
     if q.version.is_none() {
-        set(header::HeaderName::from_static("x-filgruvan-revision"), &item.content_rev.to_string());
+        response.headers_mut().insert("x-filgruvan-revision", item.content_rev.into());
     }
-    let shown = q.inline.and_then(|_| inline_type(&item.name));
+    Ok(as_file(response, &item.name, q.inline.is_some()))
+}
+
+/// Says what a file is, and that it is to be shown if a browser can do that
+/// safely. Otherwise it is only to be kept.
+pub(super) fn as_file(mut response: Response, name: &str, inline: bool) -> Response {
+    let mut set = |name, value: &str| response.headers_mut().insert(name, HeaderValue::from_str(value).unwrap());
+    let shown = if inline { inline_type(name) } else { None };
     set(header::CONTENT_TYPE, shown.unwrap_or("application/octet-stream"));
-    set(header::CONTENT_DISPOSITION, &disposition(if shown.is_some() { "inline" } else { "attachment" }, &item.name));
+    set(header::CONTENT_DISPOSITION, &disposition(if shown.is_some() { "inline" } else { "attachment" }, name));
     // What people store must never run as a page of this server.
     let policy = match shown {
         Some("application/pdf") => "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'",
         _ => "sandbox; default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'",
     };
     set(header::CONTENT_SECURITY_POLICY, policy);
-    Ok(response)
+    response
 }
 
-fn disposition(how: &str, name: &str) -> String {
+pub(super) fn disposition(how: &str, name: &str) -> String {
     let name = percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC);
     format!("{how}; filename*=UTF-8''{name}")
 }
@@ -891,12 +897,23 @@ async fn blocks(
 }
 
 async fn read_manifest(app: &App, object: String) -> Result<Manifest> {
+    read_short_manifest(app, object, u64::MAX).await
+}
+
+/// The same, unless it is longer than that.
+pub(super) async fn read_short_manifest(app: &App, object: String, longest: u64) -> Result<Manifest> {
     let list = app
         .io(move |store| {
             let object = store.open(&object)?;
+            if object.size > longest {
+                return Ok(vec![]);
+            }
             (0..chunks(object.size)).map(|i| object.read_chunk(i)).collect::<std::result::Result<Vec<_>, _>>()
         })
         .await?;
+    if list.is_empty() {
+        return Err(Error::Invalid("There is too much in that for one download.".into()));
+    }
     serde_json::from_slice(&list.concat()).map_err(|e| Error::Internal(format!("a package’s list is unreadable: {e}")))
 }
 
@@ -932,7 +949,12 @@ async fn manifest(
 /// A whole package for a browser, which has no other way to take one.
 async fn zipped(app: App, item: &Item, manifest: String) -> Result<Response> {
     let entries = read_manifest(&app, manifest).await?.entries;
-    let (members, length) = zip::plan(&item.name, &entries);
+    Ok(send_zip(app, &item.name, entries))
+}
+
+/// Files and folders in one archive, in a folder with that name.
+pub(super) fn send_zip(app: App, name: &str, entries: Vec<Entry>) -> Response {
+    let (members, length) = zip::plan(name, &entries);
     let (sender, receiver) = tokio::sync::mpsc::channel::<std::io::Result<Bytes>>(2);
     tokio::spawn(async move {
         if let Err(e) = write_zip(&app, &entries, &members, &sender).await {
@@ -943,10 +965,10 @@ async fn zipped(app: App, item: &Item, manifest: String) -> Result<Response> {
         (header::CONTENT_TYPE, "application/zip".to_owned()),
         (header::CONTENT_LENGTH, length.to_string()),
         (header::CACHE_CONTROL, "private, no-cache".to_owned()),
-        (header::CONTENT_DISPOSITION, disposition("attachment", &format!("{}.zip", item.name))),
+        (header::CONTENT_DISPOSITION, disposition("attachment", &format!("{name}.zip"))),
         (header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'".to_owned()),
     ];
-    Ok((headers, Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(receiver))).into_response())
+    (headers, Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(receiver))).into_response()
 }
 
 async fn write_zip(
@@ -999,7 +1021,7 @@ async fn write_zip(
 }
 
 /// An object, or the part of it that was asked for.
-async fn send(app: &App, object: String, size: u64, headers: &HeaderMap) -> Result<Response> {
+pub(super) async fn send(app: &App, object: String, size: u64, headers: &HeaderMap) -> Result<Response> {
     // An object never changes, so its name says everything about its contents.
     let tag = format!("\"{object}\"");
     let mut response = HeaderMap::new();
@@ -1084,7 +1106,7 @@ fn parse_range(text: &str, size: u64) -> Asked {
 
 /// Kinds a browser can show without running anything. SVG and HTML are left
 /// out on purpose.
-fn inline_type(name: &str) -> Option<&'static str> {
+pub(super) fn inline_type(name: &str) -> Option<&'static str> {
     let extension = name.rsplit_once('.')?.1.to_lowercase();
     Some(match extension.as_str() {
         "png" => "image/png",

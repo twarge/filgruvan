@@ -1,7 +1,7 @@
 //! Managing the server. An administrator decides who shares what and how much
 //! room they get, but sees nobody's files here.
 
-use super::{Admin, list_sessions};
+use super::{Admin, list_sessions, scim};
 use crate::{
     app::App,
     audit::{By, Entry, Event},
@@ -176,10 +176,12 @@ async fn delete_user(
             let mut entry = entry.with("email", email).with("groups", groups).with("local_groups", teams).with("is_admin", is_admin);
             tx.execute("DELETE FROM uploads WHERE user = ?1", [&id])?;
             sharing::end_all(tx, &by, &Principal { kind: "user".into(), principal: id.clone() })?;
+            model::links::end_of(tx, &by, &id, "person_removed")?;
             let space: Option<String> =
                 tx.query_row("SELECT id FROM spaces WHERE owner = ?1", [&id], |r| r.get(0)).optional()?;
             if let Some(space) = space {
                 entry = entry.with("space", &space).with("items", items_in(tx, &space)?);
+                model::links::end_in(tx, &by, &space)?;
                 tx.execute("UPDATE spaces SET owner = NULL WHERE id = ?1", [&space])?;
                 model::delete_space(tx, &space)?;
             }
@@ -220,7 +222,7 @@ async fn spaces(State(app): State<App>, _: Admin) -> Result<Json<Value>> {
                 }));
             }
             // The groups people have, to choose from when sharing.
-            Ok(json!({ "spaces": spaces, "groups": sharing::provider_groups(tx)?, "teams": sharing::teams(tx)? }))
+            Ok(json!({ "spaces": spaces, "groups": sharing::labelled_groups(tx)?, "teams": sharing::teams(tx)? }))
         })
         .await
         .map(Json)
@@ -333,6 +335,7 @@ async fn delete_space(
             tx.query_row("SELECT 1 FROM nodes WHERE id = ?1 AND parent IS NULL", [&id], |_| Ok(()))?;
             let entry = Entry::new(Event::DeleteSpace, &session.by()).item(tx, &id)?.with("items", items_in(tx, &id)?);
             entry.save(tx)?;
+            model::links::end_in(tx, &session.by(), &id)?;
             model::delete_space(tx, &id)
         })
         .await?;
@@ -364,9 +367,12 @@ struct NewGroup {
     members: Vec<String>,
 }
 
-/// Those made here, and the names of those from Pocket ID.
+/// Those made here, those from Pocket ID, and what it says over SCIM.
 async fn groups(State(app): State<App>, _: Admin) -> Result<Json<Value>> {
-    let list = |tx: &_| Ok(json!({ "local": sharing::teams(tx)?, "provider": sharing::provider_groups(tx)? }));
+    let list = |tx: &_| {
+        let provider = sharing::labelled_groups(tx)?;
+        Ok(json!({ "local": sharing::teams(tx)?, "provider": provider, "scim": scim::overview(tx)? }))
+    };
     app.db.run(move |tx| list(tx)).await.map(Json)
 }
 

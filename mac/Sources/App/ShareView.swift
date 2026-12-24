@@ -98,11 +98,13 @@ private struct Editor: View {
         Divider()
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                Row(person: Person(kind: shares.home.owner == nil ? .local : .user, principal: "", name: shares.home.name), more: "") {
-                    Text(shares.home.owner == nil ? "Shared space" : "Owner").foregroundStyle(.secondary)
+                if shares.home.owner == nil {
+                    Row(before: "Shared from:", person: Person(kind: .local, principal: "", name: shares.home.name), more: "") {}
+                } else {
+                    Row(person: Person(kind: .user, principal: "", name: shares.home.name), more: "") { Text("Owner").foregroundStyle(.secondary) }
                 }
                 ForEach(shares.inherited) { grant in
-                    Row(person: grant.person, more: grant.through.map { "through “\($0)”" } ?? "") { Text(grant.role.words).foregroundStyle(.secondary) }
+                    Row(before: "Already shared with:", person: grant.person, more: shares.way(of: grant).map { "through “\($0)”" } ?? "") { Text(grant.role.words).foregroundStyle(.secondary) }
                 }
                 ForEach(shares.grants) { grant in
                     Row(person: grant.person, more: grant.person.more) {
@@ -119,6 +121,83 @@ private struct Editor: View {
         .fixedSize(horizontal: false, vertical: true)
         Text("This covers everything in the folder. Whoever can edit can also rename it, but not move, delete or share it.")
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if let links = sharing.links {
+            Divider()
+            LinksSection(sharing: sharing, links: links)
+        }
+    }
+}
+
+/// The public links to the folder. More can be changed on the web.
+private struct LinksSection: View {
+    let sharing: Sharing
+    let links: PublicLinks
+    @State private var isMaking = false
+    @State private var isWorking = false
+    @State private var hasPassword = false
+    @State private var password = ""
+    @State private var ends = true
+    @State private var day = Date.now
+    @State private var toEnd: PublicLink?
+
+    private var last: Date? { links.rules.days.map { Date.now.addingTimeInterval(Double($0) * 86_400) } }
+
+    var body: some View {
+        ForEach(links.links) { link in
+            HStack {
+                Image(systemName: "globe").frame(width: 20).foregroundStyle(.secondary)
+                Text("\(link.name) \(Text(link.more).foregroundStyle(.secondary))").lineLimit(1).help(link.more)
+                Spacer()
+                Button("Turn off \(link.name)", systemImage: "xmark") { toEnd = link }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Turn off this link")
+            }
+            .frame(minHeight: 24)
+        }
+        .confirmationDialog("Turn off this public link?", isPresented: Binding(get: { toEnd != nil }, set: { if !$0 { toEnd = nil } }), presenting: toEnd) { link in
+            Button("Turn Off", role: .destructive) { Task { await sharing.turnOff(link) } }
+        } message: { _ in
+            Text("Whoever has it can’t open it any more. This can’t be undone, but you can make a new link.")
+        }
+        if let address = sharing.address {
+            HStack {
+                Text("The new link is copied. It can’t be shown again later.").fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Copy Again") { Here.copy(address) }
+            }
+        }
+        if isMaking {
+            Text("Whoever has the link can see and download all that is in the folder, without an account. So can those they pass it on to.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Toggle("Ask for a password", isOn: $hasPassword).disabled(links.rules.password)
+                if hasPassword { TextField("Password", text: $password, prompt: Text("At least 8 characters")).labelsHidden().textFieldStyle(.roundedBorder) }
+            }
+            HStack {
+                Toggle("Stop working after", isOn: $ends).disabled(last != nil)
+                if ends { DatePicker("Last day", selection: $day, in: Date.now...(last ?? .distantFuture), displayedComponents: .date).labelsHidden() }
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { isMaking = false }
+                Button("Make and Copy Link") {
+                    isWorking = true
+                    Task {
+                        await sharing.publish(password: hasPassword ? password : nil, until: ends ? day : nil)
+                        isWorking = false
+                        guard sharing.problem == nil, let address = sharing.address else { return }
+                        Here.copy(address)
+                        isMaking = false
+                    }
+                }
+                .disabled(isWorking || (hasPassword && password.count < 8))
+            }
+        } else {
+            Button("New Public Link…") {
+                (hasPassword, password, ends) = (links.rules.password, "", true)
+                day = min(last ?? .distantFuture, Date.now.addingTimeInterval(30 * 86_400))
+                isMaking = true
+            }
+        }
     }
 }
 
@@ -136,6 +215,7 @@ private struct RolePicker: View {
 }
 
 private struct Row<Trailing: View>: View {
+    var before = ""
     let person: Person
     let more: String
     @ViewBuilder let trailing: Trailing
@@ -143,7 +223,9 @@ private struct Row<Trailing: View>: View {
     var body: some View {
         HStack {
             Image(systemName: person.symbol).frame(width: 20).foregroundStyle(.secondary)
-            Text("\(person.name) \(Text(more).foregroundStyle(.secondary))").lineLimit(1)
+            Text("\(Text(before.isEmpty ? "" : "\(before) ").foregroundStyle(.secondary))\(person.name) \(Text(more).foregroundStyle(.secondary))")
+                .lineLimit(1)
+                .help([before, person.name, more].filter { !$0.isEmpty }.joined(separator: " "))
             Spacer()
             trailing
         }

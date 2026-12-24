@@ -64,7 +64,7 @@ svg.icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentCol
 .button:disabled { opacity: .5; cursor: default; }
 .quiet { display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--soft); cursor: pointer; }
 .quiet:hover { background: var(--hover); color: var(--ink); }
-input[type=text], input[type=search], input[type=number], select { height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--paper); min-width: 0; }
+input[type=text], input[type=search], input[type=number], input[type=password], input[type=date], select { height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--paper); min-width: 0; }
 input[type=checkbox] { accent-color: var(--red); width: 15px; height: 15px; margin: 0; }
 label.field { display: grid; gap: 5px; font-weight: 550; }
 label.field > * { font-weight: 400; }
@@ -167,6 +167,9 @@ dt { color: var(--soft); } dd { margin: 0; }
 .found svg { color: var(--soft); }
 .found p { padding: 6px 8px; }
 .stack { display: grid; gap: 14px; }
+.stack.tight { gap: 8px; }
+.rules { display: grid; justify-items: start; gap: 12px; margin-bottom: 14px; }
+.rules .switch { margin: 0; }
 
 /* Things on top */
 dialog { border: 0; border-radius: 12px; padding: 20px; width: min(440px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); background: var(--raised); color: var(--ink); box-shadow: var(--shadow); }
@@ -210,6 +213,16 @@ dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; flex-wrap:
 .uploads .soft { font-size: 12px; }
 .uploads .bad { color: var(--red-ink); font-size: 12px; }
 
+/* What someone with a public link sees */
+.public { display: flex; flex-direction: column; min-height: 100dvh; }
+.public main { width: 100%; max-width: 1000px; margin: 0 auto; padding-bottom: 32px; flex: 1; }
+.public h1 { overflow-wrap: anywhere; }
+.public .preview { min-height: 260px; }
+.public footer { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 14px; border-top: 1px solid var(--line); font-size: 12px; }
+.public footer img { width: 18px; height: 18px; }
+.door form { width: min(280px, 100%); }
+.door form input { height: 40px; }
+
 /* The way in */
 .door { min-height: 100dvh; display: grid; place-items: center; background: var(--ground); padding: 20px; }
 .door > div { display: grid; justify-items: center; gap: 14px; text-align: center; max-width: 340px; }
@@ -240,7 +253,7 @@ dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; flex-wrap:
   .crumbs ~ .button { flex: 1; }
   .when b { display: none; }
   .when select { flex: 1; }
-  .w-date, .w-mid, .hide { display: none; }
+  .w-date, .w-mid, .w-links, .hide { display: none; }
   .w-size, .w-small { width: 84px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

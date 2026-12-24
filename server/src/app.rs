@@ -10,6 +10,7 @@ use crate::{
     keys::MasterKeys,
     model,
     store::{Store, StoreError},
+    visitors::Visitors,
     words::Words,
 };
 use std::{
@@ -35,6 +36,7 @@ pub struct Inner {
     pub recent: Recent,
     pub tickets: crate::api::nearby::Tickets,
     pub codes: crate::api::caches::Codes,
+    pub visitors: Visitors,
     /// Held for reading while a part is written, for writing by a commit.
     uploads: Mutex<HashMap<String, Arc<RwLock<()>>>>,
     /// The parts of unfinished uploads that were read back since the server
@@ -110,6 +112,7 @@ pub fn start(config: Config, lock: Lock) -> std::result::Result<App, String> {
         recent: Recent::default(),
         tickets: Default::default(),
         codes: Default::default(),
+        visitors: Visitors::default(),
         uploads: Mutex::default(),
         checked: Mutex::default(),
         io: Arc::new(Semaphore::new(32)),
@@ -197,6 +200,7 @@ impl Inner {
                 tx.execute(old, [before(keep.audit_days)])?;
                 crate::api::audit::forget_old_keys(tx)?;
                 tx.execute("DELETE FROM answers WHERE at < ?1", [before(2)])?;
+                model::links::forget_old(tx, before(30))?;
                 model::empty_old_trash(tx, before(keep.trash_days))?;
                 model::forget_tombstones(tx, 100_000)?;
                 // From here on, no commit may take them.

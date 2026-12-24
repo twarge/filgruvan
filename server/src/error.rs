@@ -15,6 +15,13 @@ pub enum Error {
     /// What is kept downloaded is up to each Mac here.
     KeepsNotSynced,
     NotFound,
+    /// Not a public link that works now. Which of many reasons it has isn't said.
+    NoLink,
+    /// A public link that wants its password first.
+    LinkLocked,
+    WrongPassword,
+    /// More than there is room for, from someone who isn't signed in.
+    TooMany(&'static str),
     Invalid(String),
     /// It took days, or was never this person's.
     UploadGone,
@@ -52,6 +59,10 @@ impl std::fmt::Display for Error {
             Self::Forbidden(why) => f.write_str(why),
             Self::KeepsNotSynced => f.write_str("On this server, each Mac has its own choice of what to keep downloaded."),
             Self::NotFound => f.write_str("That item isn’t here any more, or isn’t shared with you."),
+            Self::NoLink => f.write_str("This link doesn’t work. It may have expired or been turned off."),
+            Self::LinkLocked => f.write_str("This link needs a password."),
+            Self::WrongPassword => f.write_str("That isn’t the password."),
+            Self::TooMany(what) => f.write_str(what),
             Self::Invalid(why) => f.write_str(why),
             Self::UploadGone => f.write_str("That upload is no longer there. Start it again."),
             Self::PartDamaged(part) => write!(f, "Part {part} of that upload was damaged. Send it again."),
@@ -94,6 +105,10 @@ impl IntoResponse for Error {
             Self::Forbidden(_) => (S::FORBIDDEN, "forbidden"),
             Self::KeepsNotSynced => (S::FORBIDDEN, "keeps_not_synced"),
             Self::NotFound => (S::NOT_FOUND, "not_found"),
+            Self::NoLink => (S::NOT_FOUND, "no_link"),
+            Self::LinkLocked => (S::FORBIDDEN, "link_locked"),
+            Self::WrongPassword => (S::FORBIDDEN, "wrong_password"),
+            Self::TooMany(_) => (S::TOO_MANY_REQUESTS, "too_many"),
             Self::Invalid(_) => (S::BAD_REQUEST, "invalid"),
             Self::UploadGone => (S::GONE, "upload_gone"),
             Self::PartDamaged(_) => (S::CONFLICT, "part_damaged"),

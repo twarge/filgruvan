@@ -68,13 +68,15 @@ targets:
   Files:
     type: app-extension
     platform: macOS
-    sources: [Sources/Files, Sources/Shared, Support/Names]
+    sources: [Sources/Files, Sources/Shared, Support/Names, Support/Symbols.xcassets]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.twarge.filgruvan.files
     info:
       path: Support/Files-Info.plist
       properties:
+        # Beside the drive's name in Finder, in one colour. `Support/icon.swift` draws it.
+        CFBundleIcons: { CFBundlePrimaryIcon: { CFBundleSymbolName: mine.cart } }
         CFBundleDisplayName: Filer
         CFBundleName: Filer
         CFBundleShortVersionString: $(MARKETING_VERSION)

@@ -32,6 +32,11 @@ unsafe extern "C" {
     fn OSSL_PROVIDER_get0_name(provider: *const c_void) -> *const c_char;
     fn OSSL_PROVIDER_get_params(provider: *const c_void, params: *mut Param) -> c_int;
     fn EVP_default_properties_is_fips_enabled(context: *mut c_void) -> c_int;
+    fn EVP_KDF_fetch(context: *mut c_void, name: *const c_char, properties: *const c_char) -> *mut c_void;
+    fn EVP_KDF_free(kdf: *mut c_void);
+    fn EVP_KDF_CTX_new(kdf: *mut c_void) -> *mut c_void;
+    fn EVP_KDF_CTX_free(ctx: *mut c_void);
+    fn EVP_KDF_derive(ctx: *mut c_void, key: *mut u8, len: usize, params: *const Param) -> c_int;
 }
 
 /// `OSSL_PARAM`.
@@ -42,6 +47,15 @@ struct Param {
     data: *mut c_void,
     data_size: usize,
     return_size: usize,
+}
+
+impl Param {
+    const END: Self = Self { key: ptr::null(), data_type: 0, data: ptr::null_mut(), data_size: 0, return_size: 0 };
+
+    /// The module only reads what is given to it so.
+    fn given(key: &'static CStr, data_type: u32, data: &[u8]) -> Self {
+        Self { key: key.as_ptr(), data_type, data: data.as_ptr().cast_mut().cast(), data_size: data.len(), return_size: 0 }
+    }
 }
 
 impl From<ErrorStack> for Refused {
@@ -57,6 +71,37 @@ pub fn random(out: &mut [u8]) -> Result<(), Refused> {
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let digest = hash(MessageDigest::sha256(), data).expect("the cryptographic module failed to hash");
     (&*digest).try_into().unwrap()
+}
+
+/// PBKDF2 with HMAC-SHA-256. Not with `PKCS5_PBKDF2_HMAC`: that turns off the
+/// provider's own checks of SP 800-132, on the lengths and the rounds.
+pub fn stretch(password: &[u8], salt: &[u8; 16], rounds: u32) -> Result<[u8; 32], Refused> {
+    const UNSIGNED: u32 = 2;
+    const TEXT: u32 = 4;
+    const BYTES: u32 = 5;
+    let (rounds, checked) = (rounds.to_ne_bytes(), 0u32.to_ne_bytes());
+    let params = [
+        Param::given(c"digest", TEXT, b"SHA256"),
+        Param::given(c"pass", BYTES, password),
+        Param::given(c"salt", BYTES, salt),
+        Param::given(c"iter", UNSIGNED, &rounds),
+        Param::given(c"pkcs5", UNSIGNED, &checked),
+        Param::END,
+    ];
+    let mut out = [0; 32];
+    let done = unsafe {
+        let kdf = EVP_KDF_fetch(ptr::null_mut(), c"PBKDF2".as_ptr(), ptr::null());
+        let ctx = if kdf.is_null() { ptr::null_mut() } else { EVP_KDF_CTX_new(kdf) };
+        let done = !ctx.is_null() && EVP_KDF_derive(ctx, out.as_mut_ptr(), out.len(), params.as_ptr()) == 1;
+        EVP_KDF_CTX_free(ctx);
+        EVP_KDF_free(kdf);
+        done
+    };
+    if !done {
+        _ = ErrorStack::get(); // Or the next one to look would think it was theirs.
+        return Err(Refused);
+    }
+    Ok(out)
 }
 
 /// Seals with no nonce given, so that the provider generates it inside the
@@ -311,7 +356,7 @@ impl Provider {
                     data_size: 0,
                     return_size: 0,
                 },
-                Param { key: ptr::null(), data_type: 0, data: ptr::null_mut(), data_size: 0, return_size: 0 },
+                Param::END,
             ];
             OSSL_PROVIDER_get_params(provider, params.as_mut_ptr());
             let text = |p: *const c_char| {

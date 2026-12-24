@@ -6,6 +6,7 @@
 //! if Pocket ID no longer authorises the user. There is no password fallback.
 
 use crate::{
+    api::scim,
     app::{App, Inner},
     audit::{self, By, Entry, Event, Origin, Trail},
     config::{Config, SignIn},
@@ -321,12 +322,11 @@ impl Provider {
     }
 
     fn admits(&self, claims: &Claims) -> bool {
-        let SignIn { user_group, admin_group, .. } = &self.settings;
-        claims.groups.iter().any(|g| g == user_group || g == admin_group)
+        self.settings.admits(&claims.groups)
     }
 
     fn is_admin(&self, claims: &Claims) -> bool {
-        claims.groups.contains(&self.settings.admin_group)
+        self.settings.is_admin(&claims.groups)
     }
 }
 
@@ -514,10 +514,17 @@ async fn finish(
     let claims: Claims = serde_json::from_slice(&claims).map_err(|_| Error::SignedOut)?;
     let address = client.0.clone();
     if !app.provider.admits(&claims) {
+        let subject = claims.sub.clone();
         let who = claims.email.or(claims.preferred_username).unwrap_or(claims.sub);
         let refused = Entry::new(Event::SignInRefused, &By::unknown(Origin::at(&address)));
         let refused = refused.refused("not_in_group").with("who", &who).saying(who);
-        app.db.run(move |tx| refused.save(tx)).await?;
+        let refuse = move |tx: &rusqlite::Transaction| {
+            refused.save(tx)?;
+            let known = tx.query_row("SELECT id FROM users WHERE subject = ?1", [subject], |r| r.get::<_, String>(0));
+            // Nor does what they made public go on without them.
+            known.optional()?.map_or(Ok(()), |id| model::links::end_of(tx, &By::server(), &id, "not_in_group"))
+        };
+        app.db.run(refuse).await?;
         return Err(Error::Forbidden("You’re not in a group that may use Filgruvan."));
     }
     let is_admin = app.provider.is_admin(&claims);
@@ -592,6 +599,9 @@ fn save_user(db: &Connection, claims: Claims, is_admin: bool, from: Option<&Orig
         (new_id(), &claims.sub, &name, &email, groups, is_admin, now()),
         |r| r.get(0),
     )?;
+    // Pocket ID vouches for them, whatever it said over SCIM before.
+    db.execute("UPDATE scim_people SET away = 0 WHERE subject = ?1 AND away", [&claims.sub])?;
+    scim::link_up(db)?;
     let has_space: bool = db.query_row("SELECT EXISTS (SELECT 1 FROM spaces WHERE owner = ?1)", [&id], |r| r.get(0))?;
     if !has_space {
         model::create_space(db, "My Files", Some(&id), None)?;
@@ -758,6 +768,33 @@ pub async fn recheck_due(app: &App) {
     }
 }
 
+/// Checks the devices of these people now, by their subjects. For when Pocket
+/// ID says that something changed.
+pub fn recheck_people(app: &App, subjects: Vec<String>) {
+    if subjects.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    tokio::spawn(async move {
+        let devices = app.db.run(move |tx| {
+            let mut query = tx.prepare(
+                "SELECT s.id FROM sessions s JOIN users u ON u.id = s.user
+                 WHERE s.refresh_token IS NOT NULL AND u.subject IN (SELECT value FROM json_each(?1))",
+            )?;
+            let ids = query.query_map([json!(subjects).to_string()], |r| r.get(0))?;
+            Ok(ids.collect::<rusqlite::Result<Vec<String>>>()?)
+        });
+        match devices.await {
+            Ok(devices) => {
+                for id in devices {
+                    recheck(&app, &id).await;
+                }
+            }
+            Err(e) => tracing::warn!("rechecking devices: {e:?}"),
+        }
+    });
+}
+
 /// A refresh token works once, so two checks of one session must not overlap.
 static RECHECKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -783,7 +820,8 @@ async fn try_recheck(app: &App, session: &str) -> Result<()> {
         let (session, user) = (session.to_owned(), user.clone());
         app.db.run(move |tx| {
             let which = "id = ?1 OR (?2 AND user = ?3)";
-            end_sessions(tx, &By::server(), Event::SessionEnded, Some(reason), which, (session, whole_user, &user)).map(drop)
+            end_sessions(tx, &By::server(), Event::SessionEnded, Some(reason), which, (session, whole_user, &user))?;
+            if whole_user { model::links::end_of(tx, &By::server(), &user, reason) } else { Ok(()) }
         })
     };
     let tokens = match app.provider.token(&[("grant_type", "refresh_token"), ("refresh_token", &token)]).await {

@@ -2,6 +2,7 @@
 
 import { api, attempt, button, confirm, dialog, h, icon, quiet, toast } from "./ui.js";
 import { go, loadSpaces, render } from "./app.js";
+import { canPublish, publish } from "./links.js";
 
 const ROLES = [["viewer", "Can view"], ["editor", "Can edit"]];
 const can = (role) => ROLES.find(([r]) => r === role)[1];
@@ -30,11 +31,17 @@ function editor(item, path, sharing, close) {
   const set = (to, role) => attempt(async () => {
     sharing = await api("PUT", path, { kind: to.kind, principal: to.principal, role }) ?? sharing;
   }).then(draw);
-  const line = (grant, end) => h("div", {}, face(grant.kind), h("span", { className: "grow cut" }, grant.name, " ", h("span", { className: "soft" }, grant.through ? `through “${grant.through}”` : sort(grant.kind))), end);
+  const { owner, name: home } = sharing.home;
+  const line = (kind, before, name, after, end) => {
+    const parts = [before && h("span", { className: "soft" }, before, " "), name, after && h("span", { className: "soft" }, " ", after)];
+    return h("div", {}, face(kind), h("span", { className: "grow cut", title: [before, name, after].filter(Boolean).join(" ") }, parts), end);
+  };
+  // A space’s own name is in the line above already.
+  const through = (grant) => !owner && grant.through === home ? null : `through “${grant.through}”`;
   const draw = () => list.replaceChildren(
-    line({ kind: sharing.home.owner ? "user" : "local", name: sharing.home.name }, h("span", { className: "soft" }, sharing.home.owner ? "Owner" : "Shared space")),
-    ...sharing.inherited.map((grant) => line(grant, h("span", { className: "soft" }, can(grant.role)))),
-    ...sharing.grants.map((grant) => line(grant, [roles(grant.role, `What ${grant.name} can do`, (role) => set(grant, role)),
+    owner ? line("user", null, home, null, h("span", { className: "soft" }, "Owner")) : line("local", "Shared from:", home),
+    ...sharing.inherited.map((grant) => line(grant.kind, "Already shared with:", grant.name, through(grant), h("span", { className: "soft" }, can(grant.role)))),
+    ...sharing.grants.map((grant) => line(grant.kind, null, grant.name, sort(grant.kind), [roles(grant.role, `What ${grant.name} can do`, (role) => set(grant, role)),
       quiet(`Stop sharing with ${grant.name}`, "close", () => set(grant, null))])));
   draw();
 
@@ -57,7 +64,7 @@ function editor(item, path, sharing, close) {
   return h("div", { className: "body" }, h("h2", {}, `Share “${item.name}”`),
     h("div", {}, h("div", { className: "row" }, field, roles(role, "What they can do", (value) => { role = value; })), found),
     list, h("p", { className: "soft" }, "This covers everything in the folder. Whoever can edit can also rename it, but not move, delete or share it."),
-    h("div", { className: "buttons" }, button("Done", () => close(), { kind: "main" })));
+    h("div", { className: "buttons" }, canPublish(item) && button("Public links…", () => publish(item), { icon: "globe" }), button("Done", () => close(), { kind: "main" })));
 }
 
 /** For someone it is shared with. */

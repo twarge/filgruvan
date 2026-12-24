@@ -5,9 +5,11 @@ mod admin;
 pub mod audit;
 mod files;
 mod keeping;
+mod links;
 mod logo;
 pub mod caches;
 pub mod nearby;
+pub mod scim;
 mod sharing;
 mod texts;
 
@@ -47,6 +49,8 @@ pub fn routes() -> Router<App> {
         .merge(logo::routes())
         .merge(nearby::routes())
         .merge(caches::routes())
+        .merge(links::routes())
+        .merge(scim::routes())
         .route("/api/{*unknown}", any(async || Error::NotFound))
 }
 
@@ -78,12 +82,12 @@ fn who(session: &Session) -> impl FnOnce(&Connection) -> Result<Access> + Send +
 
 async fn me(State(app): State<App>, session: Session, client: Client) -> Result<Json<Value>> {
     let user = session.user.id.clone();
-    let (own, logo, cache): (String, _, _) = app
+    let (own, logo, cache, links): (String, _, _, _) = app
         .db
         .run(move |tx| {
             // Everyone has one, for as long as they can sign in.
             let own = tx.query_row("SELECT id FROM spaces WHERE owner = ?1", [user], |r| r.get(0))?;
-            Ok((own, logo::tags(tx)?, caches::near(tx, &client.0)?))
+            Ok((own, logo::tags(tx)?, caches::near(tx, &client.0)?, model::links::rules(tx)?))
         })
         .await?;
     Ok(Json(json!({
@@ -93,6 +97,7 @@ async fn me(State(app): State<App>, session: Session, client: Client) -> Result<
         "part_size": crate::store::CHUNK,
         "trash_days": app.config.retention.trash_days,
         "logo": logo,
+        "public_links": links,
         "reads_audit": app.config.reads_audit(&session.user),
         "sync_kept_folders": app.config.sync_kept_folders,
         "cache": cache,

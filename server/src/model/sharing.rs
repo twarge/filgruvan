@@ -58,9 +58,10 @@ pub struct Inherited {
 
 pub fn grants(db: &Connection, folder: &str) -> Result<Vec<Grant>> {
     let mut query = db.prepare_cached(
-        "SELECT g.kind, g.principal, coalesce(u.name, t.name, g.principal), g.role = 'editor', g.created_at, b.name
+        "SELECT g.kind, g.principal, coalesce(u.name, t.name, p.display, g.principal), g.role = 'editor', g.created_at, b.name
          FROM grants g LEFT JOIN users u ON g.kind = 'user' AND u.id = g.principal
-         LEFT JOIN teams t ON g.kind = 'local' AND t.id = g.principal LEFT JOIN users b ON b.id = g.created_by
+         LEFT JOIN teams t ON g.kind = 'local' AND t.id = g.principal
+         LEFT JOIN scim_groups p ON g.kind = 'group' AND p.name = g.principal LEFT JOIN users b ON b.id = g.created_by
          WHERE g.folder = ?1 ORDER BY g.kind = 'user', 3 COLLATE NOCASE",
     )?;
     let rows = query.query_map([folder], |r| {
@@ -135,7 +136,7 @@ fn name(db: &Connection, of: &Principal) -> Result<String> {
     let query = match of.kind.as_str() {
         "user" => "SELECT name FROM users WHERE id = ?1",
         "local" => "SELECT name FROM teams WHERE id = ?1",
-        _ => return Ok(of.principal.clone()),
+        _ => return Ok(group_label(db, &of.principal)?),
     };
     Ok(db.query_row(query, [&of.principal], |r| r.get(0)).optional()?.unwrap_or_else(|| "someone".into()))
 }
@@ -283,6 +284,28 @@ pub fn provider_groups(db: &Connection) -> Result<Vec<String>> {
     Ok(query.query_map((), |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
 }
 
+/// What a group from Pocket ID is called for people to read: as it said over
+/// SCIM, or else its name.
+fn group_label(db: &Connection, name: &str) -> rusqlite::Result<String> {
+    let mut query = db.prepare_cached("SELECT display FROM scim_groups WHERE name = ?1")?;
+    Ok(query.query_row([name], |r| r.get(0)).optional()?.unwrap_or_else(|| name.to_owned()))
+}
+
+/// A group from Pocket ID.
+#[derive(Debug, Serialize)]
+pub struct ProviderGroup {
+    pub name: String,
+    pub label: String,
+}
+
+/// The same with what to call them.
+pub fn labelled_groups(db: &Connection) -> Result<Vec<ProviderGroup>> {
+    let names = provider_groups(db)?.into_iter();
+    let mut groups = names.map(|name| Ok(ProviderGroup { label: group_label(db, &name)?, name })).collect::<Result<Vec<_>>>()?;
+    groups.sort_by_cached_key(|group| name_key(&group.label));
+    Ok(groups)
+}
+
 /// People and groups with all of these words in their name or address.
 pub fn candidates(db: &Connection, text: &str, limit: usize) -> Result<Vec<Candidate>> {
     let words: Vec<String> = text.split_whitespace().map(name_key).collect();
@@ -291,10 +314,12 @@ pub fn candidates(db: &Connection, text: &str, limit: usize) -> Result<Vec<Candi
     let people = query.query_map((), |r| Ok(Candidate { to: to("user", r.get(0)?), name: r.get(1)?, detail: r.get(2)? }))?;
     let mut all = people.collect::<rusqlite::Result<Vec<_>>>()?;
     let teams = teams(db)?.into_iter().map(|team| (to("local", team.id), team.name));
-    let groups = provider_groups(db)?.into_iter().map(|name| (to("group", name.clone()), name));
+    let groups = labelled_groups(db)?.into_iter().map(|group| (to("group", group.name), group.label));
     all.extend(teams.chain(groups).map(|(to, name)| Candidate { to, name, detail: String::new() }));
     all.retain(|c| {
-        let text = name_key(&format!("{} {}", c.name, c.detail));
+        // A group is also found by its name in Pocket ID.
+        let more = if c.to.kind == "group" { &c.to.principal } else { &c.detail };
+        let text = name_key(&format!("{} {more}", c.name));
         words.iter().all(|word| text.contains(word))
     });
     all.truncate(limit);
@@ -333,7 +358,7 @@ pub fn save_team(db: &Connection, id: Option<&str>, name: &str, members: &[Strin
     let other = db.query_row("SELECT id FROM teams WHERE name_key = ?1", [&key], |r| r.get::<_, String>(0)).optional()?;
     // Pocket ID may have got one of its name later. It can keep that.
     let kept = other.is_some() && other.as_deref() == id;
-    if !kept && (other.is_some() || provider_groups(db)?.iter().any(|group| name_key(group) == key)) {
+    if !kept && (other.is_some() || labelled_groups(db)?.iter().any(|group| name_key(&group.name) == key || name_key(&group.label) == key)) {
         return Err(Error::Invalid("There already is a group of that name.".into()));
     }
     let id = match id {

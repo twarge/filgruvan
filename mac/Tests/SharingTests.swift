@@ -65,6 +65,40 @@ import Testing
         #expect(sharing.shares?.grants.isEmpty == true)
     }
 
+    @Test func theWindowMakesPublicLinks() async throws {
+        struct Rules: Codable { var on: Bool, password: Bool }
+        func allow(_ on: Bool, password: Bool = false) async throws {
+            try await ann.server.call("PUT", "/api/admin/public-links/rules", body: Rules(on: on, password: password))
+        }
+        try await allow(false)
+        let (folder, sharing) = try await folder(.viewer)
+        #expect(sharing.links == nil && sharing.shares?.grants.count == 1, "nothing about links while they are switched off")
+        try await allow(true)
+        await sharing.open(folder.id)
+        #expect(sharing.links?.links.isEmpty == true && sharing.links?.rules.on == true)
+
+        await sharing.publish(password: "short", until: .now)
+        #expect(sharing.problem != nil && sharing.address == nil)
+        await sharing.publish(password: "long enough", until: .now)
+        #expect(sharing.problem == nil && sharing.address?.path.hasPrefix("/s/") == true)
+        let link = try #require(sharing.links?.links.first)
+        #expect(link.password && link.state == .works && link.more.contains("with a password, until "))
+        let end = try #require(link.expires)
+        #expect(Calendar.current.isDateInToday(Date(timeIntervalSince1970: Double(end) / 1000)))
+
+        // Bob only views the folder.
+        let bobs = Sharing(server: bob.server)
+        await bobs.open(folder.id)
+        #expect(bobs.folder?.canLink != true && bobs.links == nil && bobs.problem == nil)
+
+        try await allow(true, password: true)
+        await sharing.publish(password: nil, until: nil)
+        #expect(sharing.problem != nil && sharing.links?.links.count == 1)
+        await sharing.turnOff(link)
+        #expect(sharing.links?.links.isEmpty == true && sharing.address == nil && sharing.problem == nil)
+        try await allow(false)
+    }
+
     /// Bob's app, from the notices that he gets.
     @Test func bobHearsOfWhatConcernsHim() async throws {
         let old = try await folder(.viewer).0
@@ -274,6 +308,7 @@ import Testing
         let sharing = Sharing(server: ann.server)
         await sharing.open(inner.id)
         #expect(sharing.shares?.inherited.map(\.through) == [outer.name])
+        #expect(sharing.shares.map { shares in shares.inherited.map { shares.way(of: $0) } } == [outer.name])
         await sharing.set(person, .editor)
         let seen = try await bobs.see(inner.id)
         #expect(seen.fixed == true && seen.role == .editor && seen.parent == outer.id)

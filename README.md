@@ -19,6 +19,8 @@ files on a UniFi NAS.
 - **Timeline** lists when a single file was changed and by whom.
 - **Share** any folder with people or groups, to view or to edit. It appears
   beside *My Files* in their Finder and stays shared when someone renames it.
+- **Public links** let anyone see and download a file or folder without an
+  account, with a password and an end if you like. Administrators switch them on.
 - **Siri and Shortcuts** find a file by name, open it and copy its link.
 - **Search** by name and by what documents say, on the web, in Finder and in
   Spotlight (from macOS 26), also for files that aren't downloaded.
@@ -29,7 +31,7 @@ files on a UniFi NAS.
 - **Audit** who did what, from where and when, on the web or with
   [a read-only API](docs/audit.md) for other programs.
 - **Sign in** with a passkey through [Pocket ID](https://pocket-id.org).
-  Filgruvan has no passwords of its own and no public links.
+  People have no other password here. Only public links can have one.
 
 ```
   Finder ── Filgruvan.app ─┐                        ┌─ database, master key (local disk)
@@ -351,7 +353,27 @@ window.
 People and Pocket ID groups can be chosen once someone has signed in.
 Administrators can make more groups under *Groups*, and see or end every share
 under *Shared folders*. They see who shares what, but not the contents.
+To show *Filgruvan Users* instead of `filgruvan-users`, and to hear at once when
+someone leaves a group, choose *Set up…* there and enter what it shows [in Pocket
+ID](docs/sharing.md#names-and-changes-from-pocket-id).
 [How sharing works](docs/sharing.md) has the details.
+
+## Public links
+
+For someone without an account, choose *Public links…* in the menu of a file or
+folder on the web, or *New Public Link…* in the Mac's *Share with…* window for
+folders. Whoever has the link can see and download what is there, now and
+later, but not change it.
+
+- **They are off at first.** An administrator switches them on under *Public
+  links*, and can ask for a password or an end for each.
+- **Copy the address at once.** Filgruvan doesn't keep it. If it gets lost,
+  give the link a new one.
+- **Turn it off** in the same place, or under *Your public links*. A link also
+  stops when you may no longer share the item, or it goes in the Trash.
+
+[How public links work](docs/public-links.md) has the details, and what
+visitors can't see.
 
 ## Keeping folders downloaded
 
@@ -444,7 +466,7 @@ History shares the NAS with your files, so keep a separate backup.
 | You suspect file damage | Run `filgruvan verify` to decrypt and check every file. |
 | The master key may have leaked | Stop the server, run `filgruvan rotate-key`, restart the server and back up the new key offline. |
 | A Mac is missing | End its session under *Signed-in devices*. Within a minute of coming online, the Mac removes downloaded files and keeps unsent changes in a separate folder. |
-| Someone leaves | Disable their account in Pocket ID. Back-channel logout ends sessions immediately when configured. Otherwise, sessions end within an hour. |
+| Someone leaves | Disable their account in Pocket ID. Back-channel logout, or [provisioning](docs/sharing.md#names-and-changes-from-pocket-id), ends sessions soon when configured. Otherwise, sessions end within an hour. |
 
 ### Recover from a server disk failure
 

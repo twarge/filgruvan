@@ -89,7 +89,7 @@ A share is ended, someone leaves a group, or is taken off the server. Then:
 2. Their Mac hears that everything in the folder is gone, the contents first, and removes it. If they can still see parts of it in another way, those stay.
 3. **Changes that weren't sent yet are kept.** The Mac puts them in *Recovered* in *My Files* when it finds that their place is gone, or that they may no longer change it. A notice says so, and which shared folder it was. On Linux, `filer status` does. What is in *Recovered* can be changed, also if the original could only be viewed. Files that are new go there within a folder of the shared folder's name. This holds for any folder that is gone, shared or not.
 
-Someone who left a group in Pocket ID is noticed within the hour, as with shared spaces. Someone removed from Filgruvan altogether has no session, so their Mac removes nothing until it signs out; it can't get anything new.
+Someone who left a group in Pocket ID is noticed within the hour, as with shared spaces, or within minutes if Pocket ID [says so itself](#names-and-changes-from-pocket-id). Someone removed from Filgruvan altogether has no session, so their Mac removes nothing until it signs out; it can't get anything new.
 
 When a person is removed, *My Files* goes, with all shares of folders in it.
 
@@ -108,14 +108,32 @@ Whoever may change things in the **space** the folder lives in: the owner of *My
 
 Pocket ID tells Filgruvan a person's groups at sign-in and every hour, as a list of names. So **a person or a Pocket ID group can be chosen only once someone has signed in**, and a group renamed there is a new group here.
 
-The alternatives:
+An API key of Pocket ID stored here would give all people and groups at once, and isn't worth its risk. It belongs to an administrator of Pocket ID, and one that can write groups lets whoever steals it join any group, also the administrators' of every other app.
 
-| Way | Gives | Costs |
-|---|---|---|
-| An API key of Pocket ID stored here | All people and groups at once, and changing them from here | A key belongs to an administrator of Pocket ID, and always expires. One that can only read shows everyone's details. One that can write groups lets whoever steals it join any group, also the administrators' of every other app. A full one is Pocket ID itself |
-| Pocket ID pushes them here (SCIM) | The same, but only to look at. Filgruvan holds no key to Pocket ID | More to build. It names groups by their display name, sign-in by another name, so the two must be equal for each group |
+### Names and changes from Pocket ID
 
-SCIM is the better one to add later. An API key isn't worth its risk.
+A sign-in only tells a group's short name, such as `filgruvan-users`. Pocket ID can also say by itself what it has, over SCIM. Filgruvan then shows *Filgruvan Users* wherever people read it, and hears within minutes when someone leaves a group or is disabled. This is off until an administrator sets it up:
+
+1. In Filgruvan, on the web under *Groups*, choose *Set up…*. It shows an address and a token, once.
+2. In Pocket ID, open the client for Filgruvan and enter both under *SCIM provisioning*. Leave *Sync groups* on.
+3. Choose *Enable provisioning*, then *Sync now*. After that Pocket ID does it five minutes after a change, and every hour.
+
+Pocket ID has to reach Filgruvan at its web address. It sends the names and email addresses of everyone who may use the client: all people in Pocket ID, unless the client is restricted to groups. Restrict it to those for Filgruvan, so that no others are kept here.
+
+**A sign-in still decides who gets in and what they may do.** What comes over SCIM can take away, but never give:
+
+| Pocket ID says | What happens |
+|---|---|
+| What a group is called | It shows. Shares hold on to the short name, so nobody gains or loses anything |
+| Someone left a group | What they had through it is gone at once. If it was their last group for this server, their browsers are signed out |
+| Someone joined a group | Their devices ask Pocket ID at once, and get what it gives. In a browser alone, it takes the next sign-in |
+| Someone is disabled or gone | Their browsers are signed out, and their public links rest until they sign in again. Their devices ask Pocket ID, and are signed out if it says no |
+| A group is gone | It has its short name again, and its members' devices ask. It may only be kept from this client now |
+| Someone or a group that nobody here has | Kept, but it makes no account and can't be chosen when sharing |
+
+So whoever steals the token can sign people out of their browsers, take groups away until the next sign-in or check, and call groups something else, but sees no files and gets nobody in. The token opens nothing else. Only its hash is kept.
+
+**Which group is which.** Over SCIM Pocket ID sends the name for people, and at a sign-in the short one, but never both. It makes the short one from the other, so Filgruvan takes those for the same that have the same letters and digits: *Filgruvan Users* and `filgruvan-users`. If that isn't clear, an administrator chooses *Which group it is…* beside the group. Once known, it stays, also when the name for people changes.
 
 ## Administrators
 
@@ -158,7 +176,7 @@ The new app with an older server works as before. *Share with…* then says that
 
 - Whoever renames a shared folder to a name that is taken where they can't see gets *Budget 2*, and so can tell that there is something called *Budget*.
 - Someone who may change things in a shared space can share a folder there with themself by name, and so keeps it when they are taken off the space. It shows among the shares, with who did it.
-- A group from Pocket ID is only a name. If all leave it and another gets that name later, that one has its access.
+- A group from Pocket ID is only its short name. If all leave it and another gets that name later, that one has its access.
 - Sharing a very large folder keeps the server busy for a moment, as moving one between spaces does.
-- No sharing with people who have never signed in, no public links, no end dates.
+- No sharing with people who have never signed in, and no end dates. [Public links](public-links.md) have both, but only to view.
 - Nobody is told by email that something was shared with them.

@@ -44,6 +44,9 @@ struct Item: Codable, Sendable, Equatable {
     var gone: Bool?
     /// None of these from a server that can't share folders.
     var canShare: Bool?
+    /// Whether this person may make a public link to it. None if not, and from a server
+    /// that has no such links.
+    var canLink: Bool?
     /// A shared folder. If this person can't see where it is, it has no
     /// parent and counts as a space.
     var isShare: Bool?
