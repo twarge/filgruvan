@@ -266,8 +266,9 @@ mod tests {
         assert_eq!((got.status, &got.body[..]), (404, &b"yes"[..]));
         assert!(asked.starts_with("post /a") && asked.contains("x-a: b\r\n") && asked.contains(&format!("host: localhost:{port}\r\n")), "{asked}");
         assert!(ask(Over::V6).await.is_err(), "nothing listens there");
-        // Not every machine that runs tests has IPv6.
-        if let Ok(v6) = tokio::net::TcpListener::bind(("::1", port)).await {
+        // Not every machine that runs tests has IPv6, or a localhost there.
+        let known = tokio::net::lookup_host(("localhost", port)).await.unwrap().any(|address| address.is_ipv6());
+        if let (true, Ok(v6)) = (known, tokio::net::TcpListener::bind(("::1", port)).await) {
             drop(v4);
             assert_eq!(tokio::join!(ask(Over::V6), answer(&v6)).0.unwrap().status, 404);
             assert!(ask(Over::V4).await.is_err());

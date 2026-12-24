@@ -56,6 +56,12 @@ impl Param {
     fn given(key: &'static CStr, data_type: u32, data: &[u8]) -> Self {
         Self { key: key.as_ptr(), data_type, data: data.as_ptr().cast_mut().cast(), data_size: data.len(), return_size: 0 }
     }
+
+    /// The module reads text up to its closing zero, whatever length it is told.
+    fn text(key: &'static CStr, text: &'static CStr) -> Self {
+        const TEXT: u32 = 4;
+        Self { data: text.as_ptr().cast_mut().cast(), ..Self::given(key, TEXT, text.to_bytes()) }
+    }
 }
 
 impl From<ErrorStack> for Refused {
@@ -77,11 +83,10 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 /// provider's own checks of SP 800-132, on the lengths and the rounds.
 pub fn stretch(password: &[u8], salt: &[u8; 16], rounds: u32) -> Result<[u8; 32], Refused> {
     const UNSIGNED: u32 = 2;
-    const TEXT: u32 = 4;
     const BYTES: u32 = 5;
     let (rounds, checked) = (rounds.to_ne_bytes(), 0u32.to_ne_bytes());
     let params = [
-        Param::given(c"digest", TEXT, b"SHA256"),
+        Param::text(c"digest", c"SHA256"),
         Param::given(c"pass", BYTES, password),
         Param::given(c"salt", BYTES, salt),
         Param::given(c"iter", UNSIGNED, &rounds),
