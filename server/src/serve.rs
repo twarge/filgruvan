@@ -83,6 +83,7 @@ mod web {
         ("/assets/admin.js", "text/javascript; charset=utf-8", include_bytes!("../web/admin.js")),
         ("/assets/search.js", "text/javascript; charset=utf-8", include_bytes!("../web/search.js")),
         ("/assets/share.js", "text/javascript; charset=utf-8", include_bytes!("../web/share.js")),
+        ("/assets/labels.js", "text/javascript; charset=utf-8", include_bytes!("../web/labels.js")),
         ("/assets/links.js", "text/javascript; charset=utf-8", include_bytes!("../web/links.js")),
         ("/assets/public.js", "text/javascript; charset=utf-8", include_bytes!("../web/public.js")),
         ("/assets/show.js", "text/javascript; charset=utf-8", include_bytes!("../web/show.js")),

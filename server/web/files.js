@@ -5,6 +5,7 @@ import { go, render, state, toggle } from "./app.js";
 import { searchField } from "./search.js";
 import { share } from "./share.js";
 import { canPublish, linksOn, publish } from "./links.js";
+import { canLabel, mark, setLabel } from "./labels.js";
 import { shown, shownAs } from "./show.js";
 
 let here = null;
@@ -52,6 +53,8 @@ export async function folder(id) {
     shares(item) && quiet(shares(item), "share", () => share(item)),
     canPublish(item) && quiet("Public links…", "globe", () => publish(item)),
     linksOn() && item.linked && h("span", { className: "tag" }, "Public link"),
+    canLabel(item) && quiet("Label…", "tag", () => setLabel([item])),
+    mark(item),
     // At the top there is no list that it could be renamed in.
     syncsKept() && quiet(keeping(isKept(item)), "mac", () => keep(item)),
     syncsKept() && isKept(item) && h("span", { className: "tag" }, "Kept on your Macs"),
@@ -98,7 +101,7 @@ function row(item, onselect) {
     ondragstart: (e) => { dragging = chosen.has(item.id) ? [...chosen.values()] : [item]; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", item.name); },
     ondragend: () => { dragging = null; } },
     h("td", { className: "check" }, box),
-    h("td", {}, h("div", { className: "name" }, glyph(item), named(item, editor), item.is_share && h("span", { className: "tag" }, "Shared"),
+    h("td", {}, h("div", { className: "name" }, glyph(item), named(item, editor), mark(item), item.is_share && h("span", { className: "tag" }, "Shared"),
       linksOn() && item.linked && h("span", { className: "tag" }, "Public link"),
       syncsKept() && item.keep !== undefined && h("span", { className: "tag" }, item.keep ? "Kept on your Macs" : "Not kept"))),
     h("td", { className: "w-date soft" }, date(item.modified)),
@@ -130,6 +133,7 @@ const actions = (at, item) => menu(at, [
   isFolder(item) && hasPast(item) && ["Browse history", "clock", () => go(`/history/${item.id}`)],
   shares(item) && [shares(item), "share", () => share(item)],
   canPublish(item) && ["Public links…", "globe", () => publish(item)],
+  canLabel(item) && ["Label…", "tag", () => setLabel([item])],
   ["Copy link", "link", () => copyLink(item)],
   item.kind !== "link" && syncsKept() && [keeping(isKept(item)), "mac", () => keep(item)],
   item.role === "editor" && ["Rename…", "pencil", () => rename(item)],
@@ -145,6 +149,7 @@ const selection = () => {
   return [
     h("b", { className: "grow" }, `${count(items.length, "item")} selected`),
     onlyFiles && button("Download", () => { items.forEach((i, n) => setTimeout(() => download(i), n * 400)); clear(); }, { icon: "download" }),
+    items.every(canLabel) && button("Label…", async () => { if (await setLabel(items)) clear(); }, { icon: "tag" }),
     editor && button("Move…", () => move(items), { icon: "move" }),
     editor && button("Move to Trash", () => toTrash(items), { icon: "trash", kind: "danger" }),
     quiet("Clear selection", "close", clear),
@@ -272,7 +277,7 @@ async function details(item, editor, toTimeline = false) {
   const page = hasPast(item) && await attempt(() => api("GET", `/api/items/${item.id}/timeline`));
   if (!page && hasPast(item)) return;
   await dialog((close) => h("div", { className: "body" },
-    h("div", { className: "row" }, h("div", { className: "grow" }, h("h2", {}, item.name),
+    h("div", { className: "row" }, h("div", { className: "grow" }, h("h2", {}, item.name, " ", mark(item)),
       h("p", { className: "soft" }, `${size(item.size)}, changed `, date(item.modified))),
     button("Download", () => download(item), { icon: "download", kind: "main" }), quiet("Close", "close", () => close())),
     !toTimeline && (view(item) || !page && h("p", { className: "soft" }, "There’s no preview for this kind of file.")),

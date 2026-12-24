@@ -6,6 +6,7 @@ import { past } from "./past.js";
 import { hush, search, settle } from "./search.js";
 import * as admin from "./admin.js";
 import * as links from "./links.js";
+import * as labels from "./labels.js";
 
 export const state = { me: null, spaces: [] };
 
@@ -18,11 +19,13 @@ const PAGES = [
   [/^\/search$/, search],
   [/^\/devices$/, admin.myDevices],
   [/^\/links$/, links.mine],
+  [/^\/labelled$/, labels.labelled],
   [/^\/admin$/, admin.overview, true],
   [/^\/admin\/people$/, admin.people, true],
   [/^\/admin\/spaces$/, admin.spaces, true],
   [/^\/admin\/shares$/, admin.shares, true],
   [/^\/admin\/links$/, links.manage, true],
+  [/^\/admin\/labels$/, labels.manage, true],
   [/^\/admin\/groups$/, admin.groups, true],
   [/^\/admin\/devices$/, admin.devices, true],
   [/^\/admin\/caches$/, admin.caches, true],
@@ -88,11 +91,11 @@ function show(title, body, held = document.activeElement) {
   const side = h("nav", { className: "side", "aria-label": "Places" },
     h("a", { className: "brand", href: "/" }, logo() ?? [h("img", { src: "/assets/icon.svg", alt: "" }), "Filgruvan"]),
     places[0], spaces.length > 1 && h("div", { className: "label" }, "Shared"), places.slice(1),
-    h("div", { className: "label" }, ""), links.linksOn() && link("/links", "globe", "Your public links"), link("/trash", "trash", "Trash"),
+    h("div", { className: "label" }, ""), links.linksOn() && link("/links", "globe", "Your public links"), labels.labelsOn() && link("/labelled", "tag", "Labelled files"), link("/trash", "trash", "Trash"),
     me.reads_audit && h("div", { className: "label" }, "Manage"),
     me.user.is_admin && [
       link("/admin", "gauge", "Overview"), link("/admin/people", "person", "People"), link("/admin/groups", "people", "Groups"),
-      link("/admin/spaces", "folder", "Shared spaces"), link("/admin/shares", "share", "Shared folders"), link("/admin/links", "globe", "Public links"), link("/admin/devices", "mac", "Signed-in devices"),
+      link("/admin/spaces", "folder", "Shared spaces"), link("/admin/shares", "share", "Shared folders"), link("/admin/links", "globe", "Public links"), link("/admin/labels", "tag", "Labels"), link("/admin/devices", "mac", "Signed-in devices"),
       link("/admin/caches", "cache", "Caches"),
     ],
     me.reads_audit && link("/admin/activity", "clock", "Activity"),

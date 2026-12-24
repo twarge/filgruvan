@@ -8,8 +8,9 @@ export const linksOn = () => state.me.public_links.on;
 /** Whether links to it can be made or looked after here. */
 export const canPublish = (item) => item.can_link && linksOn();
 
-const HOW = { works: null, expired: "Expired", in_trash: "In the trash", resting: "Not working", switched_off: "Switched off" };
-const WHY = { in_trash: "It works again once the item is put back.", switched_off: "An administrator has switched public links off.",
+const HOW = { works: null, expired: "Expired", in_trash: "In the trash", resting: "Not working", labelled: "Not working", switched_off: "Switched off" };
+const WHY = { labelled: "What it is to has a label, which no public link can show.",
+  in_trash: "It works again once the item is put back.", switched_off: "An administrator has switched public links off.",
   resting: "Whoever made it can’t share this item now, or hasn’t signed in for long." };
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 const about = (link) => [link.password ? "Password" : "No password", link.expires ? `${link.expires < Date.now() ? "ended" : "until"} ${day.format(link.expires)}` : "no end",
@@ -109,7 +110,7 @@ export async function publish(item) {
       again();
     };
     return h("div", { className: "body" }, h("h2", {}, `Public links to “${item.name}”`),
-      h("p", { className: "soft" }, item.kind === "folder" ? "Anyone with such a link can see and download all that is in the folder, also what is added later. They can’t change it." : "Anyone with such a link can see and download it as it is at that time. They can’t change it."),
+      h("p", { className: "soft" }, item.kind === "folder" ? "Anyone with such a link can see and download all that is in the folder, also what is added later, but nothing that has a label. They can’t change it." : "Anyone with such a link can see and download it as it is at that time. They can’t change it."),
       list, h("div", { className: "buttons" }, button("New link", make, { icon: "plus" }), button("Done", () => close(), { kind: "main" })));
   });
   render();

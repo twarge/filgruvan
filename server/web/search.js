@@ -8,6 +8,7 @@
 import { api, button, count, date, empty, h, size } from "./ui.js";
 import { go, render, toggle } from "./app.js";
 import { glyph, isFile, named, nowhere } from "./files.js";
+import { mark } from "./labels.js";
 
 /** How long to wait for the next letter. */
 const PAUSE = 200;
@@ -175,7 +176,7 @@ async function fill(texts, text, signal) {
 
 function row(item) {
   const parent = item.path.at(-2);
-  return h("tr", {}, h("td", {}, h("div", { className: "name" }, glyph(item), named(item, item.role === "editor")),
+  return h("tr", {}, h("td", {}, h("div", { className: "name" }, glyph(item), named(item, item.role === "editor"), mark(item)),
     item.line && h("p", { className: "line soft" }, item.line.map((piece, n) => n % 2 ? h("mark", {}, piece) : piece))),
     h("td", { className: "w-mid soft" }, parent && h("a", { href: `/files/${parent.id}`, title: item.path.slice(0, -1).map((s) => s.name).join(" › ") }, parent.name)),
     h("td", { className: "w-date soft" }, date(item.modified)), h("td", { className: "w-size end soft num" }, isFile(item) ? size(item.size) : "—"));

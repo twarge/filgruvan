@@ -157,6 +157,13 @@ dt { color: var(--soft); } dd { margin: 0; }
 .meter { height: 6px; border-radius: 3px; background: var(--hover); overflow: hidden; }
 .meter i { display: block; height: 100%; background: var(--red); border-radius: 3px; }
 .tag { display: inline-block; padding: 1px 7px; border-radius: 5px; background: var(--hover); font-size: 12px; }
+/* As on a Mac, see mac/Support/labels.swift. */
+.oval { display: inline-block; flex: none; padding: 1px 11px; border: 1px solid var(--soft); border-radius: 50%; color: var(--soft); font-size: 11px; font-weight: 700; line-height: 17px; white-space: nowrap; }
+.oval.cui, .oval.itar, .oval.confidential { border-color: transparent; color: #fff; }
+.oval.cui { background: #5b2a86; }
+.oval.itar { background: #a82b24; }
+.oval.confidential { background: #1f4e8c; }
+.chosen-labels { flex-wrap: wrap; gap: 8px 20px; }
 .tag.red { background: var(--red-wash); color: var(--red-ink); }
 .note { padding: 10px 12px; border-radius: 8px; background: var(--warn-wash); display: flex; gap: 8px; align-items: flex-start; }
 .note svg { color: var(--warn); margin-top: 1px; }
