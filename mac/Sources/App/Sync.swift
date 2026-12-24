@@ -30,13 +30,6 @@ final class Sync: Identifiable {
             }
         }
 
-        var symbol: String {
-            switch self {
-            case .signedOut, .ended, .disabled, .offline: "externaldrive.badge.exclamationmark"
-            case .connecting, .connected: "externaldrive"
-            }
-        }
-
         /// The same, with what is still to be synced in mind.
         func words(with pending: [Pending]) -> String {
             guard self == .connected, !pending.isEmpty else { return words }
@@ -44,6 +37,20 @@ final class Sync: Identifiable {
             if stuck > 0 { return stuck == 1 ? "1 item isn’t synced" : "\(stuck) items aren’t synced" }
             if pending.count >= Pending.most { return "Syncing many items…" }
             return pending.count == 1 ? "Syncing 1 item…" : "Syncing \(pending.count) items…"
+        }
+
+        /// `pending` is nil if it isn't known. That is not the same as nothing.
+        func status(with pending: [Pending]?, isAsking: Bool = false, isUp: Bool = false, isDown: Bool = false) -> DriveStatus {
+            switch self {
+            case .connecting, .offline: .offline
+            case .signedOut, .ended, .disabled: .problem
+            case .connected:
+                if isAsking || pending?.contains(where: \.isStuck) == true {
+                    .problem
+                } else {
+                    isUp || isDown || pending?.isEmpty != true ? .syncing(up: isUp, down: isDown) : .synced
+                }
+            }
         }
     }
 
@@ -55,6 +62,8 @@ final class Sync: Identifiable {
     /// What isn't synced yet, and why if the system can't.
     private(set) var pending: [Pending] = []
     private(set) var pendingProblem: String?
+    /// Whether the system has said so since the app is in touch with the server.
+    private(set) var isPendingKnown = false
     /// Whether nothing of the account is left on this Mac.
     private(set) var isGone = false
     #if os(macOS)
@@ -247,7 +256,7 @@ final class Sync: Identifiable {
         guard state != .ended else { return }
         guard isEnabled else { return state = .disabled }
         if state != .connected {
-            state = .connected
+            (state, isPendingKnown) = (.connected, false)
             // What waited for the server can be tried again at once.
             await place.retry()
         }
@@ -384,16 +393,30 @@ final class Sync: Identifiable {
     }
 
     var words: String {
-        let words = state.words(with: pending)
-        return words == State.connected.words && isAsking ? "Choose what to keep on this Mac" : words
+        guard state == .connected, pending.isEmpty else { return state.words(with: pending) }
+        if isAsking { return "Choose what to keep on this Mac" }
+        return switch status {
+        case .syncing(up: false, down: false): "Checking…"
+        case .syncing(up: true, down: false): "Uploading…"
+        case .syncing(up: false, down: true): "Downloading…"
+        case .syncing: "Syncing…"
+        case .offline, .synced, .problem: state.words
+        }
     }
 
-    var symbol: String {
-        state == .connected && (isAsking || pending.contains(where: \.isStuck)) ? State.disabled.symbol : state.symbol
+    /// Whether to warn. Of a server that is out of reach as well, though it
+    /// may come back by itself.
+    var needsAttention: Bool {
+        switch state {
+        case .signedOut, .ended, .disabled, .offline: true
+        case .connecting: false
+        case .connected: isAsking || pending.contains(where: \.isStuck)
+        }
     }
 
-    /// Whether it takes someone to look at it.
-    var needsAttention: Bool { symbol == State.disabled.symbol }
+    var status: DriveStatus {
+        state.status(with: isPendingKnown ? pending : nil, isAsking: isAsking, isUp: uploads?.fraction != nil, isDown: downloads?.fraction != nil)
+    }
 
     func lookAtPending() async {
         guard ![.disabled, .ended].contains(state) else { return (pending, pendingProblem) = ([], nil) }
@@ -402,12 +425,12 @@ final class Sync: Identifiable {
             // Signed out while the system was looking.
             guard state != .ended else { return }
             if found != pending { pending = found }
-            pendingProblem = nil
+            (pendingProblem, isPendingKnown) = (nil, true)
             news.look(at: pending.count(where: \.isStuck)) { [weak self] in self?.pending.count(where: \.isStuck) ?? 0 }
             await news.lookForConflicts()
         } catch {
             guard state != .ended else { return }
-            pendingProblem = error.localizedDescription
+            (pendingProblem, isPendingKnown) = (error.localizedDescription, false)
         }
     }
 

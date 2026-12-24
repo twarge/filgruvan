@@ -148,11 +148,10 @@ final class Wire: Sendable {
     @Test func oneFailsAndTheOtherGoesOn() async throws {
         let (servers, a, b) = try await both()
         finder.pending = [b.id: [Pending(id: "x", name: "x", isFolder: false)]]
-        #expect(!servers.symbol.contains("badge"))
         let retried = finder.count("retry", b.id)
         one.cut()
         try await until("the first is offline") { if case .offline = a.state { true } else { false } }
-        #expect(b.state == .connected && servers.symbol.contains("badge"))
+        #expect(b.state == .connected && a.status == .offline)
         #expect(servers.words == "localhost: The server can’t be reached")
         let heard = finder.count("refresh", b.id)
         let made = try await file("still", "works", on: driver(b))
@@ -160,13 +159,14 @@ final class Wire: Sendable {
         #expect(try await driver(b).fetch(made.id).0 == Data("works".utf8))
         await b.lookAtPending()
         #expect(b.pending.count == 1 && a.pending.isEmpty)
+        #expect(servers.status == .syncing(up: false, down: false), "which way isn't known")
         #expect(finder.count("remove", a.id) == 0 && store.names.count == 2)
 
         one.mend()
         await a.tryAgain()
         try await until("the first is back") { a.state == .connected }
         #expect(finder.count("retry", b.id) == retried && b.state == .connected, "which is no matter to the second")
-        #expect(!servers.symbol.contains("badge"))
+        try await until("nothing is left there") { a.status == .synced }
         await end(servers)
     }
 
@@ -185,7 +185,7 @@ final class Wire: Sendable {
         two.mend()
         try await until("the second is over") { b.state == .ended && b.isGone }
         #expect(finder.known.map(\.id) == [a.id] && store.names == [Keychain.old])
-        #expect(a.state == .connected && a.account.token == first.token && servers.symbol.contains("badge"))
+        #expect(a.state == .connected && a.account.token == first.token && servers.status == .problem)
         #expect(servers.active.map(\.id) == [a.id])
         _ = try await file("still", "works", on: driver(a))
 

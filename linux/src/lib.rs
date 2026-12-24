@@ -6,7 +6,9 @@
 pub mod account;
 pub mod crypto;
 pub mod disk;
+pub mod drive;
 pub mod error;
+pub mod icon;
 pub mod item;
 pub mod leave;
 pub mod names;
@@ -18,4 +20,6 @@ pub mod server;
 pub mod sign_in;
 pub mod sync;
 pub mod transfer;
+#[cfg(target_os = "linux")]
+pub mod tray;
 pub mod watch;

@@ -213,7 +213,7 @@ targets:
       - Sources/Phone
       - Sources/Shared
       - path: Sources/App
-        includes: [Here.swift, SignIn.swift, NoticesRow.swift, Servers.swift, Sync.swift, Place.swift, Pending.swift, Unsent.swift, Notices.swift, Deletions.swift, Finding.swift, Actions.swift]
+        includes: [Here.swift, SignIn.swift, NoticesRow.swift, Servers.swift, Sync.swift, Place.swift, Pending.swift, DriveStatus.swift, DriveIcon.swift, Unsent.swift, Notices.swift, Deletions.swift, Finding.swift, Actions.swift]
       - Support/Assets.xcassets
       - Support/AppIcon.icon
     dependencies:

@@ -136,10 +136,7 @@ fn status() -> Result<()> {
             continue;
         }
         let status = account.status();
-        match status.left {
-            0 => println!("  {}", status.state),
-            left => println!("  {}: {left} left", status.state),
-        }
+        println!("  {}", status.words());
         if status.is_unwatched {
             println!("  There are more folders than the system watches for you, so changes take up to a minute.");
             println!("  An administrator can allow more: sysctl fs.inotify.max_user_watches=524288");

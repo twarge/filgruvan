@@ -165,11 +165,7 @@ final class Servers {
         return (odd.isEmpty ? all : odd).map { "\($0.account.name): \($0.words)" }.joined(separator: ", ")
     }
 
-    /// Warns if there is anything to warn of anywhere.
-    var symbol: String {
-        if problem != nil || all.isEmpty { return Sync.State.signedOut.symbol }
-        return (all.first(where: \.needsAttention) ?? all[0]).symbol
-    }
+    var status: DriveStatus { problem == nil ? DriveStatus(of: all.map(\.status)) : .problem }
 
     // MARK: What the windows show
 
