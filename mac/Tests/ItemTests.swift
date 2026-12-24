@@ -147,8 +147,36 @@ private func item(_ change: (inout Item) -> Void = { _ in }) -> Item {
         // Finder only knows those in Info.plist.
         let plist = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../Support/Files-Info.plist")
         let info = try #require(NSDictionary(contentsOf: plist)?["NSExtension"] as? [String: Any])
-        let known = try #require(info["NSFileProviderDecorations"] as? [[String: String]]).compactMap { $0["Identifier"]?.split(separator: ".").last }
+        let known = try #require(info["NSFileProviderDecorations"] as? [[String: Any]]).compactMap { ($0["Identifier"] as? String)?.split(separator: ".").last }
         #expect(known.contains { mine.decorations?.first?.rawValue.hasSuffix(".\($0)") == true })
+    }
+
+    @Test func aLabelShowsAndGoesAlongWithACopy() throws {
+        let plain = FileItem(item()), cui = FileItem(item { $0.label = "CUI" })
+        func ends(_ item: FileItem) -> [String] { (item.decorations ?? []).map { String($0.rawValue.split(separator: ".").last!) } }
+        #expect(ends(cui) == ["label-cui", "label"] && ends(plain).isEmpty)
+        #expect(ends(FileItem(item { $0.label = "Board only" })) == ["label"], "there is no oval for that")
+        #expect(ends(FileItem(item { ($0.kind, $0.isShare, $0.label) = (.folder, true, "ITAR") })) == ["shared", "label-itar", "label"])
+        #expect(cui.userInfo?["label"] as? String == "CUI")
+        #expect(plain.itemVersion.metadataVersion != cui.itemVersion.metadataVersion && plain.itemVersion.contentVersion == cui.itemVersion.contentVersion)
+        #expect(FileItem.hadLabel(cui.itemVersion) && !FileItem.hadLabel(plain.itemVersion))
+        // Finder leaves it on a copy. The server is told it by itself.
+        #expect(cui.copiedLabel == "CUI" && plain.copiedLabel == nil)
+        #expect(Attributes().updated(from: cui, .extendedAttributes) == Attributes())
+        #expect(FilesExtension.patch(item { $0.label = "CUI" }, cui, .extendedAttributes) == Patch())
+        // All of them, and their pictures, are in Info.plist.
+        let support = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../Support")
+        let files = try #require(NSDictionary(contentsOf: support.appending(path: "Files-Info.plist"))?["NSExtension"] as? [String: Any])
+        let known = try #require(files["NSFileProviderDecorations"] as? [[String: Any]])
+        let types = try #require(NSDictionary(contentsOf: support.appending(path: "App-Info.plist"))?["UTExportedTypeDeclarations"] as? [[String: Any]])
+        for label in ["CUI", "ITAR", "Confidential"] {
+            for end in ends(FileItem(item { $0.label = label })) {
+                let one = try #require(known.first { ($0["Identifier"] as? String)?.hasSuffix(".\(end)") == true })
+                guard let badge = one["BadgeImageType"] as? String else { continue }
+                let picture = try #require(types.first { $0["UTTypeIdentifier"] as? String == badge }?["UTTypeIconFile"] as? String)
+                #expect(FileManager.default.fileExists(atPath: support.appending(path: "Labels/\(picture)").path))
+            }
+        }
     }
 
     /// The files in it are read-only on the disk, so it is fetched again when

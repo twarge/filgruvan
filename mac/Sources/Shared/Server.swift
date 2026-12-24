@@ -86,6 +86,12 @@ struct Server: Sendable {
 
     struct Nothing: Codable, Sendable {}
 
+    /// Puts a label on something and all that is in it, or takes it away.
+    func label(_ id: String, _ label: String?) async throws -> Item {
+        struct Wish: Encodable { let label: String? }
+        return try await call("PUT", "/api/items/\(id)/label", body: Wish(label: label), as: Item.self)
+    }
+
     @discardableResult
     func call<Answer: Decodable>(
         _ method: String, _ path: String, query: [String: String] = [:], body: (any Encodable & Sendable)? = nil,

@@ -65,6 +65,42 @@
 			<key>UTTypeIdentifier</key>
 			<string>com.twarge.filgruvan.badge.shared</string>
 		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>com.apple.icon-decoration.badge</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>CUI</string>
+			<key>UTTypeIconFile</key>
+			<string>cui.icns</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.twarge.filgruvan.badge.cui</string>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>com.apple.icon-decoration.badge</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>ITAR</string>
+			<key>UTTypeIconFile</key>
+			<string>itar.icns</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.twarge.filgruvan.badge.itar</string>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>com.apple.icon-decoration.badge</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Confidential</string>
+			<key>UTTypeIconFile</key>
+			<string>confidential.icns</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.twarge.filgruvan.badge.confidential</string>
+		</dict>
 	</array>
 </dict>
 </plist>

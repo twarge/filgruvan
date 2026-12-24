@@ -64,7 +64,7 @@ final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
     var itemVersion: NSFileProviderItemVersion {
         NSFileProviderItemVersion(
             contentVersion: Data("\(item.contentRev)\(isClosed ? ".viewed" : "")".utf8),
-            metadataVersion: Data("\(item.metaRev).\(item.contentRev).\(item.role).\(item.shared)\(item.canShare == true ? ".share" : "")\(item.fixed == true ? ".fixed" : "")\(item.past == false ? ".now" : "")\(isSharedFolder ? ".badge" : "")\(item.owner ?? "")\(isKept.map { $0 ? ".kept" : ".notkept" } ?? "")\(item.zone.map { ".in.\($0)" } ?? "")".utf8))
+            metadataVersion: Data("\(item.metaRev).\(item.contentRev).\(item.role).\(item.shared)\(item.canShare == true ? ".share" : "")\(item.fixed == true ? ".fixed" : "")\(item.past == false ? ".now" : "")\(isSharedFolder ? ".badge" : "")\(item.owner ?? "")\(isKept.map { $0 ? ".kept" : ".notkept" } ?? "")\(item.label.map { ".label.\($0)" } ?? "")\(item.zone.map { ".in.\($0)" } ?? "")".utf8))
     }
 
     /// A package that this person may only view has read-only files in it. So
@@ -80,12 +80,21 @@ final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
         String(decoding: version.metadataVersion, as: UTF8.self).split(separator: ".").first.flatMap { Int64($0) }
     }
 
+    static func hadLabel(_ version: NSFileProviderItemVersion) -> Bool {
+        String(decoding: version.metadataVersion, as: UTF8.self).contains(".label.")
+    }
+
     var documentSize: NSNumber? { [.file, .package].contains(item.kind) ? NSNumber(value: item.size) : nil }
     var creationDate: Date? { Date(milliseconds: item.created) }
     var contentModificationDate: Date? { Date(milliseconds: item.modified) }
     var lastUsedDate: Date? { nil }
     var tagData: Data? { attributes.tags }
-    var extendedAttributes: [String: Data] { attributes.extended ?? [:] }
+    /// With its label, so that a copy which Finder makes has that too.
+    var extendedAttributes: [String: Data] {
+        var all = attributes.extended ?? [:]
+        all[Attributes.label] = item.label.map { Data($0.utf8) }
+        return all
+    }
     var typeAndCreator: NSFileProviderTypeAndCreator {
         NSFileProviderTypeAndCreator(type: attributes.type ?? 0, creator: attributes.creator ?? 0)
     }
@@ -110,10 +119,13 @@ final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
     /// The folder that others were given, or a space of several people. Not
     /// what is in it, or everything there would have a badge.
     private var isSharedFolder: Bool { item.isShare == true || item.kind == .space && item.shared }
-    /// As in Info.plist.
+    /// The labels that have an oval to put on the icon.
+    private static let ovals = ["cui", "itar", "confidential"]
+    /// As in Info.plist. Finder shows one on the icon, so a label comes first.
     var decorations: [NSFileProviderItemDecorationIdentifier]? {
         guard item.trashed == nil else { return nil }
-        let names = (isSharedFolder ? ["shared"] : []) + (isKept == true ? ["kept"] : [])
+        let oval = Self.ovals.first { $0 == item.label?.lowercased() }.map { ["label-\($0)"] } ?? []
+        let names = (isSharedFolder ? ["shared"] : []) + oval + (item.label == nil ? [] : ["label"]) + (isKept == true ? ["kept"] : [])
         return names.isEmpty ? nil : names.map { .init("\(Bundle.main.bundleIdentifier ?? "").\($0)") }
     }
     /// For the rules in Info.plist: what Finder's menu offers, and when Finder
@@ -124,6 +136,8 @@ final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
         info["share"] = item.canShare.map { $0 ? "yes" : "no" }
         info["past"] = item.past.map { $0 ? "yes" : "no" }
         info["zone"] = item.zone
+        info["label"] = item.label
+        info["change"] = item.role == .editor ? "yes" : "no"
         info["kept.inherited"] = isKept.map { $0 ? "yes" : "no" }
         return info
     }
@@ -157,7 +171,7 @@ final class Container: NSObject, NSFileProviderItem, Sendable {
         .downloadLazilyAndEvictOnRemoteUpdate
         #endif
     }
-    var userInfo: [AnyHashable: Any]? { ["share": "no", "keep": "no", "others": "no"] }
+    var userInfo: [AnyHashable: Any]? { ["share": "no", "keep": "no", "others": "no", "change": "no"] }
     var itemVersion: NSFileProviderItemVersion {
         NSFileProviderItemVersion(contentVersion: Data("1".utf8), metadataVersion: Data("5".utf8))
     }
@@ -170,13 +184,20 @@ extension NSFileProviderItemFields {
     static let unsupported: Self = [.lastUsedDate, .favoriteRank]
 }
 
+extension NSFileProviderItemProtocol {
+    /// The label that a file on this Mac came with, as a copy of one that has it.
+    var copiedLabel: String? { extendedAttributes?[Attributes.label].flatMap { String(data: $0, encoding: .utf8) } }
+}
+
 extension Attributes {
     /// These with the given fields of a Mac's item in place.
     func updated(from item: any NSFileProviderItem, _ fields: NSFileProviderItemFields) -> Attributes {
         var new = self
         if fields.contains(.tagData) { new.tags = item.tagData ?? nil }
         if fields.contains(.extendedAttributes) {
-            let extended = item.extendedAttributes ?? [:]
+            var extended = item.extendedAttributes ?? [:]
+            // The server keeps that by itself.
+            extended[Attributes.label] = nil
             new.extended = extended.isEmpty ? nil : extended
         }
         if fields.contains(.typeAndCreator), let pair = item.typeAndCreator {

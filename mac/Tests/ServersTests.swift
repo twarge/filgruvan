@@ -401,6 +401,8 @@ final class MemoryStore: AccountStore {
         #expect(servers.sharingOn == nil, "without a server, it could be about another folder")
         servers.open(AppLink(.share, item: nil, server: second.id).url)
         #expect(servers.toShare?.server == nil, "there is no sharing everything")
+        servers.open(AppLink(.label, item: item, server: second.id).url)
+        #expect(servers.toLabel?.item == item && servers.labellingOn === second && servers.past == nil)
         servers.open(AppLink(.history, item: item, server: second.id).url)
         #expect(servers.past?.item == item && servers.shown === second)
         servers.open(AppLink(.history, item: item, server: "gone").url)

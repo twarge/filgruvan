@@ -16,6 +16,8 @@ final class Servers {
     private(set) var past: (server: String?, item: String?, turn: Int)?
     /// The folder that the sharing window is about.
     private(set) var toShare: (server: String?, item: String, turn: Int)?
+    /// What someone wants to put a label on.
+    private(set) var toLabel: (server: String?, item: String, turn: Int)?
     /// The file that the timeline window is about.
     private(set) var toFollow: (server: String?, item: String, turn: Int)?
     /// A window that a notification asked for.
@@ -205,6 +207,8 @@ final class Servers {
 
     /// Where that folder is. None if this Mac isn't signed in there.
     var sharingOn: Sync? { active.first { $0.id == toShare?.server } }
+    /// The same for what is to get a label.
+    var labellingOn: Sync? { active.first { $0.id == toLabel?.server } }
     /// The same for the file with the timeline.
     var timelineOn: Sync? { active.first { $0.id == toFollow?.server } }
 
@@ -212,9 +216,11 @@ final class Servers {
     /// something.
     func open(_ url: URL) {
         guard let link = AppLink(url) else { return }
-        // For these two, Finder's menu always says which server.
+        // For these, Finder's menu always says which server.
         if link.page == .share {
             if let item = link.item { toShare = (link.server, item, (toShare?.turn ?? 0) + 1) }
+        } else if link.page == .label {
+            if let item = link.item { toLabel = (link.server, item, (toLabel?.turn ?? 0) + 1) }
         } else if link.page == .timeline {
             if let item = link.item { toFollow = (link.server, item, (toFollow?.turn ?? 0) + 1) }
         } else if link.server == nil, let item = link.item, active.count > 1 {

@@ -4,7 +4,7 @@ import Foundation
 /// `filgruvan://history/<item>?server=<place>`, or `share` or `timeline` for
 /// `history`.
 struct AppLink: Equatable {
-    enum Page: String { case history, share, timeline }
+    enum Page: String { case history, share, timeline, label }
     var page: Page
     /// None for everything.
     var item: String?

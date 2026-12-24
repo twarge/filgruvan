@@ -22,7 +22,7 @@ targets:
   Filgruvan:
     type: application
     platform: macOS
-    sources: [Sources/App, Sources/Shared, Support/Names, Support/Assets.xcassets, Support/AppIcon.icon]
+    sources: [Sources/App, Sources/Shared, Support/Names, Support/Assets.xcassets, Support/AppIcon.icon, Support/Labels]
     dependencies:
       - target: Files
     settings:
@@ -52,6 +52,19 @@ targets:
             UTTypeDescription: Shared folder
             UTTypeConformsTo: [com.apple.icon-decoration.badge]
             UTTypeIcons: { UTTypeSymbolName: person.2.fill }
+          # The ovals on what has a label. `Support/labels.swift` draws them.
+          - UTTypeIdentifier: com.twarge.filgruvan.badge.cui
+            UTTypeDescription: CUI
+            UTTypeConformsTo: [com.apple.icon-decoration.badge]
+            UTTypeIconFile: cui.icns
+          - UTTypeIdentifier: com.twarge.filgruvan.badge.itar
+            UTTypeDescription: ITAR
+            UTTypeConformsTo: [com.apple.icon-decoration.badge]
+            UTTypeIconFile: itar.icns
+          - UTTypeIdentifier: com.twarge.filgruvan.badge.confidential
+            UTTypeDescription: Confidential
+            UTTypeConformsTo: [com.apple.icon-decoration.badge]
+            UTTypeIconFile: confidential.icns
         # Also for the extension. Apple wants it here, and not there.
         NSLocalNetworkUsageDescription: Large files that others in your office already have can come from a cache there, instead of over the internet.
         NSAppTransportSecurity: &ats
@@ -102,6 +115,22 @@ targets:
               BadgeImageType: com.twarge.filgruvan.badge.shared
               Category: FolderBadge
               Label: Shared
+            - Identifier: $(PRODUCT_BUNDLE_IDENTIFIER).label-cui
+              BadgeImageType: com.twarge.filgruvan.badge.cui
+              Category: Badge
+              Label: CUI
+            - Identifier: $(PRODUCT_BUNDLE_IDENTIFIER).label-itar
+              BadgeImageType: com.twarge.filgruvan.badge.itar
+              Category: Badge
+              Label: ITAR
+            - Identifier: $(PRODUCT_BUNDLE_IDENTIFIER).label-confidential
+              BadgeImageType: com.twarge.filgruvan.badge.confidential
+              Category: Badge
+              Label: Confidential
+            # Any label, in words beside the name.
+            - Identifier: $(PRODUCT_BUNDLE_IDENTIFIER).label
+              Category: Sharing
+              Label: { NSStringFormat: "%@", NSStringFormatValues: [item.userInfo.label] }
             - Identifier: $(PRODUCT_BUNDLE_IDENTIFIER).kept
               BadgeImageType: com.apple.icon-decoration.badge.pinned
               Category: Badge
@@ -197,6 +226,9 @@ targets:
               NSExtensionFileProviderActionName: Share with…
               # Also where it isn't known, as of a folder that came before the app or the server could share.
               NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.typeIdentifier == "public.folder" AND $item.userInfo.share != "no").@count == 1
+            - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.label
+              NSExtensionFileProviderActionName: Label…
+              NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.userInfo.change != "no").@count == 1
             - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.show
               NSExtensionFileProviderActionName: Open on the Web
               NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO).@count == 1

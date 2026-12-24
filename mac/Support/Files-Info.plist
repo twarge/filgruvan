@@ -67,6 +67,14 @@
 			</dict>
 			<dict>
 				<key>NSExtensionFileProviderActionActivationRule</key>
+				<string>SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.userInfo.change != "no").@count == 1</string>
+				<key>NSExtensionFileProviderActionIdentifier</key>
+				<string>com.twarge.filgruvan.label</string>
+				<key>NSExtensionFileProviderActionName</key>
+				<string>Label…</string>
+			</dict>
+			<dict>
+				<key>NSExtensionFileProviderActionActivationRule</key>
 				<string>SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO).@count == 1</string>
 				<key>NSExtensionFileProviderActionIdentifier</key>
 				<string>com.twarge.filgruvan.show</string>
@@ -125,6 +133,51 @@
 				<string>$(PRODUCT_BUNDLE_IDENTIFIER).shared</string>
 				<key>Label</key>
 				<string>Shared</string>
+			</dict>
+			<dict>
+				<key>BadgeImageType</key>
+				<string>com.twarge.filgruvan.badge.cui</string>
+				<key>Category</key>
+				<string>Badge</string>
+				<key>Identifier</key>
+				<string>$(PRODUCT_BUNDLE_IDENTIFIER).label-cui</string>
+				<key>Label</key>
+				<string>CUI</string>
+			</dict>
+			<dict>
+				<key>BadgeImageType</key>
+				<string>com.twarge.filgruvan.badge.itar</string>
+				<key>Category</key>
+				<string>Badge</string>
+				<key>Identifier</key>
+				<string>$(PRODUCT_BUNDLE_IDENTIFIER).label-itar</string>
+				<key>Label</key>
+				<string>ITAR</string>
+			</dict>
+			<dict>
+				<key>BadgeImageType</key>
+				<string>com.twarge.filgruvan.badge.confidential</string>
+				<key>Category</key>
+				<string>Badge</string>
+				<key>Identifier</key>
+				<string>$(PRODUCT_BUNDLE_IDENTIFIER).label-confidential</string>
+				<key>Label</key>
+				<string>Confidential</string>
+			</dict>
+			<dict>
+				<key>Category</key>
+				<string>Sharing</string>
+				<key>Identifier</key>
+				<string>$(PRODUCT_BUNDLE_IDENTIFIER).label</string>
+				<key>Label</key>
+				<dict>
+					<key>NSStringFormat</key>
+					<string>%@</string>
+					<key>NSStringFormatValues</key>
+					<array>
+						<string>item.userInfo.label</string>
+					</array>
+				</dict>
 			</dict>
 			<dict>
 				<key>BadgeImageType</key>

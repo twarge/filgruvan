@@ -7,7 +7,7 @@ import SwiftUI
 ///
 ///     -ScreenshotAccount <base64>    who is signed in, as `scripts/sign-in.py` says it
 ///     -ScreenshotName Tidewater      what the server's drive is called
-///     -ScreenshotView history        on a Mac: history | share | timeline | status
+///     -ScreenshotView history        on a Mac: history | share | label | timeline | status
 ///     -ScreenshotItem <id>           what the window is about, or what to show in Files
 ///     -ScreenshotEarlier 3           on a Mac: how far back in the history
 ///     -ScreenshotWindow 1080x675     on a Mac: the window's size, in points
@@ -43,12 +43,14 @@ import SwiftUI
         // show that of an app it doesn't know. So here is one like theirs.
         let (view, title): (any View, String) = switch said("View") {
         case "share": (ShareView(), "Share")
+        case "label": (LabelView(), "Label")
         case "timeline": (FileTimelineView(), "Timeline")
         case "status": (StatusView(), "Sync Status")
         default: (HistoryView(), "Filer History")
         }
         switch said("View") {
         case "share": servers.open(AppLink(.share, item: item, server: account.id).url)
+        case "label": servers.open(AppLink(.label, item: item, server: account.id).url)
         case "timeline": servers.open(AppLink(.timeline, item: item, server: account.id).url)
         case "status": break
         default: servers.showHistory(of: item, on: account.id)

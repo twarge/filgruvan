@@ -42,7 +42,7 @@ struct Shares: Decodable, Sendable {
 
 /// An address that shows an item to anyone who has it, without an account.
 struct PublicLink: Decodable, Sendable, Identifiable {
-    enum State: String, Decodable, Sendable { case works, expired, inTrash = "in_trash", resting, switchedOff = "switched_off" }
+    enum State: String, Decodable, Sendable { case works, expired, inTrash = "in_trash", labelled, resting, switchedOff = "switched_off" }
     let id: String, label: String, byName: String, password: Bool, state: State
     /// Milliseconds since 1970.
     let expires: Int64?

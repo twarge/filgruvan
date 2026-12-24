@@ -58,6 +58,10 @@ struct Item: Codable, Sendable, Equatable {
     /// Whether this person wants it downloaded on all their Macs, or not
     /// though it is in a folder that is. None without a choice of its own.
     var keep: Bool?
+    /// Such as CUI. Whoever sees it shall know that it isn't for everyone.
+    var label: String?
+    /// Whether this person may take that away. None if not, or without one.
+    var canUnlabel: Bool?
     /// What decides who sees it: the nearest shared folder, or the space. None
     /// from an older server.
     var zone: String?
@@ -75,6 +79,10 @@ struct Attributes: Codable, Sendable, Equatable {
     var readOnly: Bool?
     /// Finder's kind of link, which is a file of its own.
     var alias: Bool?
+
+    /// The extended attribute with an item's label. The `S` has the system pass
+    /// on a change of it, and Finder leaves it on a copy.
+    static let label = "com.twarge.filgruvan.label#S"
 
     init(_ text: String? = nil) {
         if let text, let read = try? JSONDecoder().decode(Self.self, from: Data(text.utf8)) { self = read }
@@ -134,6 +142,8 @@ struct Commit: Encodable, Sendable {
     var created: Int64?
     var modified: Int64?
     var attributes: String?
+    /// Of what this is a copy of. It only counts for something new.
+    var label: String?
     /// The upload with the resource fork.
     var fork: String?
     /// The upload with a small picture of the contents.
@@ -143,7 +153,7 @@ struct Commit: Encodable, Sendable {
 }
 
 struct Committed: Decodable, Sendable {
-    let item: Item
+    var item: Item
     let conflictCopy: Item?
     let refresh: Bool?
 

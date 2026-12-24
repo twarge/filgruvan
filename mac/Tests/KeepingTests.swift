@@ -86,8 +86,8 @@ private func memory() -> KeptHere { KeptHere(Passing()) }
         let plist = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../Support/Files-Info.plist")
         let info = try #require(NSDictionary(contentsOf: plist)?["NSExtension"] as? [String: Any])
         #expect(info["NSExtensionFileProviderAllowsUserControlledEviction"] as? Bool == false)
-        let badges = try #require(info["NSFileProviderDecorations"] as? [[String: String]])
-        #expect(badges.contains { $0["Identifier"]?.hasSuffix(".kept") == true })
+        let badges = try #require(info["NSFileProviderDecorations"] as? [[String: Any]])
+        #expect(badges.contains { ($0["Identifier"] as? String)?.hasSuffix(".kept") == true })
         let actions = try #require(info["NSExtensionFileProviderActions"] as? [[String: String]])
         func offers(isDownloaded: Bool = false, _ info: [String: String] = [:], own: [String: String] = [:], trashed: Bool = false, type: String = "public.folder") throws -> [String] {
             let seen: [String: Any] = [

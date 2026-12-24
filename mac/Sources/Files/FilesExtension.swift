@@ -224,7 +224,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         let details = attributes == Attributes() ? nil : attributes.text
 
         if kind == .folder {
-            let folder = NewFolder(parent: parent, name: template.filename, created: created, modified: modified, attributes: details)
+            let folder = NewFolder(parent: parent, name: template.filename, created: created, modified: modified, attributes: details, label: template.copiedLabel)
             do {
                 return Outcome(item: self.fileItem(try await server.call("POST", "/api/folders", body: folder, as: Item.self)))
             } catch let problem as Problem where problem.code == "name_taken" {
@@ -236,7 +236,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
 
         if kind == .link {
             guard let target = template.symlinkTargetPath ?? nil else { throw NSFileProviderError(.cannotSynchronize) }
-            let link = NewLink(parent: parent, name: template.filename, target: target, created: created, modified: modified, attributes: details)
+            let link = NewLink(parent: parent, name: template.filename, target: target, created: created, modified: modified, attributes: details, label: template.copiedLabel)
             do {
                 return Outcome(item: self.fileItem(try await server.call("POST", "/api/links", body: link, as: Item.self)))
             } catch let problem as Problem where problem.code == "name_taken" {
@@ -257,7 +257,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         let executable = kind == .file && template.fileSystemFlags?.contains(.userExecutable) ?? false
         let commit = Commit(
             parent: parent, name: template.filename, executable: executable, created: created, modified: modified,
-            attributes: details, onConflict: onConflict)
+            attributes: details, label: template.copiedLabel, onConflict: onConflict)
         do {
             let done = try await send(server, kind, type, contents, commit, progress)
             return Outcome(item: self.fileItem(done.item), fetch: done.needsFetch || Self.opens(done.item, contents))
@@ -339,7 +339,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
     /// gone, or this person may no longer change it. None without My Files.
     private func recovered(_ server: Server) async throws -> String? {
         guard let own = try await FolderEnumerator.spaces(server).first(where: { !$0.shared && $0.isShare != true }) else { return nil }
-        let folder = NewFolder(parent: own.id, name: "Recovered", created: nil, modified: nil, attributes: nil)
+        let folder = NewFolder(parent: own.id, name: "Recovered", created: nil, modified: nil, attributes: nil, label: nil)
         do {
             return try await server.call("POST", "/api/folders", body: folder, as: Item.self).id
         } catch let problem as Problem where problem.code == "name_taken" {
@@ -374,7 +374,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         let commit = Commit(
             parent: place, name: item.filename, executable: kind == .file && item.fileSystemFlags?.contains(.userExecutable) ?? false,
             created: item.creationDate??.milliseconds, modified: item.contentModificationDate??.milliseconds,
-            attributes: attributes.text, onConflict: "rename")
+            attributes: attributes.text, label: item.copiedLabel, onConflict: "rename")
         do {
             let done = try await send(server, kind, item.contentType ?? .data, contents, commit, progress)
             if isRecovered { await tell(server, done.item, wentFrom: viewed) }
@@ -464,12 +464,17 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             item: id, base: base, parent: patch.parent, name: patch.name, trashed: item.parentItemIdentifier == .trashContainer,
             executable: patch.executable, created: patch.created, modified: item.contentModificationDate??.milliseconds,
             attributes: patch.attributes)
-        let done: Committed
+        var done: Committed
         do {
             done = try await send(server, current.kind, item.contentType ?? .data, contents, commit, progress)
         } catch let problem as Problem where problem.code == "not_found" {
             // If it's the item that has gone meanwhile, the next try saves it anew.
             throw try await missing(id, patch.parent, server, URLError(.badServerResponse))
+        }
+        // A labelled file was copied over this one. Its label comes with it, but
+        // not one that has been taken away since this Mac heard of the item.
+        if let label = item.copiedLabel, done.item.label == nil, done.conflictCopy == nil, !FileItem.hadLabel(version) {
+            done.item = try await server.label(id, label)
         }
         if let copy = done.conflictCopy, let account = account() { conflicts.add(.init(server: account.id, item: copy.id)) }
         return Outcome(item: self.fileItem(done.item), pending: pending, fetch: done.needsFetch || Self.opens(done.item, contents))
@@ -698,11 +703,11 @@ extension FilesExtension: NSFileProviderSearching {
 // MARK: - Helpers
 
 struct NewFolder: Encodable, Sendable {
-    let parent: String, name: String, created: Int64?, modified: Int64?, attributes: String?
+    let parent: String, name: String, created: Int64?, modified: Int64?, attributes: String?, label: String?
 }
 
 struct NewLink: Encodable, Sendable {
-    let parent: String, name: String, target: String, created: Int64?, modified: Int64?, attributes: String?
+    let parent: String, name: String, target: String, created: Int64?, modified: Int64?, attributes: String?, label: String?
 }
 
 /// What doesn't belong on a server.
