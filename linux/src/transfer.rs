@@ -69,8 +69,8 @@ pub fn is_needed(work: &Work, job: &Job) -> Result<bool> {
         _ => was.is_as(look),
     };
     let Some(item) = &job.item else { return Ok(!is_same) };
-    let is_dressed = job.kind == Kind::Package
-        || look.is_executable() == was.executable && item.executable == was.executable && was.viewed != item.is_editable();
+    let is_dressed = was.viewed != item.is_editable()
+        && (job.kind == Kind::Package || look.is_executable() == was.executable && item.executable == was.executable);
     Ok(!is_same || item.content_rev != was.rev || !is_dressed)
 }
 

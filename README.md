@@ -332,16 +332,21 @@ deeper, and end the share in the same place.
   new name appears for all, and no files are sent again.
 - **Only the owner's side moves, deletes or shares it.** Others can leave it
   on the web. In a shared space, everyone who can edit the space may share.
+- **Who can only view** sees what is there now, not earlier versions or what
+  was deleted. Set `viewers_see_past = true` in `filgruvan.toml` and restart
+  the server to show those to viewers too.
 - **When access ends**, the files disappear from that person's Mac. Changes
-  that hadn't been sent yet go to *Recovered* in their *My Files*.
+  that hadn't been sent yet go to *Recovered* in their *My Files*. So does what
+  someone saves in a folder that they can only view.
 - **Storage** counts towards the folder's owner.
 - **In Finder**, a shared folder has two people on its icon, and beside its name
   whose it is. Finder asks first when a move changes who can see something.
 
 The Mac says when someone shares a folder with you, a file stays unsynced, two
-people saved the same file at once, the server signed you out, or 500 or more
-files were deleted, with a button to put them back. These notifications never name
-a file. Turn them off in the account window.
+people saved the same file at once, a change of yours went to *Recovered*, the
+server signed you out, or 500 or more files were deleted, with a button to put
+them back. These notifications never name a file. Turn them off in the account
+window.
 
 People and Pocket ID groups can be chosen once someone has signed in.
 Administrators can make more groups under *Groups*, and see or end every share

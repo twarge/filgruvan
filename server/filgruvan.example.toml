@@ -29,6 +29,11 @@ require_fips = true
 # folders they can't see. Changes of the contents always show.
 full_timelines = false
 
+# Whether people who may only view a shared folder also see its past: earlier
+# versions, the timelines of its files, and what was deleted from it. If not,
+# they see what is there now. Who may change a folder always sees its past.
+viewers_see_past = false
+
 # Let people keep their Mac's Desktop and Documents folders in My Files:
 # "off", "allow" or "suggest". They choose it on each Mac, and macOS asks them
 # too. With "suggest", the app also tells them once that they can. Changing

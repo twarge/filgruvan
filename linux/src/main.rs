@@ -152,6 +152,12 @@ fn status() -> Result<()> {
         for problem in &status.problems {
             println!("  {}\n    {}", problem.path, problem.why);
         }
+        if !status.recovered.is_empty() {
+            println!("  In Recovered, as it couldn’t be sent from where it was:");
+        }
+        for recovered in &status.recovered {
+            println!("  {}\n    {}", recovered.path, recovered.why);
+        }
         is_well &= status.held == 0 && status.problems.is_empty();
     }
     if is_well { Ok(()) } else { std::process::exit(2) }

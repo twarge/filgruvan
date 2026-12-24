@@ -187,7 +187,8 @@ Each step checks once more, right before it acts, that things are as it thinks. 
 | Names Linux can't have | Over 255 bytes: shortened here only. Names that aren't text: stay here, and are named in the status |
 | Links | Synced as links, never followed. All file access goes folder by folder from the top and refuses links on the way |
 | Permissions | Only *executable* syncs. A replaced file keeps the mode and `user.` attributes of the one before. Mac tags on the server stay as they are |
-| Files that may only be viewed | Read-only here. If someone changes one anyway, it goes to *Recovered* in *My Files*, as on the Mac, and theirs is fetched again |
+| Folders that may only be viewed | Read-only here, so adding, deleting, moving and replacing are refused at once. The client makes one writable for the moment in which it changes something there. A folder with something new in it that can't be sent stays writable until that is taken out |
+| Files that may only be viewed | Read-only here, also inside packages. A package's own folders stay writable. If someone changes one anyway, it goes to *Recovered* in *My Files*, as on the Mac, and theirs is fetched again. What is there is writable. `filer status` names it for a week, or until it is moved or deleted, and doesn't count it as a problem |
 | Packages | One item: sent, fetched and swapped as a whole. A new folder ending in `.rtfd`, `.pages`, `.numbers` or `.key` becomes one |
 | Other disks, sockets, devices | Not synced. A disk mounted inside the folder is left alone |
 | Lock files, `.nosync`, photo libraries, virtual machines | Stay here, by the same list as on the Mac |

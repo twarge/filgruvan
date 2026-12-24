@@ -118,6 +118,12 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         let file = try temporaryFile()
         if item.kind == .package {
             item = try await server.download(package: id, to: file, reusing: old, progress: progress)
+            if fileItem(item).isClosed {
+                do { try Package.close(file) } catch {
+                    try? FileManager.default.removeItem(at: file)
+                    throw error
+                }
+            }
             add(pictureTo: item, from: file, server)
             return (file, item)
         }
@@ -145,17 +151,21 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         let (template, contents) = (Handed(template), contents)
         return run(.file(.uploading)) { progress in
             let server = try self.server(), template = template.value
-            var parent = template.parentItemIdentifier.rawValue
+            var parent = template.parentItemIdentifier.rawValue, isBack = false
             // A shared folder or space that is gone, but had something in it that
             // wasn't sent. The system brings it back for that.
             if template.parentItemIdentifier == .rootContainer, options.contains(.deletionConflicted),
-                let spare = try await self.recovered(server) { parent = spare }
+                let spare = try await self.recovered(server) { (parent, isBack) = (spare, true) }
             do {
-                return try await self.create(server, template, in: parent, fields, contents, options, progress)
+                let made = try await self.create(server, template, in: parent, fields, contents, options, progress)
+                if isBack, let item = made.item?.item { await self.tell(server, item, wentFrom: nil) }
+                return made
             } catch let problem as Problem where ["not_found", "forbidden"].contains(problem.code) {
                 // When the system only compares, it is nothing new.
                 if !options.contains(.mayAlreadyExist), let spare = try await self.recovered(server) {
-                    return try await self.create(server, template, in: spare, fields, contents, options, progress, onConflict: "rename")
+                    let made = try await self.create(server, template, in: spare, fields, contents, options, progress, onConflict: "rename")
+                    if let item = made.item?.item { await self.tell(server, item, wentFrom: problem.code == "forbidden" ? parent : nil) }
+                    return made
                 }
                 throw problem.code == "not_found" ? Self.missing(parent) : problem
             }
@@ -201,6 +211,9 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         let created = template.creationDate??.milliseconds
         let modified = template.contentModificationDate??.milliseconds
         var attributes = Attributes().updated(from: template, fields)
+        // A copy of what someone may only view is read-only as well, and can't
+        // be told from one that is meant to be. But it is theirs.
+        attributes.readOnly = nil
         if type.conforms(to: .aliasFile) { attributes.alias = true }
         let details = attributes == Attributes() ? nil : attributes.text
 
@@ -230,7 +243,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             let same = try await server.child(of: parent, named: template.filename)
             // Without contents this is only a name the system remembers.
             guard let contents else { return Outcome(item: same.flatMap { $0.kind == kind ? self.fileItem($0) : nil }) }
-            if let same, try await server.holds(same, contents) { return Outcome(item: self.fileItem(same)) }
+            if let same, try await server.holds(same, contents) { return Outcome(item: self.fileItem(same), fetch: Self.opens(same, contents)) }
         }
         // Never a package without what is in it.
         if kind == .package, contents == nil { throw NSFileProviderError(.cannotSynchronize) }
@@ -241,12 +254,28 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             attributes: details, onConflict: onConflict)
         do {
             let done = try await send(server, kind, type, contents, commit, progress)
-            return Outcome(item: self.fileItem(done.item), fetch: done.needsFetch)
+            return Outcome(item: self.fileItem(done.item), fetch: done.needsFetch || Self.opens(done.item, contents))
         } catch let problem as Problem where problem.code == "name_taken" {
             // It may be this very file, if the answer to an earlier try got lost.
             guard let same = problem.item, let contents, try await server.holds(same, contents) else { throw problem }
-            return Outcome(item: self.fileItem(same))
+            return Outcome(item: self.fileItem(same), fetch: Self.opens(same, contents))
         }
+    }
+
+    /// Whether it is fetched to make the files in it writable: it is a copy of
+    /// a package that this person may only view, or was one until now.
+    private static func opens(_ item: Item, _ contents: URL?) -> Bool {
+        item.kind == .package && item.role == .editor && contents.map(Package.isClosed) ?? false
+    }
+
+    /// Leaves word that something is in Recovered. `place` is what this person
+    /// may only view, if that is why.
+    private func tell(_ server: Server, _ item: Item, wentFrom place: String?) async {
+        guard let account = account() else { return }
+        var from: Item?
+        if let place { from = try? await server.item(place) }
+        if let within = from, within.id != within.space { from = try? await server.item(within.space) }
+        conflicts.add(.init(server: account.id, item: item.id, recovered: .init(viewed: from?.name)))
     }
 
     /// What the server calls it. None if it has no such thing.
@@ -326,19 +355,24 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             throw NSFileProviderError(.cannotSynchronize)
         }
         let all: NSFileProviderItemFields = [.tagData, .extendedAttributes, .typeAndCreator, .fileSystemFlags]
-        var place: String?
+        var place: String?, viewed: String?
         do {
-            if try await server.visible(parent.rawValue).role == .editor { place = parent.rawValue }
+            if try await server.visible(parent.rawValue).role == .editor { place = parent.rawValue } else { viewed = parent.rawValue }
         } catch where (error as? Problem)?.code == "not_found" || (error as? NSFileProviderError)?.code == .noSuchItem {}
-        if place == nil { place = try await recovered(server) }
+        let isRecovered = place == nil
+        if isRecovered { place = try await recovered(server) }
         guard let place else { throw NSFileProviderError(.cannotSynchronize) }
+        var attributes = Attributes().updated(from: item, all)
+        // It may be so only as this person may no longer change the original.
+        attributes.readOnly = nil
         let commit = Commit(
             parent: place, name: item.filename, executable: kind == .file && item.fileSystemFlags?.contains(.userExecutable) ?? false,
             created: item.creationDate??.milliseconds, modified: item.contentModificationDate??.milliseconds,
-            attributes: Attributes().updated(from: item, all).text, onConflict: "rename")
+            attributes: attributes.text, onConflict: "rename")
         do {
             let done = try await send(server, kind, item.contentType ?? .data, contents, commit, progress)
-            return Outcome(item: self.fileItem(done.item), fetch: done.needsFetch)
+            if isRecovered { await tell(server, done.item, wentFrom: viewed) }
+            return Outcome(item: self.fileItem(done.item), fetch: done.needsFetch || Self.opens(done.item, contents))
         } catch let problem as Problem where problem.code == "not_found" {
             throw NSFileProviderError(.cannotSynchronize)
         }
@@ -432,7 +466,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             throw try await missing(id, patch.parent, server, URLError(.badServerResponse))
         }
         if let copy = done.conflictCopy, let account = account() { conflicts.add(.init(server: account.id, item: copy.id)) }
-        return Outcome(item: self.fileItem(done.item), pending: pending, fetch: done.needsFetch)
+        return Outcome(item: self.fileItem(done.item), pending: pending, fetch: done.needsFetch || Self.opens(done.item, contents))
     }
 
     /// Whether it is the folder something was to go into that is gone, or `otherwise`.

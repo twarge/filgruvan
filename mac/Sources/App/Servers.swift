@@ -185,7 +185,7 @@ final class Servers {
     func answer(_ notice: Notice, putBack: Bool = false) async {
         guard let sync = all.first(where: { $0.id == notice.server }) else { return open("account") }
         switch notice.kind {
-        case .shared, .conflict:
+        case .shared, .conflict, .recovered:
             if let item = notice.item, await !sync.showInFinder(item) { await sync.openInFinder() }
         case .stuck: open("status")
         case .ended, .folders: open("account")

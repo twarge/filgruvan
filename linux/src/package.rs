@@ -104,7 +104,7 @@ pub async fn run(work: &Work, job: &Job) -> Result<()> {
             // Someone made one of the same name elsewhere.
             let list = manifest(work, &there.id).await?;
             if there.kind == Kind::Package && is_same(&entries, &list.entries) {
-                return note(work, job, &list.item, look, tree, &list.entries);
+                return note(work, job, &list.item, look, tree, &list.entries, false);
             }
             return work.step_aside(&job.path, look).map(drop);
         }
@@ -116,7 +116,7 @@ pub async fn run(work: &Work, job: &Job) -> Result<()> {
             if let Some(item) = job.item.as_ref().filter(|item| item.content_rev != was.rev) {
                 let list = manifest(work, &item.id).await?;
                 if is_same(&entries, &list.entries) {
-                    return note(work, job, &list.item, look, tree, &list.entries);
+                    return note(work, job, &list.item, look, tree, &list.entries, was.viewed);
                 }
             }
             if job.item.as_ref().is_some_and(|item| !item.is_editable()) {
@@ -130,17 +130,40 @@ pub async fn run(work: &Work, job: &Job) -> Result<()> {
     }
     match &job.item {
         Some(item) if item.content_rev != was.rev => fetch(work, job, item, Some((look, was, tree))).await,
-        Some(item) => {
-            was.viewed = !item.is_editable();
+        Some(item) if was.viewed == item.is_editable() => {
+            allow_changes(work, &job.path, item.is_editable())?;
+            (was.viewed, was.tree) = (!item.is_editable(), Some(disk::fingerprint(&work.disk.tree(&job.path)?)));
             work.records().note(was)
         }
-        None => Ok(()),
+        _ => Ok(()),
     }
 }
 
-fn note(work: &Work, job: &Job, item: &Item, look: &Look, tree: String, entries: &[Entry]) -> Result<()> {
+/// Makes the files in a package writable, or read-only for someone who may
+/// only view it. Its folders stay writable, or it couldn't be replaced. With
+/// `yes` this is also for a folder that was viewed, and all in it.
+pub fn allow_changes(work: &Work, path: &Path, yes: bool) -> Result<()> {
+    if yes {
+        work.disk.allow_entries(path, true)?;
+    }
+    let leaves = work.disk.tree(path)?;
+    for leaf in leaves.iter().filter(|leaf| yes && leaf.look.what == What::Folder && !leaf.look.is_writable()) {
+        work.disk.allow_entries(&path.join(&leaf.path), true)?;
+    }
+    for leaf in leaves.iter().filter(|leaf| leaf.look.what == What::File) {
+        let mode = if yes { leaf.look.mode | 0o200 } else { leaf.look.mode & !0o222 };
+        if mode != leaf.look.mode {
+            work.disk.set_mode(&path.join(&leaf.path), &leaf.look, mode)?;
+        }
+    }
+    Ok(())
+}
+
+/// `viewed` is whether the files in it are read-only for that.
+fn note(work: &Work, job: &Job, item: &Item, look: &Look, tree: String, entries: &[Entry], viewed: bool) -> Result<()> {
     let mut now = Synced::new(item, &job.name, look);
     (now.tree, now.manifest) = (Some(tree), serde_json::to_string(entries).ok());
+    now.viewed = viewed;
     match &job.was {
         // It may have been moved there since, which is still to be done here.
         Some(was) if job.item.is_some() => (now.parent, now.served) = (was.parent.clone(), was.served.clone()),
@@ -208,12 +231,15 @@ async fn send(work: &Work, job: &Job, look: &Look, tree: String, mut entries: Ve
         }
         done => done?,
     };
+    // If they may change it only now, it is made writable next.
+    let viewed = job.was.as_ref().is_some_and(|was| was.viewed);
     if let Some(copy) = &done.conflict_copy {
         let there = transfer::as_it_is_now(work, &done).await?;
         let list = manifest(work, &copy.id).await?;
         let mut now = Synced::new(copy, &copy.name, look);
         (now.tree, now.manifest) = (Some(tree), serde_json::to_string(&list.entries).ok());
         now.parent = Some(job.folder.clone());
+        now.viewed = viewed;
         {
             let mut records = work.records();
             records.note(now)?;
@@ -227,7 +253,7 @@ async fn send(work: &Work, job: &Job, look: &Look, tree: String, mut entries: Ve
     // later one, if this was asked about again.
     let list = manifest(work, &done.item.id).await?;
     let item = if is_same(&entries, &list.entries) { list.item.clone() } else { Item { content_rev: -1, ..list.item.clone() } };
-    note(work, job, &item, look, tree, if item.content_rev < 0 { &entries } else { &list.entries })?;
+    note(work, job, &item, look, tree, if item.content_rev < 0 { &entries } else { &list.entries }, viewed)?;
     let mut records = work.records();
     records.learn(vec![list.item], &[], &[], None)?;
     records.end_upload(&key)
@@ -274,7 +300,7 @@ async fn fetch(work: &Work, job: &Job, item: &Item, before: Option<(&Look, Synce
                 };
                 io::copy(&mut &from.file, &mut file)?;
                 from.check()?;
-                complete(&mut file, entry.modified.unwrap_or(item.modified), entry.executable, true, None)?;
+                complete(&mut file, entry.modified.unwrap_or(item.modified), entry.executable, item.is_editable(), None)?;
                 work.disk.clear_aside(&format!("part-{}-{object}", item.id))?;
             }
         }
@@ -283,7 +309,7 @@ async fn fetch(work: &Work, job: &Job, item: &Item, before: Option<(&Look, Synce
     let tree = disk::fingerprint(&work.disk.tree_aside(&aside)?);
     let Some((look, was, old_tree)) = before else {
         let look = work.disk.put(&aside, &job.path)?;
-        return note(work, job, item, &look, tree, &list.entries);
+        return note(work, job, item, &look, tree, &list.entries, !item.is_editable());
     };
     for leaf in work.disk.tree(&job.path)?.iter().filter(|leaf| leaf.look.what == What::File) {
         if !work.disk.is_idle(&job.path.join(&leaf.path))? {
@@ -296,5 +322,5 @@ async fn fetch(work: &Work, job: &Job, item: &Item, before: Option<(&Look, Synce
     let old = transfer::keep(work, look, &was, Some(job.folder.clone()), Some(old_tree))?;
     work.disk.rename_aside(&aside, &old)?;
     let look = work.disk.swap(&old, &job.path, look)?;
-    note(work, job, item, &look, tree, &list.entries)
+    note(work, job, item, &look, tree, &list.entries, !item.is_editable())
 }

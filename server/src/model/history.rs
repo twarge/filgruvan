@@ -58,7 +58,7 @@ fn place(db: &Connection, id: &str, at: i64) -> Result<Option<(String, String)>>
 }
 
 fn folder(db: &Connection, access: &Access, id: &str) -> Result<Item> {
-    let folder = item(db, access, id)?;
+    let folder = with_past(db, access, id)?;
     if folder.kind.is_folder() { Ok(folder) } else { Err(Error::Invalid("That isn’t a folder.".into())) }
 }
 
@@ -115,7 +115,15 @@ fn contents_of(db: &Connection, access: &Access, folder: &Item, at: i64) -> Resu
     for row in rows {
         let Some((item, mut past)) = row? else { continue };
         let here = item.parent.as_ref() == Some(&folder.id);
-        if item.trashed.is_some() || if here { folder_gone } else { is_gone(db, &item.id)? } {
+        let gone = item.trashed.is_some() || if here { folder_gone } else { is_gone(db, &item.id)? };
+        // It went to where they may only see what is there now.
+        if !item.past && gone {
+            continue;
+        }
+        if !item.past && past.now == Now::Changed {
+            past.version = None;
+        }
+        if gone {
             past.now = Now::Deleted;
         } else if !here || item.name != past.name {
             past.now = Now::Moved;
@@ -129,7 +137,7 @@ fn contents_of(db: &Connection, access: &Access, folder: &Item, at: i64) -> Resu
 /// first. Each is the end of a minute, an hour or a day in which something
 /// did, coarser the longer ago it was, as in Time Machine.
 pub fn moments(db: &Connection, access: &Access, id: &str) -> Result<Vec<i64>> {
-    let of_file = !item(db, access, id)?.kind.is_folder();
+    let of_file = !with_past(db, access, id)?.kind.is_folder();
     const DAY: i64 = 86_400_000;
     let now = now();
     let mut query = db.prepare_cached(

@@ -25,6 +25,9 @@ struct Item: Codable, Sendable, Equatable {
     var trashed: Int64?
     var role: Role
     var shared: Bool
+    /// False if this person only sees what is there now: no earlier versions,
+    /// and nothing that was deleted. An older server says nothing of it.
+    var past: Bool?
     /// An `Attributes`, which the server keeps without reading.
     var attributes: String?
     /// Tells its contents from others, if the server knows.

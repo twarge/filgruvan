@@ -35,7 +35,7 @@
 		<array>
 			<dict>
 				<key>NSExtensionFileProviderActionActivationRule</key>
-				<string>SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO).@count == 1</string>
+				<string>SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.userInfo.past != "no").@count == 1</string>
 				<key>NSExtensionFileProviderActionIdentifier</key>
 				<string>com.twarge.filgruvan.history</string>
 				<key>NSExtensionFileProviderActionName</key>
@@ -43,7 +43,7 @@
 			</dict>
 			<dict>
 				<key>NSExtensionFileProviderActionActivationRule</key>
-				<string>SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.typeIdentifier != "public.folder" AND $item.typeIdentifier != "public.symlink").@count == 1</string>
+				<string>SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.typeIdentifier != "public.folder" AND $item.typeIdentifier != "public.symlink" AND $item.userInfo.past != "no").@count == 1</string>
 				<key>NSExtensionFileProviderActionIdentifier</key>
 				<string>com.twarge.filgruvan.timeline</string>
 				<key>NSExtensionFileProviderActionName</key>

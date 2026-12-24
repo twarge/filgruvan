@@ -1,11 +1,20 @@
 import Foundation
 
-/// The extension leaves word here when someone else had saved the same file,
-/// and what was saved on this Mac became a copy beside it. The app tells.
+/// The extension leaves word here when what was saved on this Mac isn't where
+/// someone would look for it. Either someone else had saved the same file, and
+/// it became a copy beside that, or it had to go to Recovered. The app tells.
 struct Conflicts: Sendable {
     struct Copy: Codable, Sendable, Equatable {
         /// The account, and the item that the copy is.
         let server: String, item: String
+        /// Set if it is in Recovered.
+        var recovered: Recovered?
+    }
+
+    struct Recovered: Codable, Sendable, Equatable {
+        /// The shared folder that this person may only view. None if it went
+        /// there as its folder is gone.
+        var viewed: String?
     }
 
     /// None in tests, and then nothing is kept.

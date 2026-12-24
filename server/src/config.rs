@@ -31,6 +31,10 @@ pub struct Config {
     /// Timelines also tell what happened to a file where its reader can't see.
     #[serde(default)]
     pub full_timelines: bool,
+    /// Whether people who may only view a folder also see earlier versions, and
+    /// what was deleted from it.
+    #[serde(default)]
+    pub viewers_see_past: bool,
     /// Whether what someone keeps downloaded is the same on all their Macs. If
     /// not, each Mac keeps a list of its own.
     #[serde(default = "yes")]
@@ -163,7 +167,7 @@ impl Config {
             "public_url": self.public_url, "tls": self.tls.is_some(), "require_fips": self.require_fips,
             "issuer": issuer, "user_group": user_group, "admin_group": admin_group, "audit_group": audit_group,
             "desktop_and_documents": self.desktop_and_documents, "full_timelines": self.full_timelines,
-            "sync_kept_folders": self.sync_kept_folders, "versions": versions, "trash_days": trash_days,
+            "viewers_see_past": self.viewers_see_past, "sync_kept_folders": self.sync_kept_folders, "versions": versions, "trash_days": trash_days,
             "purge_days": purge_days, "backups": backups, "audit_days": audit_days,
         });
         if let serde_json::Value::Object(all) = all { all } else { unreachable!() }
@@ -190,7 +194,8 @@ mod tests {
     #[test]
     fn the_example_is_a_good_start() {
         let config = Config::load(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/filgruvan.example.toml"))).unwrap();
-        assert!(config.require_fips && config.tls.is_some() && config.is_https() && !config.full_timelines);
+        assert!(config.require_fips && config.tls.is_some() && config.is_https());
+        assert!(!config.full_timelines && !config.viewers_see_past);
         // It says that these are what they are anyway.
         assert_eq!(format!("{:?}", config.retention), format!("{:?}", Retention::default()));
         assert_eq!(config.desktop_and_documents, Offer::default());

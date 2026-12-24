@@ -63,12 +63,17 @@ final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
     /// of the rest: it shows as permissions.
     var itemVersion: NSFileProviderItemVersion {
         NSFileProviderItemVersion(
-            contentVersion: Data("\(item.contentRev)".utf8),
-            metadataVersion: Data("\(item.metaRev).\(item.contentRev).\(item.role).\(item.shared)\(item.canShare == true ? ".share" : "")\(item.fixed == true ? ".fixed" : "")\(isSharedFolder ? ".badge" : "")\(item.owner ?? "")\(isKept.map { $0 ? ".kept" : ".notkept" } ?? "")\(item.zone.map { ".in.\($0)" } ?? "")".utf8))
+            contentVersion: Data("\(item.contentRev)\(isClosed ? ".viewed" : "")".utf8),
+            metadataVersion: Data("\(item.metaRev).\(item.contentRev).\(item.role).\(item.shared)\(item.canShare == true ? ".share" : "")\(item.fixed == true ? ".fixed" : "")\(item.past == false ? ".now" : "")\(isSharedFolder ? ".badge" : "")\(item.owner ?? "")\(isKept.map { $0 ? ".kept" : ".notkept" } ?? "")\(item.zone.map { ".in.\($0)" } ?? "")".utf8))
     }
 
+    /// A package that this person may only view has read-only files in it. So
+    /// it is another one on the disk, and fetched again if that changes. Its
+    /// files are still there, so little is sent for it.
+    var isClosed: Bool { item.kind == .package && item.role == .viewer }
+
     static func revision(of version: NSFileProviderItemVersion) -> Int64? {
-        Int64(String(decoding: version.contentVersion, as: UTF8.self))
+        String(decoding: version.contentVersion, as: UTF8.self).split(separator: ".").first.flatMap { Int64($0) }
     }
 
     static func metaRevision(of version: NSFileProviderItemVersion) -> Int64? {
@@ -117,6 +122,7 @@ final class FileItem: NSObject, NSFileProviderItemDecorating, Sendable {
     var userInfo: [AnyHashable: Any]? {
         var info = ["others": item.shared ? "yes" : "no"]
         info["share"] = item.canShare.map { $0 ? "yes" : "no" }
+        info["past"] = item.past.map { $0 ? "yes" : "no" }
         info["zone"] = item.zone
         info["kept.inherited"] = isKept.map { $0 ? "yes" : "no" }
         return info

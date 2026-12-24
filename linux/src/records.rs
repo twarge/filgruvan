@@ -29,7 +29,8 @@ pub struct Synced {
     pub hash: Option<String>,
     pub target: Option<String>,
     pub executable: bool,
-    /// Whether it was made read-only here, as it may only be viewed.
+    /// Whether it was made read-only here, as it may only be viewed. For a
+    /// package that is about the files in it.
     pub viewed: bool,
     pub size: u64,
     pub modified: i64,
@@ -44,6 +45,15 @@ pub struct Synced {
     /// The revision that is about to take its place, and its hash. If this
     /// client is stopped in that instant, it knows what it finds.
     pub coming: Option<(i64, String)>,
+}
+
+/// What was changed here and couldn't be sent, and where it is now.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Recovered {
+    pub path: String,
+    pub why: String,
+    /// In nanoseconds since 1970.
+    pub at: i64,
 }
 
 impl Synced {
@@ -160,6 +170,7 @@ const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS synced (id TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS uploads (id TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS kept (id TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS recovered (id TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS requests (what TEXT PRIMARY KEY, count INTEGER NOT NULL) WITHOUT ROWID;
 ";
 
@@ -345,6 +356,21 @@ impl Records {
 
     pub fn end_kept(&self, aside: &str) -> Result<()> {
         self.db.prepare_cached("DELETE FROM kept WHERE id = ?1")?.execute([aside])?;
+        Ok(())
+    }
+
+    /// Something that went to Recovered, for `filer status` to say.
+    pub fn note_recovered(&self, recovered: &Recovered) -> Result<()> {
+        self.db.prepare_cached("INSERT OR REPLACE INTO recovered VALUES (?1, ?2)")?.execute([&recovered.path, &text(recovered)])?;
+        Ok(())
+    }
+
+    pub fn recovered(&self) -> Result<Vec<Arc<Recovered>>> {
+        Ok(all(&self.db, "recovered")?.into_values().collect())
+    }
+
+    pub fn end_recovered(&self, path: &str) -> Result<()> {
+        self.db.prepare_cached("DELETE FROM recovered WHERE id = ?1")?.execute([path])?;
         Ok(())
     }
 

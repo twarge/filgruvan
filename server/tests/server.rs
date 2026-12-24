@@ -975,6 +975,39 @@ fn routes(files: &[&str]) -> std::collections::BTreeSet<String> {
     paths.map(|rest| rest.split('"').next().unwrap().to_owned()).collect()
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_can_let_viewers_see_the_past() {
+    for past in [false, true] {
+        let w = World::with(|config| config.viewers_see_past = past).await;
+        let (ann, cat) = (w.browser("ann").await, w.browser("cat").await);
+        let own = ann.space("My Files").await;
+        let made = ann.call("POST", "/api/folders", json!({ "parent": own, "name": "Plans" })).await.ok();
+        let plans = made["id"].as_str().unwrap();
+        let (file, binned) = (ann.put(plans, "a.txt", b"first").await, ann.put(plans, "b.txt", b"x").await);
+        ann.upload(b"second", json!({ "item": file })).await.ok();
+        let b = ann.get(&format!("/api/items/{binned}")).await.ok();
+        let away = json!({ "trashed": true, "base": b["content_rev"], "seen": b["meta_rev"] });
+        ann.call("PATCH", &format!("/api/items/{binned}"), away).await.ok();
+        let old = ann.get(&format!("/api/items/{file}/versions")).await.ok()[1]["id"].as_str().unwrap().to_owned();
+        let people = ann.get("/api/people?q=Cat").await.ok();
+        let to = json!({ "kind": "user", "principal": people[0]["principal"], "role": "viewer" });
+        ann.call("PUT", &format!("/api/items/{plans}/sharing"), to).await.ok();
+        // It is only said if not, as older apps take it for granted.
+        let seen = cat.get(&format!("/api/items/{file}")).await.ok();
+        assert_eq!(seen["past"], if past { json!(null) } else { json!(false) });
+        let answer = cat.get(&format!("/api/items/{file}/content?version={old}")).await;
+        assert_eq!((answer.status, &answer.body[..] == b"first"), (if past { 200 } else { 403 }, past));
+        assert_eq!(cat.get(&format!("/api/items/{file}/content")).await.body, "second");
+        // What was deleted before it was shared shows to nobody new, see `docs/sharing.md`.
+        let b = ann.put(plans, "c.txt", b"x").await;
+        let c = ann.get(&format!("/api/items/{b}")).await.ok();
+        let away = json!({ "trashed": true, "base": c["content_rev"], "seen": c["meta_rev"] });
+        ann.call("PATCH", &format!("/api/items/{b}"), away).await.ok();
+        assert_eq!(cat.get("/api/trash?all=true").await.ok().as_array().unwrap().len(), usize::from(past));
+        assert_eq!(cat.get(&format!("/api/items/{b}/content")).await.status, if past { 200 } else { 404 });
+    }
+}
+
 /// Every route that names an item, for someone with each kind of access.
 #[tokio::test(flavor = "multi_thread")]
 async fn each_route_asks_who_may() {
@@ -1012,6 +1045,8 @@ async fn each_route_asks_who_may() {
 
     // What each may do: view, change, or neither for the folder's owner only.
     const VIEW: [u16; 4] = [404, 404, 200, 200];
+    // Only who may change it sees its past, unless the server is set otherwise.
+    const PAST: [u16; 4] = [404, 404, 403, 200];
     const CHANGE: [u16; 4] = [404, 404, 403, 200];
     const OWN: [u16; 4] = [404, 404, 403, 403];
     let none = || json!({});
@@ -1021,20 +1056,20 @@ async fn each_route_asks_who_may() {
         ("GET", "/api/items/{id}", file.clone(), none(), VIEW),
         ("GET", "/api/items/{id}/children", plans.clone(), none(), VIEW),
         ("GET", "/api/items/{id}/content", file.clone(), none(), VIEW),
-        ("GET", "/api/items/{id}/content", format!("{file}/content?version={old}"), none(), VIEW),
+        ("GET", "/api/items/{id}/content", format!("{file}/content?version={old}"), none(), PAST),
         ("GET", "/api/items/{id}/content", package.clone(), none(), VIEW),
         ("GET", "/api/items/{id}/fork", file.clone(), none(), VIEW),
         ("GET", "/api/items/{id}/picture", file.clone(), none(), [404, 404, 204, 204]),
-        ("GET", "/api/items/{id}/picture", format!("{file}/picture?version={old}"), none(), [404, 404, 204, 204]),
+        ("GET", "/api/items/{id}/picture", format!("{file}/picture?version={old}"), none(), [404, 404, 403, 204]),
         ("GET", "/api/items/{id}/manifest", package.clone(), none(), VIEW),
         ("GET", "/api/items/{id}/parts/{object}", format!("{package}/parts/{object}"), none(), VIEW),
-        ("GET", "/api/items/{id}/timeline", file.clone(), none(), VIEW),
-        ("GET", "/api/items/{id}/versions", file.clone(), none(), VIEW),
+        ("GET", "/api/items/{id}/timeline", file.clone(), none(), PAST),
+        ("GET", "/api/items/{id}/versions", file.clone(), none(), PAST),
         ("GET", "/api/items/{id}/sharing", plans.clone(), none(), VIEW),
         ("PUT", "/api/items/{id}/keep", plans.clone(), json!({ "keep": true }), VIEW),
         ("PUT", "/api/items/{id}/keep", private.clone(), json!({ "keep": true }), [404; 4]),
-        ("GET", "/api/history/{id}", format!("{plans}?at={now}"), none(), VIEW),
-        ("GET", "/api/history/{id}/moments", plans.clone(), none(), VIEW),
+        ("GET", "/api/history/{id}", format!("{plans}?at={now}"), none(), PAST),
+        ("GET", "/api/history/{id}/moments", plans.clone(), none(), PAST),
         ("POST", "/api/uploads/known", String::new(), json!({ "hashes": [], "item": package }), VIEW),
         ("POST", "/api/items/{id}/versions/{version}/restore", format!("{file}/versions/{old}/restore"), none(), CHANGE),
         ("POST", "/api/history/{id}/restore", format!("{plans}/restore"), json!({ "at": now, "items": [file] }), CHANGE),
@@ -1042,7 +1077,8 @@ async fn each_route_asks_who_may() {
         ("POST", "/api/links", String::new(), json!({ "parent": plans, "name": "link", "target": "x" }), CHANGE),
         ("PATCH", "/api/items/{id}", file.clone(), patch(json!({ "name": "renamed.txt" })), CHANGE),
         ("PATCH", "/api/items/{id}", file.clone(), patch(json!({ "trashed": true })), CHANGE),
-        ("PATCH", "/api/items/{id}", file.clone(), patch(json!({ "trashed": false })), CHANGE),
+        // In the trash, it doesn't exist for who may only view.
+        ("PATCH", "/api/items/{id}", file.clone(), patch(json!({ "trashed": false })), [404, 404, 404, 200]),
         ("PATCH", "/api/items/{id}", plans.clone(), patch(json!({ "name": "Budget" })), CHANGE),
         ("PATCH", "/api/items/{id}", plans.clone(), patch(json!({ "trashed": true })), OWN),
         ("PATCH", "/api/items/{id}", private.clone(), patch(json!({ "name": "x" })), [404; 4]),

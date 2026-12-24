@@ -60,7 +60,7 @@ Before travel, check available disk space yourself, especially with large files.
 
 In Finder or on the web choose **Share with…** on a folder. Select a person or group, choose **Can view** for reading or **Can edit** for changes, then confirm the folder appears for the recipient. **Copy link** gives an address to someone who already has access. It grants no rights. End sharing from the same menu.
 
-Names and contents are shared. A rename by an editor affects everyone. Check Finder's warning before moving something across a sharing boundary. A recipient can leave a share on the web. If access disappears during editing, check **My Files → Recovered** and preserve any unsent copy. For nested grants and ownership see [sharing rules](sharing.md).
+Names and contents are shared. A rename by an editor affects everyone. Check Finder's warning before moving something across a sharing boundary. A recipient can leave a share on the web. If access disappears during editing, check **My Files → Recovered** and preserve any unsent copy. The same happens with a change to something you can only view. A notice tells you. Someone who can only view doesn't see earlier versions or deleted files, unless the [server allows it](sharing.md#the-rest). For nested grants and ownership see [sharing rules](sharing.md).
 
 ### Resolve competing edits
 

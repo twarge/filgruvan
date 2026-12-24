@@ -65,19 +65,25 @@ import Testing
         #expect(try await anns.fetch(saved.id).0 == Data("one".utf8))
     }
 
-    @Test func whoMayOnlyLookCannotRestoreAndLaterSeesNothing() async throws {
+    /// The server's setting for it is off unless someone turns it on.
+    @Test func whoMayOnlyLookSeesNoTimeline() async throws {
         let folder = try await anns.create(Live.item("Shared \(UUID().uuidString)", in: own(), .folder)).item
         let file = try await anns.create(Live.item("a.txt", in: folder.id), Data("one".utf8)).item
         _ = try await anns.modify(file, from: file, .contents, Data("second".utf8))
         #expect(await open(file, bob).problem != nil)
-        try await share(folder, .viewer)
+        try await share(folder, .editor)
         let his = await open(file, bob)
         let old = try #require(his.deeds.last?.versions.last)
-        #expect(his.problem == nil && !his.canRestore && !old.current)
-        #expect(await his.preview(old) != nil)
+        #expect(his.problem == nil && his.canRestore && !old.current)
+
+        // He still has the window open.
+        try await share(folder, .viewer)
+        #expect(await his.preview(old) == nil)
         await his.restore(old)
         #expect(his.problem != nil)
         #expect(try await anns.fetch(file.id).0 == Data("second".utf8))
+        let viewed = await open(file, bob)
+        #expect(viewed.problem != nil && viewed.deeds.isEmpty && !viewed.canRestore)
 
         try await share(folder, nil)
         let later = await open(file, bob)
