@@ -85,8 +85,10 @@ targets:
           NSExtensionFileProviderDocumentGroup: $(TeamIdentifierPrefix)com.twarge.filgruvan
           NSExtensionFileProviderSupportsEnumeration: true
           NSExtensionFileProviderSupportsFailingUploadOnConflict: true
-          NSExtensionFileProviderDownloadPipelineDepth: 4
-          NSExtensionFileProviderUploadPipelineDepth: 4
+          # Small files are mostly waiting for answers, so more at once are
+          # faster. `Turns` keeps large ones from being too much.
+          NSExtensionFileProviderDownloadPipelineDepth: 8
+          NSExtensionFileProviderUploadPipelineDepth: 8
           # Hides Finder's own “Remove Download”, which fails for what is kept
           # and doesn't say that it was used.
           NSExtensionFileProviderAllowsUserControlledEviction: false

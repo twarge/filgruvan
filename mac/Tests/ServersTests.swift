@@ -416,3 +416,35 @@ final class MemoryStore: AccountStore {
         for sync in servers.all { await sync.stop() }
     }
 }
+
+@Suite struct TurnsTests {
+    private actor Count {
+        var now = 0, most = 0
+        func enter() { now += 1; most = max(most, now) }
+        func leave() { now -= 1 }
+    }
+
+    @Test func onlySoManyGoToAServerAtOnce() async throws {
+        let (turns, one, other) = (Turns(most: 3), URL(string: "https://one")!, URL(string: "https://two")!)
+        let count = Count()
+        await withTaskGroup(of: Void.self) { group in
+            for n in 0..<40 {
+                group.addTask {
+                    // What fails has to give its turn back as well.
+                    try? await turns.take(one) {
+                        await count.enter()
+                        try? await Task.sleep(for: .milliseconds(2))
+                        await count.leave()
+                        if n % 3 == 0 { throw URLError(.timedOut) }
+                    }
+                }
+            }
+        }
+        #expect(await count.most == 3)
+        #expect(await count.now == 0)
+        // One server that doesn't answer doesn't hold up another.
+        try await turns.take(one) {
+            try await turns.take(one) { try await turns.take(one) { try await turns.take(other) {} } }
+        }
+    }
+}

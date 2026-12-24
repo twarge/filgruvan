@@ -135,11 +135,13 @@ struct Server: Sendable {
                     let descriptor = handle!.fileDescriptor
                     next += 1
                     group.addTask {
-                        let data = try Self.read(descriptor, at: offset, length)
-                        try await Self.patiently {
-                            let request = self.request("PUT", self.url("/api/uploads/\(upload.id)/parts/\(part)"))
-                            let (answer, response) = try await Self.session.upload(for: request, from: data)
-                            try Self.check(response, answer)
+                        try await Turns.shared.take(address) {
+                            let data = try Self.read(descriptor, at: offset, length)
+                            try await Self.patiently {
+                                let request = self.request("PUT", self.url("/api/uploads/\(upload.id)/parts/\(part)"))
+                                let (answer, response) = try await Self.session.upload(for: request, from: data)
+                                try Self.check(response, answer)
+                            }
                         }
                         return Int64(length)
                     }
@@ -233,7 +235,9 @@ struct Server: Sendable {
     /// The same for what is small and in memory.
     func uploadWhole(_ data: Data) async throws -> (id: String, hash: String?) {
         struct Answer: Decodable, Sendable { let id: String, hash: String? }
-        let answer = try await Self.patiently { try await send(data, "POST", "/api/uploads/small") }
+        let answer = try await Turns.shared.take(address) {
+            try await Self.patiently { try await send(data, "POST", "/api/uploads/small") }
+        }
         let done = try Self.decoder.decode(Answer.self, from: answer)
         return (done.id, done.hash)
     }
@@ -372,6 +376,47 @@ struct Server: Sendable {
             let body = ["code": code, "verifier": verifier]
             let answer = try await server.call("POST", "/auth/device/token", body: body, as: Answer.self)
             return Account(address: server.address, token: answer.token, user: answer.user)
+        }
+    }
+}
+
+/// Lets only so many parts go to a server at once, whatever number of files
+/// they are of. Each is in memory here and there until all of it has arrived.
+actor Turns {
+    static let shared = Turns()
+    private let most: Int
+    private var taken: [URL: Int] = [:]
+    private var waiting: [URL: [CheckedContinuation<Void, Never>]] = [:]
+
+    init(most: Int = 8) { self.most = most }
+
+    nonisolated func take<Answer: Sendable>(_ server: URL, _ work: @Sendable () async throws -> Answer) async throws -> Answer {
+        await begin(server)
+        do {
+            try Task.checkCancellation()
+            let answer = try await work()
+            await end(server)
+            return answer
+        } catch {
+            await end(server)
+            throw error
+        }
+    }
+
+    private func begin(_ server: URL) async {
+        if taken[server, default: 0] < most {
+            taken[server, default: 0] += 1
+        } else {
+            await withCheckedContinuation { waiting[server, default: []].append($0) }
+        }
+    }
+
+    /// The turn goes straight to whoever has waited longest.
+    private func end(_ server: URL) {
+        if waiting[server]?.isEmpty == false {
+            waiting[server]!.removeFirst().resume()
+        } else {
+            taken[server]! -= 1
         }
     }
 }

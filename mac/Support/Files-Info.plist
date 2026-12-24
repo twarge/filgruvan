@@ -95,13 +95,13 @@
 		<key>NSExtensionFileProviderDocumentGroup</key>
 		<string>$(TeamIdentifierPrefix)com.twarge.filgruvan</string>
 		<key>NSExtensionFileProviderDownloadPipelineDepth</key>
-		<integer>4</integer>
+		<integer>8</integer>
 		<key>NSExtensionFileProviderSupportsEnumeration</key>
 		<true/>
 		<key>NSExtensionFileProviderSupportsFailingUploadOnConflict</key>
 		<true/>
 		<key>NSExtensionFileProviderUploadPipelineDepth</key>
-		<integer>4</integer>
+		<integer>8</integer>
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.fileprovider-nonui</string>
 		<key>NSExtensionPrincipalClass</key>
