@@ -304,6 +304,28 @@ CREATE TRIGGER IF NOT EXISTS text_dropped AFTER DELETE ON texts BEGIN
 END;
 ";
 
+/// Public links, see `model::links`. Like the pictures, they need no version of
+/// their own.
+const LINKS: &str = "
+CREATE TABLE IF NOT EXISTS links (
+    id TEXT PRIMARY KEY,
+    token BLOB NOT NULL UNIQUE,        -- SHA-256 of what is in the address
+    node TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    label TEXT NOT NULL,               -- for its maker, to tell it from others
+    salt BLOB,                         -- null without a password
+    password BLOB,                     -- PBKDF2 of it, with that salt
+    rounds INTEGER,
+    expires_at INTEGER,                -- null for never
+    created_at INTEGER NOT NULL,
+    created_by TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    opened_at INTEGER,
+    opens INTEGER NOT NULL DEFAULT 0,      -- each address counts once an hour
+    downloads INTEGER NOT NULL DEFAULT 0   -- the same, for each item
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS links_by_node ON links(node);
+CREATE INDEX IF NOT EXISTS links_by_maker ON links(created_by);
+";
+
 /// All that a search by name reads, see `model::search`. Like the pictures, it
 /// needs no version of its own.
 const NAMES: &str = "
@@ -387,6 +409,7 @@ impl Db {
                 connection.execute_batch(RECEIPTS)?;
                 connection.execute_batch(RESTORES)?;
                 connection.execute_batch(TEXTS)?;
+                connection.execute_batch(LINKS)?;
                 connection.execute_batch(NAMES)?;
                 let tx = connection.transaction()?;
                 for column in AUDIT_COLUMNS {
@@ -463,12 +486,16 @@ pub fn set_meta(db: &Connection, key: &str, value: &str) -> rusqlite::Result<()>
 /// saw since then never happened: each must list everything again, and no
 /// number from that time may pass for one that is given out from here on.
 /// Those up to here mean the same as ever.
+///
+/// Public links that were ended since the backup are there again. So all of
+/// them are switched off, until an administrator has looked.
 pub fn restored(db: &Connection) -> rusqlite::Result<()> {
     let epoch = new_id();
     set_meta(db, "epoch", &epoch)?;
     db.execute("INSERT OR REPLACE INTO restores VALUES (?1, ?2)", (seq(db)?, &epoch))?;
     let entries = "INSERT OR REPLACE INTO audit_branches SELECT coalesce(max(id), 0), ?1 FROM audit";
     db.execute(entries, [epoch])?;
+    db.execute("DELETE FROM meta WHERE key = ?1", [crate::model::links::RULES])?;
     db.execute("DELETE FROM views", ()).map(drop)
 }
 
@@ -518,15 +545,17 @@ mod tests {
         let db = Db::open(&path, Some("store")).unwrap();
         db.run_blocking(|tx| {
             set_meta(tx, "kept", "as it was")?;
-            Ok(tx.execute_batch("DROP TABLE pictures; DROP TABLE texts; DROP INDEX nodes_by_name")?)
+            Ok(tx.execute_batch("DROP TABLE pictures; DROP TABLE texts; DROP TABLE links; DROP INDEX nodes_by_name")?)
         })
         .unwrap();
         let indexed = |db: &Db| db.run_blocking(|tx| Ok(tx.prepare("SELECT id FROM nodes INDEXED BY nodes_by_name WHERE parent IS NOT NULL AND trashed_at IS NULL").is_ok())).unwrap();
         assert!(count(&db).is_err() && !indexed(&db));
+        let links = |db: &Db| db.run_blocking(|tx| Ok(tx.query_row("SELECT count(*) FROM links", (), |r| r.get::<_, i64>(0))?));
+        assert!(links(&db).is_err());
         drop(db);
         for _ in 0..2 {
             let db = Db::open(&path, None).unwrap();
-            assert!(count(&db).unwrap() == 0 && indexed(&db));
+            assert!(count(&db).unwrap() == 0 && links(&db).unwrap() == 0 && indexed(&db));
             assert_eq!(db.run_blocking(|tx| Ok(meta(tx, "kept")?)).unwrap().as_deref(), Some("as it was"));
         }
     }

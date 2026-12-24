@@ -512,10 +512,17 @@ async fn finish(
     let claims: Claims = serde_json::from_slice(&claims).map_err(|_| Error::SignedOut)?;
     let address = client.0.clone();
     if !app.provider.admits(&claims) {
+        let subject = claims.sub.clone();
         let who = claims.email.or(claims.preferred_username).unwrap_or(claims.sub);
         let refused = Entry::new(Event::SignInRefused, &By::unknown(Origin::at(&address)));
         let refused = refused.refused("not_in_group").with("who", &who).saying(who);
-        app.db.run(move |tx| refused.save(tx)).await?;
+        let refuse = move |tx: &rusqlite::Transaction| {
+            refused.save(tx)?;
+            let known = tx.query_row("SELECT id FROM users WHERE subject = ?1", [subject], |r| r.get::<_, String>(0));
+            // Nor does what they made public go on without them.
+            known.optional()?.map_or(Ok(()), |id| model::links::end_of(tx, &By::server(), &id, "not_in_group"))
+        };
+        app.db.run(refuse).await?;
         return Err(Error::Forbidden("You’re not in a group that may use Filgruvan."));
     }
     let is_admin = app.provider.is_admin(&claims);
@@ -781,7 +788,8 @@ async fn try_recheck(app: &App, session: &str) -> Result<()> {
         let (session, user) = (session.to_owned(), user.clone());
         app.db.run(move |tx| {
             let which = "id = ?1 OR (?2 AND user = ?3)";
-            end_sessions(tx, &By::server(), Event::SessionEnded, Some(reason), which, (session, whole_user, &user)).map(drop)
+            end_sessions(tx, &By::server(), Event::SessionEnded, Some(reason), which, (session, whole_user, &user))?;
+            if whole_user { model::links::end_of(tx, &By::server(), &user, reason) } else { Ok(()) }
         })
     };
     let tokens = match app.provider.token(&[("grant_type", "refresh_token"), ("refresh_token", &token)]).await {

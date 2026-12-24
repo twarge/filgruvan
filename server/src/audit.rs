@@ -93,6 +93,11 @@ events! {
         ChangeRole "change_role" "A person or group has another role in it"
         Unshare "unshare" "It is no longer shared with them"
         ShareSpace "share_space" "An administrator set the members of a shared space. Each change has its own entry too"
+        CreatePublicLink "create_public_link" "A public link to a file or folder"
+        ChangePublicLink "change_public_link" "It has another label, password, end or address"
+        EndPublicLink "end_public_link" "It was turned off for good, by someone or the server"
+        OpenPublicLink "open_public_link" "Someone who isn't signed in opened a public link"
+        PublicLinkRefused "public_link_refused" "A public link didn't open: a wrong password, or a link that doesn't work"
     }
     "people" {
         AddUser "add_user" "Someone signed in for the first time"
@@ -111,6 +116,7 @@ events! {
     "server" {
         SetLogo "set_logo" "Another logo"
         RemoveLogo "remove_logo" "The logo was removed"
+        SetPublicLinks "set_public_links" "An administrator switched public links on or off, or set what they need"
         ChangeSettings "change_settings" "The server started with other settings than the last time"
         ServerStart "server_start" "The server started"
         ServerStop "server_stop" "The server was stopped. Without this, the start after it follows a crash"
@@ -161,7 +167,7 @@ impl Who {
 pub struct Origin {
     #[serde(skip)]
     pub address: String,
-    /// `web`, `device`, `key` or `command`.
+    /// `web`, `device`, `key`, `command`, or `link` for a public one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
     /// The name of the browser or device.
@@ -469,6 +475,22 @@ impl Repeats {
         true
     }
 
+    /// Whether that was there within the hour. If so, it is counted.
+    pub fn again(&self, key: &str) -> bool {
+        self.0.lock().unwrap().get_mut(key).map(|repeated| repeated.more += 1).is_some()
+    }
+
+    /// Counts from now on what was just recorded, each kind by itself.
+    pub fn begin(&self, key: String, entry: Entry) {
+        self.0.lock().unwrap().insert(key, Repeated { since: now(), more: 0, entry });
+    }
+
+    /// If there are very many kinds, all are taken out to make room. What they
+    /// counted is to be recorded.
+    pub fn crowded(&self, most: usize) -> Vec<Entry> {
+        if self.0.lock().unwrap().len() < most { vec![] } else { self.over(true) }
+    }
+
     /// Those whose hour is over, or all. Each says how often it came again.
     fn over(&self, all: bool) -> Vec<Entry> {
         let mut known = self.0.lock().unwrap();
@@ -481,8 +503,13 @@ impl Repeats {
 
 /// Records something of which there may be many, see `Repeats`. The request
 /// was answered already, so all that can be done about a failure is to say so.
-pub async fn repeated(app: &App, mut key: String, mut entry: Entry, item: Option<String>) {
-    if !app.repeats.is_first(&mut key, &mut entry) {
+pub async fn repeated(app: &App, key: String, entry: Entry, item: Option<String>) {
+    repeated_among(app, &app.repeats, key, entry, item).await;
+}
+
+/// The same, counted among others of its sort.
+pub async fn repeated_among(app: &App, repeats: &Repeats, mut key: String, mut entry: Entry, item: Option<String>) {
+    if !repeats.is_first(&mut key, &mut entry) {
         return;
     }
     let saved = app.db.run(move |tx| {
@@ -496,7 +523,7 @@ pub async fn repeated(app: &App, mut key: String, mut entry: Entry, item: Option
     match saved.await {
         // What it is about is to be in the count too.
         Ok((key, entry)) => {
-            if let Some(repeated) = app.repeats.0.lock().unwrap().get_mut(&key) {
+            if let Some(repeated) = repeats.0.lock().unwrap().get_mut(&key) {
                 repeated.entry = entry;
             }
         }
@@ -506,7 +533,9 @@ pub async fn repeated(app: &App, mut key: String, mut entry: Entry, item: Option
 
 /// Records how often things came again: those of an hour ago, or all.
 pub async fn settle(app: &App, all: bool) {
-    let over = app.repeats.over(all);
+    let mut over = app.repeats.over(all);
+    over.extend(app.visitors.seen.over(all));
+    over.extend(app.visitors.refused.over(all));
     if over.is_empty() {
         return;
     }

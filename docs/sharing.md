@@ -158,5 +158,5 @@ The new app with an older server works as before. *Share with…* then says that
 - Someone who may change things in a shared space can share a folder there with themself by name, and so keeps it when they are taken off the space. It shows among the shares, with who did it.
 - A group from Pocket ID is only a name. If all leave it and another gets that name later, that one has its access.
 - Sharing a very large folder keeps the server busy for a moment, as moving one between spaces does.
-- No sharing with people who have never signed in, no public links, no end dates.
+- No sharing with people who have never signed in, and no end dates. [Public links](public-links.md) have both, but only to view.
 - Nobody is told by email that something was shared with them.

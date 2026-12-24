@@ -3,7 +3,8 @@
 //! the same format, so moving a store between hosts requires no conversion.
 //!
 //! The interface limits callers to AES-256-GCM with module-generated nonces,
-//! AES Key Wrap, SHA-2, ECDSA and RSA.
+//! AES Key Wrap, SHA-2, ECDSA, RSA, and PBKDF2 for the passwords of public
+//! links.
 
 #[cfg(all(target_os = "macos", not(feature = "openssl")))]
 mod apple;
@@ -101,6 +102,17 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     module::sha256(data)
 }
 
+/// What is kept of a password: PBKDF2 with HMAC-SHA-256. It takes long on
+/// purpose, so never do this in a transaction or on an async thread.
+pub fn stretch(password: &[u8], salt: &[u8; 16], rounds: u32) -> [u8; 32] {
+    module::stretch(password, salt, rounds).expect("the cryptographic module failed to derive from a password")
+}
+
+/// Whether two secrets are the same, in a time that doesn't tell where they differ.
+pub fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && std::hint::black_box(a.iter().zip(b).fold(0, |all, (a, b)| all | (a ^ b))) == 0
+}
+
 /// A new random identifier: 128 bits in hex.
 pub fn new_id() -> String {
     hex(&random::<16>())
@@ -194,6 +206,11 @@ pub fn self_test() -> Result<(), String> {
     check(hex(&plain[..16]) == "d9313225f88406e5a55909c5aff5269a", "AES-GCM")?;
     sealed[20] ^= 1;
     check(key.open(b"", &sealed).is_err(), "AES-GCM tamper")?;
+    check(
+        hex(&stretch(b"passwordPASSWORDpassword", b"saltSALTsaltSALT", 4096))
+            == "eddc0bcbfc4e6611add821731e42a000fdf5027024d43ec090a1fe501aaf370e",
+        "PBKDF2",
+    )?;
     check(random::<32>() != random::<32>(), "random generator")
 }
 
@@ -243,6 +260,17 @@ mod tests {
         assert_eq!(wrapped, ossl::wrap(&key, &inner).unwrap());
         assert_eq!(ossl::unwrap(&key, &wrapped).unwrap(), inner);
         assert_eq!(apple::sha256(b"x"), ossl::sha256(b"x"));
+        for password in ["eight ch", "with an å and more than one block of the hash, which is sixty-four bytes"] {
+            let salt = random::<16>();
+            let (a, b) = (apple::stretch(password.as_bytes(), &salt, 2000), ossl::stretch(password.as_bytes(), &salt, 2000));
+            assert_eq!(a.unwrap(), b.unwrap());
+        }
+    }
+
+    #[test]
+    fn secrets_are_compared_whole() {
+        assert!(same(b"", b"") && same(b"abc", b"abc"));
+        assert!(!same(b"abc", b"abd") && !same(b"abc", b"xbc") && !same(b"abc", b"ab"));
     }
 
     #[test]

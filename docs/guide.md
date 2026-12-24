@@ -62,6 +62,8 @@ In Finder or on the web choose **Share with…** on a folder. Select a person or
 
 Names and contents are shared. A rename by an editor affects everyone. Check Finder's warning before moving something across a sharing boundary. A recipient can leave a share on the web. If access disappears during editing, check **My Files → Recovered** and preserve any unsent copy. For nested grants and ownership see [sharing rules](sharing.md).
 
+For someone without an account, choose **Public links…** on the web, if your administrator allows it. Copy the address when it is made, as it can't be shown again, and send a password another way. Whatever you add to the folder later is public too. See [public links](public-links.md).
+
 ### Resolve competing edits
 
 When two different saves start from the same version, the first accepted save normally keeps the name. The server places the competing save beside it as a separate file. Other readers of the folder may see both.

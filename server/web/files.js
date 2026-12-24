@@ -4,6 +4,8 @@ import { api, ask, attempt, button, confirm, count, date, dialog, empty, h, icon
 import { go, render, state, toggle } from "./app.js";
 import { searchField } from "./search.js";
 import { share } from "./share.js";
+import { canPublish, linksOn, publish } from "./links.js";
+import { shown, shownAs } from "./show.js";
 
 let here = null;
 let chosen = new Map();
@@ -13,11 +15,6 @@ export const nowhere = () => { here = null; };
 export const busy = () => chosen.size > 0 || dragging !== null;
 
 export const content = (item, query = "") => `/api/items/${item.id}/content${query}`;
-const SHOWN = {
-  image: /\.(png|jpe?g|gif|webp|avif)$/i, pdf: /\.pdf$/i, video: /\.(mp4|m4v|mov|webm)$/i, audio: /\.(mp3|m4a|wav)$/i,
-  text: /\.(txt|md|log|csv|json|toml|ya?ml|xml|swift|rs|py|c|h|js|css|sh)$/i,
-};
-const shownAs = (item) => Object.keys(SHOWN).find((kind) => SHOWN[kind].test(item.name));
 /** Whether other items can be in it. */
 export const isFolder = (item) => item.kind === "folder" || item.kind === "space";
 /** Whether it has contents, and versions of them. A package has: it is a folder to a browser, but one document to a Mac. */
@@ -51,6 +48,8 @@ export async function folder(id) {
     crumbs,
     h("a", { className: "quiet", href: `/history/${id}`, title: "History", "aria-label": "History" }, icon("clock")),
     shares(item) && quiet(shares(item), "share", () => share(item)),
+    canPublish(item) && quiet("Public links…", "globe", () => publish(item)),
+    linksOn() && item.linked && h("span", { className: "tag" }, "Public link"),
     // At the top there is no list that it could be renamed in.
     syncsKept() && quiet(keeping(isKept(item)), "mac", () => keep(item)),
     syncsKept() && isKept(item) && h("span", { className: "tag" }, "Kept on your Macs"),
@@ -98,6 +97,7 @@ function row(item, onselect) {
     ondragend: () => { dragging = null; } },
     h("td", { className: "check" }, box),
     h("td", {}, h("div", { className: "name" }, glyph(item), named(item, editor), item.is_share && h("span", { className: "tag" }, "Shared"),
+      linksOn() && item.linked && h("span", { className: "tag" }, "Public link"),
       syncsKept() && item.keep !== undefined && h("span", { className: "tag" }, item.keep ? "Kept on your Macs" : "Not kept"))),
     h("td", { className: "w-date soft" }, date(item.modified)),
     h("td", { className: "w-size end soft num" }, isFile(item) ? size(item.size) : "—"),
@@ -127,6 +127,7 @@ const actions = (at, item) => menu(at, [
   isFile(item) && ["Download", "download", () => download(item)],
   isFolder(item) && ["Browse history", "clock", () => go(`/history/${item.id}`)],
   shares(item) && [shares(item), "share", () => share(item)],
+  canPublish(item) && ["Public links…", "globe", () => publish(item)],
   ["Copy link", "link", () => copyLink(item)],
   item.kind !== "link" && syncsKept() && [keeping(isKept(item)), "mac", () => keep(item)],
   item.role === "editor" && ["Rename…", "pencil", () => rename(item)],
@@ -254,10 +255,7 @@ async function move(items) {
 function view(item, query = "") {
   const small = !query && item.picture && h("div", { className: "preview" }, picture(item));
   if (item.kind === "package") return [small, h("p", { className: "soft" }, "A Mac opens this as one document. It downloads as a .zip file.")].filter(Boolean);
-  const kind = shownAs(item), address = content(item, `?inline=1${query && `&${query}`}`);
-  const node = { image: () => h("img", { src: address, alt: item.name }), video: () => h("video", { src: address, controls: true }),
-    audio: () => h("audio", { src: address, controls: true }), pdf: () => h("iframe", { src: address, title: item.name }),
-    text: () => item.size < 1_000_000 && textOf(address) }[kind]?.();
+  const node = shown(item, content(item, `?inline=1${query && `&${query}`}`));
   return node ? h("div", { className: "preview" }, node) : small;
 }
 
@@ -331,15 +329,6 @@ function timeline(item, page, restore) {
   };
   add(page);
   return list;
-}
-
-function textOf(address) {
-  const node = h("pre", { tabIndex: 0 });
-  attempt(async () => {
-    const answer = await fetch(address);
-    node.textContent = answer.ok ? await answer.text() : "This file couldn’t be read.";
-  });
-  return node;
 }
 
 // MARK: Dropping and uploading

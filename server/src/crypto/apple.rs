@@ -68,6 +68,10 @@ unsafe extern "C" {
     fn CC_SHA384_Init(c: *mut Sha384Context) -> c_int;
     fn CC_SHA384_Update(c: *mut Sha384Context, data: *const u8, len: u32) -> c_int;
     fn CC_SHA384_Final(md: *mut u8, c: *mut Sha384Context) -> c_int;
+    fn CCKeyDerivationPBKDF(
+        algorithm: u32, password: *const u8, password_len: usize, salt: *const u8, salt_len: usize, prf: u32,
+        rounds: u32, key: *mut u8, key_len: usize,
+    ) -> i32;
     fn CCHmac(algorithm: u32, key: *const u8, key_len: usize, data: *const u8, len: usize, mac: *mut u8);
 }
 
@@ -83,6 +87,20 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut context = Sha256::new();
     context.add(data);
     context.end()
+}
+
+/// PBKDF2 with HMAC-SHA-256.
+pub fn stretch(password: &[u8], salt: &[u8; 16], rounds: u32) -> Result<[u8; 32], Refused> {
+    const PBKDF2: u32 = 2;
+    const HMAC_SHA256: u32 = 3;
+    let mut out = [0; 32];
+    ok(unsafe {
+        CCKeyDerivationPBKDF(
+            PBKDF2, password.as_ptr(), password.len(), salt.as_ptr(), salt.len(), HMAC_SHA256, rounds,
+            out.as_mut_ptr(), out.len(),
+        )
+    })?;
+    Ok(out)
 }
 
 pub fn seal(key: &[u8; 32], aad: &[u8], plain: &[u8], out: &mut [u8]) -> Result<(), Refused> {

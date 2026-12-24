@@ -13,5 +13,6 @@ pub mod model;
 pub mod reader;
 pub mod serve;
 pub mod store;
+pub mod visitors;
 pub mod words;
 pub mod zip;

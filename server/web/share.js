@@ -2,6 +2,7 @@
 
 import { api, attempt, button, confirm, dialog, h, icon, quiet, toast } from "./ui.js";
 import { go, loadSpaces, render } from "./app.js";
+import { canPublish, publish } from "./links.js";
 
 const ROLES = [["viewer", "Can view"], ["editor", "Can edit"]];
 const can = (role) => ROLES.find(([r]) => r === role)[1];
@@ -57,7 +58,7 @@ function editor(item, path, sharing, close) {
   return h("div", { className: "body" }, h("h2", {}, `Share “${item.name}”`),
     h("div", {}, h("div", { className: "row" }, field, roles(role, "What they can do", (value) => { role = value; })), found),
     list, h("p", { className: "soft" }, "This covers everything in the folder. Whoever can edit can also rename it, but not move, delete or share it."),
-    h("div", { className: "buttons" }, button("Done", () => close(), { kind: "main" })));
+    h("div", { className: "buttons" }, canPublish(item) && button("Public links…", () => publish(item), { icon: "globe" }), button("Done", () => close(), { kind: "main" })));
 }
 
 /** For someone it is shared with. */

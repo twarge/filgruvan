@@ -85,7 +85,7 @@ type, is an error: otherwise an auditor would take what comes back for all there
 |---|---|
 | `id` | Never given to another entry, also not after a backup was restored |
 | `actor` | `user`, `program` with a key, `server` by itself or on a command at its machine, or `unknown` for someone who isn't signed in |
-| `from` | `via` is `web`, `device`, `key` or `command`. `session` is the one in the list of devices and opens nothing. `request` is the same for all that one request did |
+| `from` | `via` is `web`, `device`, `key`, `command`, or `link` for someone with a [public link](public-links.md). `session` is the one in the list of devices and opens nothing. `request` is the same for all that one request did |
 | `item` | As it was called and where it was right after the change. For deletions, right before |
 | `participants` | Those it was done to: `user`, `group` for one from Pocket ID, `local` for one made here |
 | `details` | Depends on the type. `was` is what it was before |
@@ -154,6 +154,11 @@ instead, from the time of the last entry you have, and note that some may be mis
 | `change_role` | `sharing` | Another role | `role`, `was` |
 | `unshare` | `sharing` | Not shared with them any more, also because they or the group were removed | |
 | `share_space` | `sharing` | An administrator set who is in a shared space. Each change has an entry too | `was`, `now` |
+| `create_public_link` | `sharing` | Someone made a [public link](public-links.md) | `link`, `label`, `password` (whether it has one), `expires` |
+| `change_public_link` | `sharing` | Its maker changed it. An `address` that is `new` means the old one stopped working | `link`, and what changed |
+| `end_public_link` | `sharing` | It was turned off, or the server ended it. The `reason` then says why: `item_deleted`, `person_removed`, `not_in_group` or `expired` | `link`, `opens`, `downloads` |
+| `open_public_link` | `sharing` | Someone who isn't signed in opened it | `link` |
+| `public_link_refused` | `sharing` | It didn't open. The `reason` is `wrong_password`, `too_many_passwords`, `unknown_link`, `expired`, `in_trash`, `maker_may_not_share` or `switched_off` | `link`, if there is one |
 | `add_user` | `people` | Someone signed in for the first time | `name`, `email`, `groups`, `is_admin` |
 | `change_user` | `people` | Pocket ID says something else about them | What changed, each with `was` and `now` |
 | `delete_user` | `people` | An administrator removed someone and their files | `email`, `groups`, `local_groups`, `is_admin`, `space`, `items` |
@@ -166,6 +171,7 @@ instead, from the time of the last entry you have, and note that some may be mis
 | `delete_space` | `spaces` | Deleted with all that was in it | `items` |
 | `set_logo` | `server` | Another logo | |
 | `remove_logo` | `server` | The logo was removed | |
+| `set_public_links` | `server` | An administrator switched public links on or off, or set what they need | `was`, `now` |
 | `change_settings` | `server` | The server started with other settings than the last time | Each with `was` and `now` |
 | `server_start` | `server` | The server started | `version`, `fips`, `settings` |
 | `server_stop` | `server` | It was stopped. Without this before the next start, it crashed or lost power | |
@@ -196,13 +202,17 @@ forgotten. Any of them can also lead to `access_refused`.
 | `/api/items/{id}/versions/{version}/restore` | `restore_version` |
 | `/api/items/{id}/keep`, `/api/keeps` | `keep` |
 | `/api/items/{id}/sharing` | `share`, `change_role`, `unshare`. Looking isn't |
+| `/api/items/{id}/public-links`, `/api/public-links/{id}` | `create_public_link`, `change_public_link`, `end_public_link`. Looking isn't |
+| `/api/public/{token}`, `/api/public/{token}/items/{id}` | `open_public_link`, once an hour for each address, or `public_link_refused` |
+| `/api/public/{token}/password` | `public_link_refused`, if it is the wrong one |
+| `/api/public/{token}/items/{id}/content`, `/api/public/{token}/items/{id}/zip` | `download` or `preview`, once an hour for each address and item, or `public_link_refused` |
 | `/api/folders`, `/api/links` | `create_folder`, `create_link` |
 | `/api/uploads/{id}/commit`, `/api/packages` | `upload`, `save`, `conflict_copy`, and `restore` or `trash` if it does that too |
 | `/api/trash` | `empty_trash`, `delete`. Looking isn't |
 | `/api/deletions` | `undo_deletions`, `restore`. Looking isn't |
 | `/api/history/{id}/restore` | `restore_past`, and what it did |
 | `/api/uploads`, `/api/uploads/small`, `/api/uploads/known`, `/api/uploads/{id}`, `/api/uploads/{id}/parts/{part}`, `/api/uploads/{id}/finish` | Not until they become a file |
-| `/api/spaces`, `/api/items/{id}/children`, `/api/items/{id}/timeline`, `/api/items/{id}/versions`, `/api/history/{id}`, `/api/history/{id}/moments`, `/api/changes`, `/api/events`, `/api/people`, `/api/me`, `/api/sessions`, `/api/logo/{theme}` | Looking isn't |
+| `/api/spaces`, `/api/items/{id}/children`, `/api/items/{id}/timeline`, `/api/items/{id}/versions`, `/api/history/{id}`, `/api/history/{id}/moments`, `/api/changes`, `/api/events`, `/api/people`, `/api/me`, `/api/sessions`, `/api/logo/{theme}`, `/api/public-links`, `/s/{token}` | Looking isn't |
 | `/api/search`, `/api/search/text` | Not |
 | `/api/admin/backup` | `back_up` |
 | `/api/admin/users/{id}` | `delete_user`, `end_session`, `unshare` |
@@ -210,6 +220,7 @@ forgotten. Any of them can also lead to `access_refused`.
 | `/api/admin/shares/{folder}` | `unshare` |
 | `/api/admin/groups`, `/api/admin/groups/{id}` | `create_group`, `change_group`, `delete_group`, `unshare` |
 | `/api/admin/logo/{theme}` | `set_logo`, `remove_logo` |
+| `/api/admin/public-links`, `/api/admin/public-links/{id}`, `/api/admin/public-links/rules` | `end_public_link`, `set_public_links`. Looking isn't |
 | `/api/admin/overview`, `/api/admin/users`, `/api/admin/shares`, `/api/admin/sessions` | Looking isn't |
 | `/api/audit/events`, `/api/audit/types` | `read_log` |
 | `/api/audit/keys`, `/api/audit/keys/{id}` | `create_key`, `delete_key` |

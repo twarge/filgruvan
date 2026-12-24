@@ -2,6 +2,8 @@
 
 #[path = "support/idp.rs"]
 mod idp;
+#[path = "support/links.rs"]
+mod links;
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD as B64};
 use bytes::Bytes;
@@ -1031,6 +1033,9 @@ async fn each_route_asks_who_may() {
         ("GET", "/api/items/{id}/timeline", file.clone(), none(), VIEW),
         ("GET", "/api/items/{id}/versions", file.clone(), none(), VIEW),
         ("GET", "/api/items/{id}/sharing", plans.clone(), none(), VIEW),
+        ("GET", "/api/items/{id}/public-links", plans.clone(), none(), OWN),
+        ("POST", "/api/items/{id}/public-links", plans.clone(), none(), OWN),
+        ("POST", "/api/items/{id}/public-links", file.clone(), none(), OWN),
         ("PUT", "/api/items/{id}/keep", plans.clone(), json!({ "keep": true }), VIEW),
         ("PUT", "/api/items/{id}/keep", private.clone(), json!({ "keep": true }), [404; 4]),
         ("GET", "/api/history/{id}", format!("{plans}?at={now}"), none(), VIEW),
@@ -1141,14 +1146,16 @@ async fn each_route_asks_who_may() {
     assert!(!String::from_utf8_lossy(&editor.get("/api/sessions").await.body).contains(&session));
     assert_eq!(editor.call("DELETE", &format!("/api/sessions/{session}"), none()).await.status, 404);
     covered.insert("/api/sessions/{id}".into());
+    // The link that this makes goes with its item. `links` has what it opens.
+    covered.extend(["/api/public-links", "/api/public-links/{id}"].map(str::to_owned));
     // Anyone signed in sees the logo: `a_logo_of_ones_own`.
     covered.insert("/api/logo/{theme}".into());
     // `events_arrive_when_something_visible_changes` has this one, and
     // `the_audit_log_is_for_auditors` those of the log.
     covered.extend(["/api/events", "/api/{*unknown}"].map(str::to_owned));
     let all = [include_str!("../src/api/mod.rs"), include_str!("../src/api/files.rs"), include_str!("../src/api/sharing.rs"),
-        include_str!("../src/api/keeping.rs"), include_str!("../src/api/logo.rs"), include_str!("../src/api/texts.rs")];
-    let all = routes(&all).into_iter().filter(|route| !route.starts_with("/api/admin/")).collect::<std::collections::BTreeSet<_>>();
+        include_str!("../src/api/keeping.rs"), include_str!("../src/api/logo.rs"), include_str!("../src/api/texts.rs"), include_str!("../src/api/links.rs")];
+    let all = routes(&all).into_iter().filter(|route| !route.starts_with("/api/admin/") && !route.starts_with("/api/public/") && route != "/s/{token}").collect::<std::collections::BTreeSet<_>>();
     assert_eq!(all.difference(&covered).collect::<Vec<_>>(), Vec::<&String>::new(), "routes without a check here");
 }
 

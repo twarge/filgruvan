@@ -34,6 +34,30 @@ struct Shares: Decodable, Sendable {
     let inherited: [Grant]
 }
 
+/// An address that shows an item to anyone who has it, without an account.
+struct PublicLink: Decodable, Sendable, Identifiable {
+    enum State: String, Decodable, Sendable { case works, expired, inTrash = "in_trash", resting, switchedOff = "switched_off" }
+    let id: String, label: String, byName: String, password: Bool, state: State
+    /// Milliseconds since 1970.
+    let expires: Int64?
+    /// The folder above that it is for, if it isn't for this one.
+    let through: String?
+
+    var name: String { label.isEmpty ? "Public link" : label }
+    var more: String {
+        let end = expires.map { Date(timeIntervalSince1970: Double($0) / 1000).formatted(date: .abbreviated, time: .omitted) }
+        let words = [through.map { "for all of “\($0)”" }, password ? "with a password" : "no password", end.map { "until \($0)" }]
+        return state == .works ? words.compactMap(\.self).joined(separator: ", ") : state == .expired ? "expired" : "not working now"
+    }
+}
+
+struct PublicLinks: Decodable, Sendable {
+    /// What administrators allow.
+    struct Rules: Decodable, Sendable { let on: Bool, password: Bool, days: Int? }
+    let links: [PublicLink]
+    let rules: Rules
+}
+
 /// The folder in the sharing window. Each change counts at once.
 @MainActor @Observable
 final class Sharing {
@@ -43,6 +67,10 @@ final class Sharing {
     /// Those that fit `text` and don't have access yet. None before asking.
     private(set) var found: [Person]?
     private(set) var hasLeft = false
+    /// None if this person can't make any, or there are none on this server.
+    private(set) var links: PublicLinks?
+    /// Of the link just made. The server can't tell it again.
+    private(set) var address: URL?
     private(set) var problem: String?
     var text = ""
     var role = Item.Role.viewer
@@ -57,6 +85,34 @@ final class Sharing {
                 throw Problem(status: 0, code: "old", message: "This server can’t share folders yet. It needs a newer version of Filgruvan.")
             }
             shares = try await server.call("GET", "/api/items/\(id)/sharing", as: Shares.self)
+            if folder.canLink == true { try await lookForLinks() }
+        }
+    }
+
+    private func lookForLinks() async throws {
+        guard let folder else { return }
+        let now = try await server.call("GET", "/api/items/\(folder.id)/public-links", as: PublicLinks.self)
+        links = now.rules.on ? now : nil
+    }
+
+    /// Makes a public link that works to the end of a day, if one is given.
+    func publish(password: String?, until day: Date?) async {
+        struct Wish: Encodable { let password: String?, expires: Int64? }
+        struct Made: Decodable { let address: URL }
+        guard let folder else { return }
+        let end = day.flatMap { Calendar.current.dateInterval(of: .day, for: $0)?.end }
+        await work {
+            let wish = Wish(password: password, expires: end.map { Int64($0.timeIntervalSince1970 * 1000) - 1 })
+            address = try await server.call("POST", "/api/items/\(folder.id)/public-links", body: wish, as: Made.self).address
+            try await lookForLinks()
+        }
+    }
+
+    func turnOff(_ link: PublicLink) async {
+        await work {
+            try await server.call("DELETE", "/api/public-links/\(link.id)")
+            address = nil
+            try await lookForLinks()
         }
     }
 

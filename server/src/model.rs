@@ -29,6 +29,7 @@ use unicode_normalization::UnicodeNormalization;
 
 pub mod history;
 pub mod keeping;
+pub mod links;
 pub mod package;
 pub mod sharing;
 pub mod texts;
@@ -106,6 +107,12 @@ pub struct Item {
     pub owner: Option<String>,
     /// A folder that this person may share with others.
     pub can_share: bool,
+    /// They may make public links to it, if the server lets anyone.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_link: bool,
+    /// It has a public link, as those are told who could make one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub linked: bool,
     /// A shared folder that this person can't move or delete, as they can't
     /// change the folder it is in.
     pub fixed: bool,
@@ -397,6 +404,8 @@ impl Access {
         Ok(Some(Item {
             space: self.tops[&zone].clone(),
             can_share: kind == Kind::Folder && trashed.is_none() && self.may_share(&zone),
+            can_link: matches!(kind, Kind::Folder | Kind::File | Kind::Package) && trashed.is_none() && self.may_share(&zone),
+            linked: trashed.is_none() && self.may_share(&zone) && row.get("linked")?,
             kind,
             parent,
             name: root.name.map_or_else(|| row.get("name"), Ok)?,
@@ -432,7 +441,8 @@ impl Access {
 }
 
 const ITEM: &str = "SELECT n.*, coalesce(v.size, 0) AS size, o.hash AS hash, f.hash AS fork_hash,
-                    EXISTS (SELECT 1 FROM pictures p WHERE p.contents = v.object) AS picture FROM nodes n
+                    EXISTS (SELECT 1 FROM pictures p WHERE p.contents = v.object) AS picture,
+                    EXISTS (SELECT 1 FROM links l WHERE l.node = n.id) AS linked FROM nodes n
                     LEFT JOIN versions v ON v.id = n.version LEFT JOIN objects o ON o.id = v.object
                     LEFT JOIN objects f ON f.id = v.fork ";
 
@@ -1334,6 +1344,7 @@ pub fn delete(
         leave_trash(db, id, &zone_around(db, &old)?, Some(&access.user.id))?;
     }
     log_deletion(db, &access.by, id)?.save(db)?;
+    links::end_in(db, &access.by, id)?;
     delete_tree(db, id)?;
     Ok((old, Deleted::ForGood))
 }
@@ -2011,6 +2022,7 @@ pub fn empty_old_trash(db: &Connection, before: i64) -> Result<usize> {
         // One may have been inside another, and gone with it.
         if db.prepare_cached("SELECT 1 FROM nodes WHERE id = ?1")?.exists([id])? {
             log_deletion(db, &By::server(), id)?.because("trash_days").save(db)?;
+            links::end_in(db, &By::server(), id)?;
         }
         delete_tree(db, id)?;
     }

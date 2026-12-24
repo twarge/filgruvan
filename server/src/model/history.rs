@@ -88,7 +88,7 @@ fn path_then(db: &Connection, access: &Access, folder: &Item, at: i64) -> Result
 fn contents_of(db: &Connection, access: &Access, folder: &Item, at: i64) -> Result<Vec<Past>> {
     let folder_gone = is_gone(db, &folder.id)?;
     let mut query = db.prepare_cached(&format!(
-        "SELECT n.*, 0 AS size, NULL AS hash, NULL AS fork_hash, 0 AS picture, p.name AS old_name, v.id AS old_version,
+        "SELECT n.*, 0 AS size, NULL AS hash, NULL AS fork_hash, 0 AS picture, 0 AS linked, p.name AS old_name, v.id AS old_version,
                 coalesce(v.size, 0) AS old_size, v.created_at AS old_modified,
                 n.version AS version_now
          FROM places p JOIN nodes n ON n.id = p.node
