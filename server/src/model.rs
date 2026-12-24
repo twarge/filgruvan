@@ -13,6 +13,7 @@
 //! one cursor.
 
 use crate::{
+    audit::{self, By, Entry, Event, Origin},
     crypto::{hex, new_id, sha256},
     db::{self, meta, next_seq, now},
     error::{Error, Result},
@@ -20,7 +21,10 @@ use crate::{
 use caseless::Caseless;
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params, params_from_iter};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+};
 use unicode_normalization::UnicodeNormalization;
 
 pub mod history;
@@ -203,6 +207,10 @@ pub struct Access {
     restores: Vec<(i64, String)>,
     /// Stands for `zones` in a cursor.
     stamp: String,
+    /// Who asks and from where, for the audit log.
+    by: By,
+    /// The last item that is there but was kept from them, for the same.
+    kept_from: RefCell<Option<String>>,
 }
 
 /// A zone as the database has it.
@@ -256,6 +264,8 @@ impl Access {
             keeps: keeping::choices(db, user)?,
             restores: restores(db)?,
             stamp: String::new(),
+            by: By::user(&user.id, &user.name, Origin::default()),
+            kept_from: RefCell::default(),
         };
         let mut done = BTreeSet::new();
         for id in zones.keys() {
@@ -274,6 +284,20 @@ impl Access {
         let text = meta(db, "epoch")?.unwrap_or_default() + &serde_json::to_string(&access.zones).unwrap();
         access.stamp = hex(&sha256(text.as_bytes())[..6]);
         Ok(access)
+    }
+
+    /// The same, for a request from there.
+    pub fn from(mut self, from: Origin) -> Self {
+        self.by.from = from;
+        self
+    }
+
+    pub fn by(&self) -> &By {
+        &self.by
+    }
+
+    pub fn kept_from(&self) -> Option<String> {
+        self.kept_from.borrow().clone()
     }
 
     /// Adds a zone if it can be seen. The one above it has had its turn.
@@ -419,12 +443,16 @@ fn shown(access: &Access, row: &Row) -> rusqlite::Result<Option<Item>> {
 /// One item this person can see. Anything else doesn't exist, as far as the
 /// answer tells.
 pub fn item(db: &Connection, access: &Access, id: &str) -> Result<Item> {
-    db.prepare_cached(&format!("{ITEM} WHERE n.id = ?1"))?.query_row([id], |r| access.item(r))?.ok_or(Error::NotFound)
+    db.prepare_cached(&format!("{ITEM} WHERE n.id = ?1"))?.query_row([id], |r| access.item(r))?.ok_or_else(|| {
+        access.kept_from.replace(Some(id.to_owned()));
+        Error::NotFound
+    })
 }
 
 fn editable(db: &Connection, access: &Access, id: &str) -> Result<Item> {
     let item = item(db, access, id)?;
     if item.role < Role::Editor {
+        access.kept_from.replace(Some(item.id));
         return Err(Error::Forbidden("You can view this, but not change it."));
     }
     Ok(item)
@@ -988,6 +1016,7 @@ pub fn create_folder(db: &Connection, access: &Access, parent: &str, name: &str,
         return Err(Error::NameTaken(taken.into()));
     }
     let id = insert(db, &parent, &name, Kind::Folder, false, details)?;
+    Entry::new(Event::CreateFolder, &access.by).item(db, &id)?.save(db)?;
     item(db, access, &id)
 }
 
@@ -1009,6 +1038,7 @@ pub fn create_link(
     }
     let id = insert(db, &parent, &name, Kind::Link, false, details)?;
     db.execute("UPDATE nodes SET target = ?2 WHERE id = ?1", (&id, clean_target(target)?))?;
+    Entry::new(Event::CreateLink, &access.by).item(db, &id)?.save(db)?;
     item(db, access, &id)
 }
 
@@ -1105,6 +1135,7 @@ pub fn update(db: &Connection, access: &Access, id: &str, patch: &Patch) -> Resu
             Err(e) => return Err(e),
         }
     }
+    let path_was = audit::path(db, id)?;
     move_into(db, id, &parent)?;
     db.execute(
         "UPDATE nodes SET parent = ?2, name = ?3, name_key = ?4, executable = ?5, created_at = ?6, modified_at = ?7,
@@ -1128,14 +1159,34 @@ pub fn update(db: &Connection, access: &Access, id: &str, patch: &Patch) -> Resu
     )?;
     note_details(db, id)?;
     let user = &access.user.id;
+    let log = |event| Entry::new(event, &access.by).item(db, id);
     if restoring {
         note(db, id, user, "back", None)?;
+        log(Event::Restore)?.save(db)?;
     }
     if parent.folder != *was_in {
         note(db, id, user, "moved", Some(was_in))?;
+        // In another zone, other people see it.
+        log(Event::Move)?.with("was_in", was_in).with("now_in", &parent.folder).with("path_was", &path_was)
+            .with("other_access", around != parent.zone).save(db)?;
     }
     if name != was {
         note(db, id, user, "renamed", Some(&was))?;
+        log(Event::Rename)?.with("was", &was).with("name", &name).saying(format!("{was} to {name}")).save(db)?;
+    }
+    if target.is_some_and(|target| old.target.as_deref() != Some(target)) {
+        log(Event::ChangeLink)?.with("was", &old.target).with("target", target).save(db)?;
+    }
+    let details = &patch.details;
+    let changed = [
+        ("executable", patch.executable.is_some_and(|now| now != old.executable)),
+        ("created", details.created.is_some_and(|now| now != old.created)),
+        ("modified", details.modified.is_some_and(|now| now != old.modified)),
+        ("attributes", details.attributes.is_some() && details.attributes != old.attributes),
+    ];
+    let changed: Vec<_> = changed.into_iter().filter_map(|(what, changed)| changed.then_some(what)).collect();
+    if !changed.is_empty() {
+        log(Event::ChangeDetails)?.with("changed", changed).save(db)?;
     }
     if trash {
         return put_in_trash(db, access, id, false);
@@ -1150,6 +1201,9 @@ fn put_in_trash(db: &Connection, access: &Access, id: &str, quietly: bool) -> Re
         (id, now(), &access.user.id, quietly, next_seq(db)?),
     )?;
     note(db, id, &access.user.id, "trashed", None)?;
+    let entry = Entry::new(Event::Trash, &access.by).item(db, id)?.with("items", subtree(db, id)?.len());
+    // A Mac said to delete it at once. Only the web shows it from here on.
+    if quietly { entry.with("at_once", true).save(db)? } else { entry.save(db)? }
     item(db, access, id)
 }
 
@@ -1279,6 +1333,7 @@ pub fn delete(
         // It is still theirs to put back.
         leave_trash(db, id, &zone_around(db, &old)?, Some(&access.user.id))?;
     }
+    log_deletion(db, &access.by, id)?.save(db)?;
     delete_tree(db, id)?;
     Ok((old, Deleted::ForGood))
 }
@@ -1326,6 +1381,11 @@ fn leave_above(db: &Connection, id: &str, folder: &str, zone: &str) -> Result<()
     move_into(db, id, &Place { folder: to.clone(), zone: zone.into(), space })?;
     db.execute("UPDATE nodes SET parent = ?2, meta_rev = ?3, seq = ?3 WHERE id = ?1", (id, to, next_seq(db)?))?;
     Ok(())
+}
+
+/// To be saved before `delete_tree`, while it is known what is there.
+fn log_deletion(db: &Connection, by: &By, id: &str) -> Result<Entry> {
+    Ok(Entry::new(Event::Delete, by).item(db, id)?.with("items", subtree(db, id)?.len()))
 }
 
 fn delete_tree(db: &Connection, id: &str) -> Result<()> {
@@ -1581,7 +1641,7 @@ pub fn commit(
                 // In this order the old version keeps its own details, and a
                 // move to another space counts the new contents.
                 if !same {
-                    put_version(db, &existing.id, contents, user, commit.details.modified, Source::Save)?;
+                    put_version(db, access, &existing.id, contents, user, commit.details.modified, Source::Save)?;
                     prune_versions(db, &existing.id, keep)?;
                 }
                 work.settle(&existing)?;
@@ -1671,7 +1731,7 @@ impl Saving<'_> {
         check_quota(db, &parent.home, size)?;
         let name = free_name(db, &parent.id, name)?;
         let id = insert(db, parent, &name, self.contents.kind(), executable.unwrap_or(false), details)?;
-        put_version(db, &id, self.contents, self.user, details.modified, source)?;
+        put_version(db, access, &id, self.contents, self.user, details.modified, source)?;
         item(db, access, &id)
     }
 
@@ -1744,7 +1804,7 @@ fn living_folder(db: &Connection, access: &Access, item: &Item) -> Result<String
 
 /// Gives a file or package new contents, which are then its current version.
 fn put_version(
-    db: &Connection, node: &str, contents: &Contents, user: &User, modified: Option<i64>, source: Source,
+    db: &Connection, access: &Access, node: &str, contents: &Contents, user: &User, modified: Option<i64>, source: Source,
 ) -> Result<()> {
     let (version, now, rev) = (new_id(), now(), next_seq(db)?);
     let line = timeline::note_contents(db, node, &user.id, now, source, contents.size, modified)?;
@@ -1765,6 +1825,21 @@ fn put_version(
         "UPDATE nodes SET version = ?2, content_rev = ?3, seq = ?3, modified_at = ?4 WHERE id = ?1",
         (node, &version, rev, modified.unwrap_or(now)),
     )?;
+    let (event, of, then) = match source {
+        Source::New => (Event::Upload, None, None),
+        Source::Save => (Event::Save, None, None),
+        Source::Conflict(of) => (Event::ConflictCopy, Some(of), None),
+        Source::Copy(of) => (Event::Copy, Some(of), None),
+        Source::Old(then) => (Event::RestoreVersion, None, Some(then)),
+    };
+    let mut entry = Entry::new(event, &access.by).item(db, node)?.with("version", &version).with("size", contents.size);
+    if let Some(of) = of {
+        entry = entry.with("of", of);
+    }
+    if let Some(then) = then {
+        entry = entry.with("saved_at", then);
+    }
+    entry.save(db)?;
     note_details(db, node)
 }
 
@@ -1857,7 +1932,7 @@ pub fn restore_version(
         let query = "UPDATE nodes SET executable = ?2, attributes = ?3, meta_rev = ?4 WHERE id = ?1";
         db.execute(query, (id, executable, attributes, next_seq(db)?))?;
     }
-    put_version(db, id, &contents, user, None, Source::Old(then))?;
+    put_version(db, access, id, &contents, user, None, Source::Old(then))?;
     prune_versions(db, id, keep)?;
     item(db, access, id)
 }
@@ -1934,6 +2009,9 @@ pub fn empty_old_trash(db: &Connection, before: i64) -> Result<usize> {
     let old: Vec<String> = query.query_map([before], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     for id in &old {
         // One may have been inside another, and gone with it.
+        if db.prepare_cached("SELECT 1 FROM nodes WHERE id = ?1")?.exists([id])? {
+            log_deletion(db, &By::server(), id)?.because("trash_days").save(db)?;
+        }
         delete_tree(db, id)?;
     }
     Ok(old.len())

@@ -217,6 +217,8 @@ dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; flex-wrap:
 .door h1 { font-size: 26px; }
 .door .button { min-height: 40px; padding: 0 20px; margin-top: 6px; }
 .door .note { text-align: left; }
+.key { font: 13px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; user-select: all; }
+.entry { margin: 0; max-height: 60vh; overflow: auto; font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .code { margin: 6px 0; font: 600 26px/1.4 ui-monospace, monospace; letter-spacing: .04em; user-select: all; }
 
 /* Buttons go below, so that the search stays where it is when they leave. */

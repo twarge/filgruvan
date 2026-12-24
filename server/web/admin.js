@@ -2,7 +2,7 @@
 
 import { api, attempt, button, confirm, count, date, dialog, empty, h, icon, menu, meter, quiet, size, toast } from "./ui.js";
 import { glyph, keep, syncsKept } from "./files.js";
-import { loadSpaces, logoAddress, render, state, toggle } from "./app.js";
+import { go, loadSpaces, logoAddress, render, state, toggle } from "./app.js";
 import { face, roles, sort } from "./share.js";
 
 const GB = 1e9;
@@ -243,26 +243,95 @@ const keptTable = (kept) => h("table", {},
       h("td", { className: "w-size end soft num" }, size(item.bytes)), h("td", { className: "act" }, quiet(`Stop keeping ${item.name}`, "close", () => keep(item, false))));
   })));
 
+/** What the audit log's names for things are here. See docs/audit.md. */
 const DONE = {
-  share: "Shared", unshare: "Ended a share", create_group: "Made a group", change_group: "Changed a group", delete_group: "Deleted a group",
-  sign_in: "Signed in", sign_out: "Signed out", sign_in_refused: "Was refused", session_ended: "Session ended", end_session: "Signed out a device",
-  download: "Downloaded", trash: "Moved to trash", restore: "Put back", delete: "Deleted for good", empty_trash: "Emptied the trash", restore_version: "Restored a version", restore_past: "Restored from history",
-  create_space: "Made a space", rename_space: "Renamed a space", share_space: "Changed sharing", set_quota: "Changed a limit", delete_space: "Deleted a space", delete_user: "Removed a person", back_up: "Backed up", set_logo: "Changed the logo", remove_logo: "Removed a logo",
+  sign_in: "Signed in", sign_out: "Signed out", sign_in_refused: "Is in no group for this", sign_in_failed: "Sign-in failed", end_session: "Signed out a device", session_ended: "Session ended",
+  access_refused: "Was refused",
+  upload: "Added", save: "Saved", conflict_copy: "Saved a copy beside it", copy: "Restored as a copy", create_folder: "Made a folder", create_link: "Made a link", change_link: "Changed a link",
+  rename: "Renamed", move: "Moved", change_details: "Changed dates or tags", add_picture: "Added a small picture", download: "Downloaded", preview: "Looked at", trash: "Moved to trash", restore: "Put back",
+  delete: "Deleted for good", empty_trash: "Emptied the trash", undo_deletions: "Took back deletions", restore_version: "Restored a version", restore_past: "Restored from history", keep: "Chose what to keep",
+  share: "Shared", change_role: "Changed a role", unshare: "Ended a share", share_space: "Changed sharing",
+  add_user: "Is new here", change_user: "Changed in Pocket ID", delete_user: "Removed a person", create_group: "Made a group", change_group: "Changed a group", delete_group: "Deleted a group",
+  create_space: "Made a space", rename_space: "Renamed a space", set_quota: "Changed a limit", delete_space: "Deleted a space",
+  set_logo: "Changed the logo", remove_logo: "Removed a logo", change_settings: "Changed settings", server_start: "Server started", server_stop: "Server stopped", back_up: "Backed up",
+  restore_backup: "Restored a backup", rotate_key: "Replaced the master key", erase: "Erased from the NAS",
+  read_log: "Read this log", create_key: "Made a key for it", delete_key: "Deleted a key for it",
+};
+const KINDS = [["", "Everything"], ["sign_ins", "Signing in"], ["access", "Refused requests"], ["files", "Files"], ["sharing", "Sharing"], ["people", "People and groups"], ["spaces", "Shared spaces"], ["server", "Server"], ["log", "This log"]];
+const RESULTS = [["", "Any result"], ["refused", "Refused"], ["failed", "Failed"]];
+const looking = { category: "", result: "" };
+
+/** Short enough for its column. */
+const when = (ms) => {
+  const at = new Date(ms), year = at.getFullYear() === new Date().getFullYear() ? undefined : "2-digit";
+  return h("time", { title: at.toLocaleString(undefined, { dateStyle: "long", timeStyle: "medium" }) }, at.toLocaleString(undefined, { year, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }));
 };
 
+/** All that is known of an entry, as programs get it too. */
+const entry = (e) => dialog((close) => h("div", { className: "body" },
+  h("h2", {}, DONE[e.type] ?? e.type), h("pre", { className: "entry", tabIndex: 0 }, JSON.stringify(e, null, 2)),
+  h("div", { className: "buttons" }, button("Done", () => close(), { kind: "main", autofocus: true }))), { large: true });
+
 export async function activity() {
-  const body = h("tbody");
+  const body = h("tbody"), none = h("p", { className: "soft" });
   const more = button("Show earlier", () => load());
-  let last = null;
-  const load = async () => {
-    const rows = await attempt(() => api("GET", `/api/admin/audit${last ? `?before=${last}` : ""}`));
-    if (!rows) return;
-    last = rows.at(-1)?.id;
-    more.hidden = rows.length < 200;
-    body.append(...rows.map((r) => h("tr", {}, h("td", { className: "w-date soft" }, h("time", {}, new Date(r.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }))),
-      h("td", { className: "w-small", title: r.user ?? "" }, r.user ?? h("span", { className: "soft" }, "—")), h("td", { className: "w-what" }, DONE[r.action] ?? r.action), h("td", { className: "soft", title: r.detail }, r.detail), h("td", { className: "w-small hide soft num" }, r.address))));
+  let cursor = null, turn = 0;
+  const line = (e) => {
+    const who = e.actor.name ?? { server: "The server", unknown: "Not signed in" }[e.actor.kind] ?? e.actor.id;
+    const what = e.item?.path ?? e.summary, about = e.item && e.summary !== e.item.name ? e.summary : what;
+    return h("tr", {}, h("td", { className: "w-date soft" }, when(e.at)),
+      h("td", { className: `w-small${e.actor.name ? "" : " soft"}`, title: [who, e.from.client].filter(Boolean).join(", ") }, who),
+      h("td", { className: "w-what" }, h("div", { className: "name" }, h("button", { type: "button", title: "Show all of it", onclick: () => entry(e) }, DONE[e.type] ?? e.type), e.result === "failed" && e.type !== "sign_in_failed" && h("span", { className: "tag red" }, "Failed"))),
+      h("td", { className: "soft", title: what }, about, e.details.again && ` (${count(e.details.again, "more time")})`), h("td", { className: "w-small hide soft num" }, e.from.address));
   };
+  const load = async () => {
+    const mine = turn, query = new URLSearchParams({ newest_first: true, limit: 200 });
+    for (const [key, value] of Object.entries({ ...looking, cursor })) if (value) query.set(key, value);
+    const found = await attempt(() => api("GET", `/api/audit/events?${query}`));
+    if (!found || mine !== turn) return;
+    cursor = found.cursor;
+    more.hidden = !found.more;
+    body.append(...found.events.map(line));
+    none.textContent = body.children.length ? "" : found.more ? "Nothing like that lately." : "Nothing like that.";
+  };
+  const pick = (key, label, options) => {
+    const field = h("select", { "aria-label": label, onchange: () => { looking[key] = field.value; cursor = null; turn++; body.replaceChildren(); load(); } }, options.map(([value, text]) => h("option", { value }, text)));
+    field.value = looking[key];
+    return field;
+  };
+  const actions = [pick("category", "What kind", KINDS), pick("result", "Result", RESULTS), button("Keys…", () => go("/admin/activity/keys"))];
   await load();
-  return page("Activity", null, h("table", {}, h("thead", {}, h("tr", {}, h("th", { className: "w-date" }, "When"), h("th", { className: "w-small" }, "Who"), h("th", { className: "w-what" }, "What"), h("th", {}, "Details"), h("th", { className: "w-small hide" }, "From"))), body),
-    h("div", { className: "empty" }, more));
+  return page("Activity", actions, h("table", {}, h("thead", {}, h("tr", {}, h("th", { className: "w-date" }, "When"), h("th", { className: "w-small" }, "Who"), h("th", { className: "w-what" }, "What"), h("th", {}, "Details"), h("th", { className: "w-small hide" }, "From"))), body),
+    h("div", { className: "empty" }, none, more));
 }
+
+/** Keys with which other programs read the activity. */
+export async function auditKeys() {
+  const keys = await api("GET", "/api/audit/keys");
+  const make = async () => {
+    const wanted = await keyEditor();
+    const made = wanted && await attempt(() => api("POST", "/api/audit/keys", wanted));
+    if (made) await dialog((close) => h("div", { className: "body" }, h("h2", {}, `The key “${made.name}”`),
+      h("p", { className: "soft" }, "Copy it now and keep it where only that program can read it. It isn’t shown again."), h("p", { className: "key" }, made.key),
+      h("div", { className: "buttons" }, button("Copy", () => attempt(async () => { await navigator.clipboard.writeText(made.key); toast("The key is copied."); })), button("Done", () => close(), { kind: "main" }))));
+    render();
+  };
+  const remove = async (key) => {
+    if (await confirm(`Delete “${key.name}”?`, "The program that uses it can’t read the activity any more.", "Delete key"))
+      await attempt(() => api("DELETE", `/api/audit/keys/${key.id}`)), render();
+  };
+  return page("Keys for the activity", [button("Back", () => go("/admin/activity")), button("New key", make, { icon: "plus", kind: "main" })],
+    h("p", { className: "soft" }, "A program with such a key can read all activity, and nothing else. A key stops working when whoever made it may not see the activity any more."), h("br"),
+    keys.length > 0 && h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", { className: "w-small" }, "Made by"), h("th", { className: "w-date" }, "Last used"), h("th", { className: "w-date" }, "Works until"), h("th", { className: "act" }))),
+      h("tbody", {}, keys.map((key) => h("tr", {}, h("td", { title: key.name }, key.name), h("td", { className: "w-small soft" }, key.by), h("td", { className: "w-date soft" }, date(key.used)), h("td", { className: "w-date soft" }, date(key.expires)),
+        h("td", { className: "act" }, quiet(`Delete ${key.name}`, "trash", () => remove(key))))))));
+}
+
+const keyEditor = () => dialog((close) => {
+  const name = h("input", { type: "text", required: true, maxLength: 80, autofocus: true, autocomplete: "off", placeholder: "What it is for" });
+  const days = h("select", {}, [[30, "30 days"], [90, "90 days"], [365, "A year"]].map(([value, text]) => h("option", { value }, text)));
+  days.value = 365;
+  return h("form", { onsubmit: (e) => { e.preventDefault(); if (name.value.trim()) close({ name: name.value.trim(), days: Number(days.value) }); } },
+    h("h2", {}, "New key"), h("label", { className: "field" }, "Name", name), h("label", { className: "field" }, "Works for", days),
+    h("div", { className: "buttons" }, button("Cancel", () => close()), h("button", { className: "button main" }, "Create")));
+});

@@ -110,7 +110,7 @@ pub fn share(db: &Connection, access: &Access, id: &str, to: &Principal, role: O
     if !may && !leaving {
         return Err(Error::Forbidden("Only those who can change the space this folder is in can share it."));
     }
-    let Some(role) = role else { return end(db, id, to) };
+    let Some(role) = role else { return end(db, &access.by, id, to) };
     if is_gone(db, id)? {
         return Err(Error::NotFound);
     }
@@ -120,7 +120,7 @@ pub fn share(db: &Connection, access: &Access, id: &str, to: &Principal, role: O
     if to.kind == "group" && !provider_groups(db)?.contains(&to.principal) {
         return Err(Error::Invalid(UNKNOWN.into()));
     }
-    grant(db, id, to, role, &access.user.id)?;
+    grant(db, &access.by, id, to, role)?;
     describe(db, id, to, Some(role))
 }
 
@@ -141,7 +141,7 @@ fn name(db: &Connection, of: &Principal) -> Result<String> {
 }
 
 /// For a folder or a space. Whether the one who asks may do this has been checked.
-pub fn grant(db: &Connection, folder: &str, to: &Principal, role: Role, by: &str) -> Result<()> {
+pub fn grant(db: &Connection, by: &By, folder: &str, to: &Principal, role: Role) -> Result<()> {
     let known = match to.kind.as_str() {
         "user" => db.query_row("SELECT EXISTS (SELECT 1 FROM users WHERE id = ?1)", [&to.principal], |r| r.get(0))?,
         "local" => db.query_row("SELECT EXISTS (SELECT 1 FROM teams WHERE id = ?1)", [&to.principal], |r| r.get(0))?,
@@ -152,10 +152,19 @@ pub fn grant(db: &Connection, folder: &str, to: &Principal, role: Role, by: &str
         return Err(Error::Invalid(UNKNOWN.into()));
     }
     let zone: String = db.query_row("SELECT zone FROM nodes WHERE id = ?1", [folder], |r| r.get(0))?;
+    let was = "SELECT role = 'editor' FROM grants WHERE folder = ?1 AND kind = ?2 AND principal = ?3";
+    let was = db.query_row(was, (folder, &to.kind, &to.principal), |r| r.get(0)).optional()?;
+    let was = was.map(|editor| if editor { Role::Editor } else { Role::Viewer });
+    let entry = |event| log(db, by, event, folder, to, Some(role));
+    match was {
+        None => entry(Event::Share)?.save(db)?,
+        Some(was) if was != role => entry(Event::ChangeRole)?.with("was", was).save(db)?,
+        Some(_) => {}
+    }
     db.execute(
         "INSERT INTO grants VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT (folder, kind, principal) DO UPDATE SET role = excluded.role",
-        (folder, &to.kind, &to.principal, in_db(role), now(), by),
+        (folder, &to.kind, &to.principal, in_db(role), now(), by.person()),
     )?;
     if zone != folder {
         // It becomes a zone of its own, but for what is in the trash there: that
@@ -183,8 +192,9 @@ fn in_db(role: Role) -> &'static str {
 }
 
 /// Ends one share of a folder or a space. Says what for the activity list.
-pub fn end(db: &Connection, folder: &str, to: &Principal) -> Result<String> {
+pub fn end(db: &Connection, by: &By, folder: &str, to: &Principal) -> Result<String> {
     let what = describe(db, folder, to, None)?;
+    let entry = log(db, by, Event::Unshare, folder, to, None)?;
     let gone = db.execute(
         "DELETE FROM grants WHERE folder = ?1 AND kind = ?2 AND principal = ?3",
         (folder, &to.kind, &to.principal),
@@ -192,8 +202,15 @@ pub fn end(db: &Connection, folder: &str, to: &Principal) -> Result<String> {
     if gone == 0 {
         return Err(Error::NotFound);
     }
+    entry.save(db)?;
     settle(db, folder)?;
     Ok(what)
+}
+
+fn log(db: &Connection, by: &By, event: Event, folder: &str, to: &Principal, role: Option<Role>) -> Result<Entry> {
+    let entry = Entry::new(event, by).item(db, folder)?.about(&to.kind, &to.principal, &name(db, to)?);
+    let entry = entry.saying(describe(db, folder, to, role)?);
+    Ok(if let Some(role) = role { entry.with("role", role) } else { entry })
 }
 
 /// A folder that is shared with nobody any more is no zone of its own.
@@ -213,10 +230,13 @@ fn settle(db: &Connection, folder: &str) -> Result<()> {
 }
 
 /// Ends all that is shared with a person or group that is to go.
-pub fn end_all(db: &Connection, to: &Principal) -> Result<()> {
+pub fn end_all(db: &Connection, by: &By, to: &Principal) -> Result<()> {
     let mut query = db.prepare("DELETE FROM grants WHERE kind = ?1 AND principal = ?2 RETURNING folder")?;
     let folders = query.query_map((&to.kind, &to.principal), |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
-    folders.iter().try_for_each(|folder| settle(db, folder))
+    folders.iter().try_for_each(|folder| {
+        log(db, by, Event::Unshare, folder, to, None)?.save(db)?;
+        settle(db, folder)
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -340,8 +360,8 @@ pub fn save_team(db: &Connection, id: Option<&str>, name: &str, members: &[Strin
 }
 
 /// Deletes a group and all that is shared with it. Returns its name.
-pub fn delete_team(db: &Connection, id: &str) -> Result<String> {
-    end_all(db, &Principal { kind: "local".into(), principal: id.into() })?;
+pub fn delete_team(db: &Connection, by: &By, id: &str) -> Result<String> {
+    end_all(db, by, &Principal { kind: "local".into(), principal: id.into() })?;
     Ok(db.query_row("DELETE FROM teams WHERE id = ?1 RETURNING name", [id], |r| r.get(0))?)
 }
 
@@ -969,7 +989,7 @@ mod tests {
         assert!(not_found(w.seen(&eve, &plans.id)) && w.seen(&w.bob, &plans.id).is_ok());
         assert_eq!(follow(&w, &eve, since, 9), (vec![], vec![plans.id.clone()]));
         assert_eq!(w.db.run_blocking(|tx| all(tx)).unwrap()[0].grant.name, "Kin");
-        w.db.run_blocking(|tx| delete_team(tx, &id)).unwrap();
+        w.db.run_blocking(|tx| delete_team(tx, &By::server(), &id)).unwrap();
         assert!(not_found(w.seen(&w.bob, &plans.id)));
         w.check_zones();
         let names = |text: &str| -> Vec<String> {

@@ -35,6 +35,14 @@ pub enum Error {
     Internal(String),
 }
 
+/// Left on an answer that refuses something, for the audit log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    SignedOut,
+    Forbidden,
+    NotFound,
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl std::fmt::Display for Error {
@@ -104,10 +112,20 @@ impl IntoResponse for Error {
                 (S::INTERNAL_SERVER_ERROR, "internal")
             }
         };
+        let refusal = match &self {
+            Self::SignedOut => Some(Refusal::SignedOut),
+            Self::Forbidden(_) => Some(Refusal::Forbidden),
+            Self::NotFound => Some(Refusal::NotFound),
+            _ => None,
+        };
         let mut body = serde_json::json!({ "code": code, "message": self.to_string() });
         if let Self::NameTaken(item) = self {
             body["item"] = serde_json::to_value(item).unwrap();
         }
-        (status, Json(body)).into_response()
+        let mut response = (status, Json(body)).into_response();
+        if let Some(refusal) = refusal {
+            response.extensions_mut().insert(refusal);
+        }
+        response
     }
 }

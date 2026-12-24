@@ -1,6 +1,6 @@
 # Filgruvan
 
-[User handbook and sync internals](docs/guide.md) · [Server operations](docs/operations.md) · [Correctness review](docs/correctness-review.md)
+[User handbook and sync internals](docs/guide.md) · [Server operations](docs/operations.md) · [Audit log](docs/audit.md) · [Correctness review](docs/correctness-review.md)
 
 Filgruvan syncs files across your Macs and Linux computers and gives you a web
 interface to the same folders. Run the server on a Mac or Linux machine and store the encrypted
@@ -26,6 +26,8 @@ files on a UniFi NAS.
 - **On the web**, search as you type, browse, upload, preview, share and restore files. Admins
   can manage users, groups, shared folders and spaces, quotas and devices,
   review activity and check storage, encryption and backups.
+- **Audit** who did what, from where and when, on the web or with
+  [a read-only API](docs/audit.md) for other programs.
 - **Sign in** with a passkey through [Pocket ID](https://pocket-id.org).
   Filgruvan has no passwords of its own and no public links.
 
@@ -450,8 +452,8 @@ that runs on a Mac, PDF, Word, `.odt` and `.rtf` files are too: only Linux has t
 service that reads them.
 
 Filgruvan runs one server at a time without failover.
-The activity list records whole downloads and omits individual byte ranges
-requested when a media player seeks through a file.
+When a media player fetches a file in pieces, [the activity list](docs/audit.md)
+records that once an hour.
 
 The Mac that uploads a file makes the small picture of it. Images and PDFs of
 up to 10 MB that came without one, such as from a browser, get theirs when Finder on

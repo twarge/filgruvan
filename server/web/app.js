@@ -22,7 +22,8 @@ const PAGES = [
   [/^\/admin\/shares$/, admin.shares, true],
   [/^\/admin\/groups$/, admin.groups, true],
   [/^\/admin\/devices$/, admin.devices, true],
-  [/^\/admin\/activity$/, admin.activity, true],
+  [/^\/admin\/activity$/, admin.activity, "reads_audit"],
+  [/^\/admin\/activity\/keys$/, admin.auditKeys, "reads_audit"],
 ];
 
 let turn = 0;
@@ -30,7 +31,8 @@ let turn = 0;
 /** Draws the page for the present address, unless another came after. */
 export async function render() {
   const mine = ++turn;
-  const page = PAGES.find(([pattern, , admins]) => pattern.test(location.pathname) && (!admins || state.me.user.is_admin));
+  const may = (who) => !who || (who === "reads_audit" ? state.me.reads_audit : state.me.user.is_admin);
+  const page = PAGES.find(([pattern, , who]) => pattern.test(location.pathname) && may(who));
   if (!page) return go("/", true);
   const content = await attempt(() => page[1](...location.pathname.match(page[0]).slice(1)));
   if (mine !== turn) return;
@@ -66,12 +68,12 @@ function show(title, body, held = document.activeElement) {
     h("a", { className: "brand", href: "/" }, logo() ?? [h("img", { src: "/assets/icon.svg", alt: "" }), "Filgruvan"]),
     places[0], spaces.length > 1 && h("div", { className: "label" }, "Shared"), places.slice(1),
     h("div", { className: "label" }, ""), link("/trash", "trash", "Trash"),
+    me.reads_audit && h("div", { className: "label" }, "Manage"),
     me.user.is_admin && [
-      h("div", { className: "label" }, "Manage"),
       link("/admin", "gauge", "Overview"), link("/admin/people", "person", "People"), link("/admin/groups", "people", "Groups"),
       link("/admin/spaces", "folder", "Shared spaces"), link("/admin/shares", "share", "Shared folders"), link("/admin/devices", "mac", "Signed-in devices"),
-      link("/admin/activity", "clock", "Activity"),
     ],
+    me.reads_audit && link("/admin/activity", "clock", "Activity"),
     h("div", { className: "who" },
       h("button", { type: "button", className: "button", onclick: (e) => menu(e.currentTarget, [
         ["Your devices", "mac", () => go("/devices")], null, ["Sign out", "out", signOut],

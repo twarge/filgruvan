@@ -6,7 +6,10 @@
 //! to change anything. See docs/keep-downloaded.md.
 
 use super::{Access, Item, Step, User, is_gone, item, line_of, next_seq, path};
-use crate::error::{Error, Result};
+use crate::{
+    audit::{Entry, Event},
+    error::{Error, Result},
+};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -38,6 +41,7 @@ fn save(db: &Connection, access: &Access, id: &str, keep: Option<bool>) -> Resul
             "INSERT OR REPLACE INTO keeps (user, node, keep, seq) VALUES (?1, ?2, ?3, ?4)",
             (&access.user.id, id, keep, next_seq(db)?),
         )?;
+        Entry::new(Event::Keep, &access.by).item(db, id)?.with("keep", keep).with("was", old).save(db)?;
     }
     Ok(())
 }

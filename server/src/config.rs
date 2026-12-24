@@ -57,6 +57,9 @@ pub struct SignIn {
     /// Only members of this group, or of the next, may sign in.
     pub user_group: String,
     pub admin_group: String,
+    /// Members of this one may also read the audit log. Administrators always may.
+    #[serde(default)]
+    pub audit_group: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -137,7 +140,33 @@ impl Config {
         if self.retention.versions == 0 || self.retention.backups == 0 {
             return Err("retention must keep at least one version and one backup".into());
         }
+        if self.retention.audit_days == 0 {
+            return Err("retention.audit_days must be at least 1".into());
+        }
         Ok(())
+    }
+
+    pub fn may_audit(&self, is_admin: bool, groups: &[String]) -> bool {
+        is_admin || self.sign_in.audit_group.as_ref().is_some_and(|group| !group.is_empty() && groups.contains(group))
+    }
+
+    pub fn reads_audit(&self, user: &crate::model::User) -> bool {
+        self.may_audit(user.is_admin, &user.groups)
+    }
+
+    /// The settings that change what people may do or how long things are
+    /// kept, for the audit log. No keys, and nothing of where they are.
+    pub fn policy(&self) -> serde_json::Map<String, serde_json::Value> {
+        let Retention { versions, trash_days, purge_days, backups, audit_days } = self.retention;
+        let SignIn { issuer, user_group, admin_group, audit_group, .. } = &self.sign_in;
+        let all = serde_json::json!({
+            "public_url": self.public_url, "tls": self.tls.is_some(), "require_fips": self.require_fips,
+            "issuer": issuer, "user_group": user_group, "admin_group": admin_group, "audit_group": audit_group,
+            "desktop_and_documents": self.desktop_and_documents, "full_timelines": self.full_timelines,
+            "sync_kept_folders": self.sync_kept_folders, "versions": versions, "trash_days": trash_days,
+            "purge_days": purge_days, "backups": backups, "audit_days": audit_days,
+        });
+        if let serde_json::Value::Object(all) = all { all } else { unreachable!() }
     }
 
     pub fn database(&self) -> PathBuf {

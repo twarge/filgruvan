@@ -51,7 +51,9 @@ Replace the final word with the desired [subcommand](../server/src/main.rs). Use
 
 **People and permissions.** Pocket ID supplies identities and group membership. Confirm a new user has signed in before looking them up for sharing. Use **Groups** for locally managed groups and **Shared folders** to review grants. Use team spaces for shared storage with its own quota. An administrator can manage shares without automatically seeing their contents in the UI. The host can decrypt files. See [storage and trust](../README.md#encryption-and-fips-coverage).
 
-**Policy changes.** Restart after editing TOML. The server loads renewed certificates automatically. With `sync_kept_folders = false`, each Mac manages downloads separately. Existing shared choices remain stored. With `desktop_and_documents = "off"`, new enrollment is unavailable and existing enrollments continue. Enabling `full_timelines` can disclose earlier names to current readers. Review that choice with owners.
+**Auditing.** Members of `audit_group`, if it is set, can read all activity without being administrators. Programs read it with a key. Have one on another machine store it, if whoever runs this server must not be able to change the record. See [the audit log](audit.md).
+
+**Policy changes.** Restart after editing TOML. The activity then has the old and new settings. The server loads renewed certificates automatically. With `sync_kept_folders = false`, each Mac manages downloads separately. Existing shared choices remain stored. With `desktop_and_documents = "off"`, new enrollment is unavailable and existing enrollments continue. Enabling `full_timelines` can disclose earlier names to current readers. Review that choice with owners.
 
 **Capacity.** Monitor both local disk and the store. [Space usage](../server/src/model.rs#L1319) includes retained versions and items in Trash. An object reused across versions of one item counts once for it. Copies on different items can count separately. The physical store also needs room for staged transfers, delayed purges, backups and snapshots. Moving a file to Trash may leave quota unchanged.
 
@@ -63,7 +65,7 @@ Replace the final word with the desired [subcommand](../server/src/main.rs). Use
 | trash_days | 30 | Age at which ordinary Trash entries expire |
 | purge_days | 7 | Delay before removal of unreferenced stored objects |
 | backups | 72 | Database backup count, independent of elapsed days |
-| audit_days | 365 | Activity retention |
+| audit_days | 365 | [Activity](audit.md) retention, at least 1 |
 | Internal upload and answer cleanup | 2 days | Abandoned uploads and old commit receipts become eligible for cleanup |
 
 ### Upgrading from the reviewed build
@@ -76,7 +78,7 @@ Record the running revision and configuration. Preserve the database, store and 
 
 ## Backups and verification
 
-The server periodically makes a consistent copy of the local database and encrypts it on the store. It checks hourly and normally writes after sequence changes, with a daily copy even when idle. A database backup refers to file objects. It contains no independent copy of those objects. A retained backup can outlive objects that have been purged.
+The server periodically makes a consistent copy of the local database and encrypts it on the store. It checks hourly and normally writes after changes or new activity, with a daily copy even when idle. A database backup refers to file objects. It contains no independent copy of those objects. A retained backup can outlive objects that have been purged.
 
 Keep a separate recovery set containing a consistent store snapshot with its database backup, the matching offline master key, configuration and the Pocket ID data and settings needed to restore identities. Preserve key generations needed by older snapshots. Test recovery on an isolated copy before relying on it.
 
