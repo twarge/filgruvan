@@ -58,7 +58,7 @@ jobs:
       - name: Install the tools
         run: |
           if command -v dnf; then
-              dnf -y -q install cargo gcc openssl openssl-devel pkgconf unzip
+              dnf -y -q install cargo gcc openssl openssl-devel pkgconf unzip util-linux
           else
               apt-get update -qq
               apt-get install -y -qq --no-install-recommends ca-certificates cargo-1.97 gcc libc6-dev libssl-dev openssl pkgconf rustc-1.97 unzip
