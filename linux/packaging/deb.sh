@@ -1,27 +1,33 @@
 #!/bin/bash
 # Builds the .deb from what source.sh made, on Debian or Ubuntu:
 #   linux/packaging/deb.sh SOURCE.tar.xz OUT [--source]
-# With --source, only the source package that Launchpad takes, not signed yet.
+# With --source, only the source package that Launchpad takes, not signed yet. The
+# source's name says whether that is the client or the server.
 set -euo pipefail
 source=$(realpath "$1")
 mkdir -p "$2"
 out=$(realpath "$2")
 only=${3:-}
-packaging=$(realpath "$(dirname "$0")")
+debian=$(realpath "$(dirname "$0")")/debian
 . /etc/os-release
 
 version=$(basename "$source" .tar.xz)
-version=${version#filgruvan-}
+name=filgruvan part=linux
+case "$version" in filgruvan-server-*)
+    name=filgruvan-server part=server
+    debian=$(realpath "$(dirname "$0")/../../deploy/linux/debian") ;;
+esac
+version=${version#"$name-"}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cp "$source" "$work/filgruvan_$version.orig.tar.xz"
+cp "$source" "$work/${name}_$version.orig.tar.xz"
 tar xf "$source" -C "$work"
-cd "$work/filgruvan-$version"
-cp -r "$packaging/debian" .
+cd "$work/$name-$version"
+cp -r "$debian" .
 cat > debian/changelog <<END
-filgruvan ($version-1~$ID$VERSION_ID.1) ${VERSION_CODENAME}; urgency=medium
+$name ($version-1~$ID$VERSION_ID.1) ${VERSION_CODENAME}; urgency=medium
 
-  * See https://github.com/twarge/filgruvan/commits/main/linux
+  * See https://github.com/twarge/filgruvan/commits/main/$part
 
  -- Filgruvan <twarge@users.noreply.github.com>  $(date -R -r "$source")
 END

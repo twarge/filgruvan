@@ -17,7 +17,8 @@ to the full disk also has the key.
 
 ## Network and server requirements
 
-- Allow 4 GB of RAM and 2 GB of swap to build Filgruvan on the server.
+- To build Filgruvan on the server, allow 4 GB of RAM and 2 GB of swap. The
+  `filgruvan-server` package needs neither, nor Rust.
 - Assign two public addresses so each service can terminate TLS on port 443.
   Use the server's own address for Pocket ID and a *reserved IP* for
   Filgruvan. DigitalOcean offers the reserved IP free while assigned.

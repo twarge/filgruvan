@@ -1,0 +1,16 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Filgruvan
+Source: https://github.com/twarge/filgruvan
+
+Files: *
+Copyright: 2026 the authors of Filgruvan
+License: Apache-2.0
+
+Files: vendor/*
+Copyright: their authors, as each folder says
+License: various
+ The Rust libraries that are in the program are listed, with the texts of their
+ licenses, in /usr/share/doc/filgruvan-server/THIRD-PARTY-LICENSES.gz.
+
+License: Apache-2.0
+ On Debian systems the text is in /usr/share/common-licenses/Apache-2.0.

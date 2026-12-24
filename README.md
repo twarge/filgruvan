@@ -128,7 +128,15 @@ Add the NAS mount to `/etc/fstab`, substituting your address and export path.
 ```
 
 The last three options have the server wait for the NAS when the machine starts.
-Then build and install, with [Rust](https://rustup.rs):
+Then install the `filgruvan-server` package from the
+[releases page](https://github.com/twarge/filgruvan/releases). The one called
+`filgruvan` is the client, for computers that are to have the files.
+
+```bash
+sudo apt install nfs-common ./filgruvan-server_*.deb
+```
+
+Or build it yourself, with [Rust](https://rustup.rs):
 
 ```bash
 sudo apt install build-essential pkg-config libssl-dev nfs-common poppler-utils
@@ -136,6 +144,9 @@ sudo apt install build-essential pkg-config libssl-dev nfs-common poppler-utils
 ```bash
 make server && sudo deploy/linux/install.sh
 ```
+
+To go from that to the package, just install it: it shows the commands to run
+first. [How updates work](docs/operations.md#updating-the-package).
 
 **3b. On a Mac** with Xcode and Rust. The installer also mounts the NAS at
 every start.

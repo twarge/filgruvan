@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = remove ]; then
+    # systemd leaves empty places here for what the document reader may see.
+    rm -rf --one-file-system /usr/lib/filgruvan-reader
+    rm -f /run/filgruvan-server.restart
+fi
+
+#DEBHELPER#
+
+# Not even purging takes these: without the master key every stored file is lost.
+if [ "$1" = purge ]; then
+    echo "The settings and keys in /etc/filgruvan, the database in /var/lib/filgruvan, its copies in"
+    echo "/var/backups/filgruvan-server and the stored files are still there. Delete them yourself if you're sure."
+fi

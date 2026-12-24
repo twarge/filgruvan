@@ -1,6 +1,6 @@
-# Packages of the Linux client
+# Packages for Linux
 
-How `filgruvan`, the package with the `filer` command, is built and gets to people. Checked on 23 December 2026. It is only the client. Should the server get a package too, that would be `filgruvan-server`.
+How `filgruvan`, the package with the `filer` command, is built and gets to people. Checked on 23 December 2026. `filgruvan-server` is [the server's](#the-server).
 
 ## What there is
 
@@ -20,6 +20,24 @@ Both use the system's OpenSSL and its Rust compiler, and build without a network
 
 When a version of Fedora comes or goes, change the two lists in the workflow.
 
+## The server
+
+`filgruvan-server` is a `.deb` for Ubuntu 24.04 and 26.04 and Debian 13. [`source.sh`](../linux/packaging/source.sh) and [`deb.sh`](../linux/packaging/deb.sh) make it too, from [`deploy/linux/debian`](../deploy/linux/debian), and [a workflow of its own](../.github/workflows/server.yml) tests and builds it:
+
+```bash
+linux/packaging/source.sh source server && linux/packaging/deb.sh source/filgruvan-server-*.tar.xz packages
+```
+
+It takes the place of [`install.sh`](../deploy/linux/install.sh), with the same user, folders and services:
+
+- **Nothing starts at first**, as the server has to be configured.
+- **An update copies the database first**, and doesn't happen without a copy. [What it does exactly](operations.md#updating-the-package).
+- **Updates are by hand.** It is in no package source, so a server never changes version by itself.
+- **Purging leaves the keys and all data.** Debian's custom is to delete them, but without the master key every stored file is lost.
+- **It refuses to install beside `install.sh`'s server**, which would hide it, and shows the commands that put that aside.
+
+[`test-package.sh`](../deploy/linux/test-package.sh) tries all of that on a machine to throw away. There is no `.rpm`: the server hasn't been tried on Fedora or Red Hat, and would need rules for SELinux.
+
 ## Making a release
 
 Every change on `main` leaves its packages with the run, for 14 days. For a release, set `version` in `linux/Cargo.toml`, run `cargo check` there, commit both files, then:
@@ -27,6 +45,8 @@ Every change on `main` leaves its packages with the run, for 14 days. For a rele
 ```bash
 git tag linux-v0.1.0 && git push origin linux-v0.1.0
 ```
+
+For the server, it is `server/Cargo.toml` and a tag such as `server-v0.1.0`. Its version is also in `linux/Cargo.lock`, so run `cargo check` in both folders.
 
 The packages appear on the releases page with their checksums. Anyone can check that a file was built from this repository:
 
@@ -85,5 +105,7 @@ On 23 December 2026, on ARM only:
 | The `.deb` on Ubuntu 24.04, 26.04 and Debian 13, the `.rpm` on Fedora 44 and 45 | Install and start |
 | Update and removal on Ubuntu 24.04 and Fedora 45 while the service runs | Restarted with the new version. Removal stops it and leaves the files |
 | The client's 52 tests on Fedora 45, with OpenSSL 4 | Pass |
+| The server's package on Ubuntu 24.04, with `test-package.sh` | Installs, updates, goes back, is removed and replaces `install.sh` as described |
+| The same on Ubuntu 26.04 and Debian 13, in containers | Installs, makes a store and is purged. The service wasn't tried |
 
-**Not tried:** Copr and Launchpad themselves, a real Fedora desktop, SELinux, FIPS mode.
+**Not tried:** the workflows on GitHub, Copr and Launchpad themselves, a real Fedora desktop, SELinux, FIPS mode.

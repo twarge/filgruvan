@@ -1,0 +1,39 @@
+#!/usr/bin/make -f
+# Ubuntu 24.04 keeps newer versions of Rust beside its own.
+export PATH := /usr/lib/rust-1.97/bin:$(PATH)
+export CARGO_HOME := $(CURDIR)/debian/cargo
+export CARGO_PROFILE_RELEASE_DEBUG := line-tables-only
+export DEB_BUILD_MAINT_OPTIONS := hardening=+all
+
+UNITS := filgruvan.service filgruvan-reader.socket filgruvan-reader@.service
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+	mkdir -p $(CARGO_HOME)
+	printf '[source.crates-io]\nreplace-with = "vendor"\n[source.vendor]\ndirectory = "%s/vendor"\n' '$(CURDIR)' > $(CARGO_HOME)/config.toml
+
+override_dh_auto_build:
+	cd server && cargo build --release --frozen
+	mkdir -p debian/units
+	for unit in $(UNITS); do \
+		sed 's|/usr/local/|/usr/|g' "deploy/linux/$$unit" > "debian/units/$$unit" || exit 1; \
+	done
+
+# They run before any of this.
+override_dh_auto_test:
+
+override_dh_auto_clean:
+	rm -rf server/target debian/cargo debian/units
+
+# Some of the Rust libraries have files that look like leftovers.
+override_dh_clean:
+	dh_clean -X.orig -X.rej -X.bak
+
+# The server's service is left to preinst and postinst: it can't start before it is
+# configured, and stops for the copy of its database before an update.
+override_dh_installsystemd:
+	dh_installsysusers
+	dh_installsystemd filgruvan-reader.socket
+	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade filgruvan.service
