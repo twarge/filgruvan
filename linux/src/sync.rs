@@ -46,7 +46,7 @@ impl Default for Settings {
             quiet: Duration::from_secs(2),
             aside: Duration::from_secs(60),
             many: 500,
-            parallel: 6,
+            parallel: 8,
             stretch: Duration::from_secs(20),
         }
     }

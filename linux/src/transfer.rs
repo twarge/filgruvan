@@ -244,6 +244,7 @@ async fn send(work: &Work, job: &Job, opened: Opened, hash: Option<String>) -> R
     };
     let (opened, (id, sent)) = if look.size <= PART as u64 {
         // The commit finishes it, so this takes one request less.
+        let _turn = work.server.turns.acquire().await;
         let data = Bytes::from(opened.part(0)?);
         let (id, mine) = (work.server.begin(look.size).await?, crypto::hash_of(&data));
         if !data.is_empty() {
@@ -296,6 +297,7 @@ pub async fn send_contents(
         {
             let (server, opened, id) = (work.server.clone(), opened.clone(), id.clone());
             running.spawn(async move {
+                let _turn = server.turns.acquire().await;
                 let data = blocking(move || opened.part(part)).await?;
                 server.send_part(&id, part, data.into()).await
             });
@@ -318,6 +320,7 @@ pub async fn send_contents(
 /// only, not for a file.
 async fn send_bytes(work: &Work, data: Bytes) -> Result<(String, String)> {
     let mine = crypto::hash_of(&data);
+    let _turn = work.server.turns.acquire().await;
     let sent = work.server.send_small(data).await?;
     if sent.hash.as_ref().is_some_and(|hash| *hash != mine) {
         return Err(Error::Moved);

@@ -18,6 +18,7 @@ use std::{
     },
     time::Duration,
 };
+use tokio::sync::Semaphore;
 use url::Url;
 
 /// How long the server may say nothing.
@@ -51,6 +52,9 @@ pub struct Server {
     pub address: Url,
     token: Option<String>,
     client: Client<Connector, Full<Bytes>>,
+    /// Turns to send a part, whatever number of files they are of. Each is in
+    /// memory here and there until all of it has arrived.
+    pub turns: Arc<Semaphore>,
     pub fuse: Fuse,
 }
 
@@ -75,7 +79,7 @@ impl Server {
     pub fn new(address: Url, token: Option<String>) -> Result<Self> {
         let connector = Connector::new(address.scheme() == "https")?;
         let client = Client::builder(TokioExecutor::new()).pool_idle_timeout(Duration::from_secs(30)).build(connector);
-        Ok(Self { address, token, client, fuse: Fuse::default() })
+        Ok(Self { address, token, client, turns: Arc::new(Semaphore::new(8)), fuse: Fuse::default() })
     }
 
     pub fn url(&self, path: &str, query: &[(&str, &str)]) -> Url {

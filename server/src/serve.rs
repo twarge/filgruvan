@@ -6,20 +6,25 @@ use crate::{
     audit, auth,
     config::Config,
     crypto::{Tls, TlsStream},
+    store::CHUNK,
 };
 use axum::{
     Router,
-    extract::{Request, State, connect_info::Connected},
+    extract::{Request, State, connect_info::ConnectInfo},
     http::{HeaderName, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
-    serve::{IncomingStream, Listener},
+};
+use hyper::{body::Incoming, service::service_fn};
+use hyper_util::{
+    rt::{TokioExecutor, TokioIo},
+    server::{conn::auto::Builder, graceful::GracefulShutdown},
 };
 use std::{
     io,
     net::SocketAddr,
-    pin::Pin,
+    pin::{Pin, pin},
     sync::{Arc, RwLock},
     task::{Context, Poll},
     time::{Duration, SystemTime},
@@ -29,6 +34,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
     sync::mpsc,
 };
+use tower_service::Service;
 
 pub fn router(app: App) -> Router {
     Router::new()
@@ -110,18 +116,6 @@ mod web {
 #[derive(Clone)]
 pub struct Peer(pub SocketAddr);
 
-impl Connected<IncomingStream<'_, Incoming>> for Peer {
-    fn connect_info(stream: IncomingStream<'_, Incoming>) -> Self {
-        Self(*stream.remote_addr())
-    }
-}
-
-/// Connections that are ready to talk: TLS is already set up.
-struct Incoming {
-    ready: mpsc::Receiver<(Stream, SocketAddr)>,
-    local: SocketAddr,
-}
-
 enum Stream {
     Tls(Box<TlsStream>),
     Plain(TcpStream),
@@ -156,21 +150,6 @@ impl AsyncWrite for Stream {
     }
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context) -> Poll<io::Result<()>> {
         either!(self, s => s.poll_shutdown(cx))
-    }
-}
-
-impl Listener for Incoming {
-    type Io = Stream;
-    type Addr = SocketAddr;
-
-    async fn accept(&mut self) -> (Stream, SocketAddr) {
-        match self.ready.recv().await {
-            Some(connection) => connection,
-            None => std::future::pending().await,
-        }
-    }
-    fn local_addr(&self) -> io::Result<SocketAddr> {
-        Ok(self.local)
     }
 }
 
@@ -235,6 +214,39 @@ async fn watch_certificate(config: Config, tls: Arc<RwLock<Tls>>) {
     }
 }
 
+/// How much may be on its way here over one connection before the sender has to
+/// wait for an answer. A device sends everything over one, so this divided by
+/// the time there and back is as fast as it can upload: at 30 ms, 2 Gbit/s.
+/// With Hyper's own 1 MB it was under 270 Mbit/s, on any line.
+const WINDOW: u32 = 8 << 20;
+
+/// Answers each connection until `stop`, and then finishes what was asked.
+async fn connections(mut ready: mpsc::Receiver<(Stream, SocketAddr)>, router: Router, stop: impl Future<Output = ()>) {
+    let mut http = Builder::new(TokioExecutor::new());
+    http.http2().initial_connection_window_size(WINDOW).initial_stream_window_size(CHUNK as u32);
+    let open = GracefulShutdown::new();
+    let mut stop = pin!(stop);
+    loop {
+        let (stream, peer) = tokio::select! {
+            next = ready.recv() => match next { Some(next) => next, None => break },
+            () = &mut stop => break,
+        };
+        let router = router.clone();
+        let answer = service_fn(move |mut request: hyper::Request<Incoming>| {
+            request.extensions_mut().insert(ConnectInfo(Peer(peer)));
+            router.clone().call(request)
+        });
+        let connection = http.serve_connection_with_upgrades(TokioIo::new(stream), answer).into_owned();
+        let connection = open.watch(connection);
+        tokio::spawn(async move {
+            if let Err(e) = connection.await {
+                tracing::debug!("{peer}: {e}");
+            }
+        });
+    }
+    open.shutdown().await;
+}
+
 pub async fn serve(app: App, stop: impl Future<Output = ()> + Send + 'static) -> Result<(), String> {
     let config = app.config.clone();
     let tls = load_tls(&config)?.map(|tls| Arc::new(RwLock::new(tls)));
@@ -254,16 +266,12 @@ pub async fn serve(app: App, stop: impl Future<Output = ()> + Send + 'static) ->
 
     // Streams of events never end by themselves, so waiting has its limit.
     let (stopping, stopped) = tokio::sync::oneshot::channel();
-    let server = axum::serve(
-        Incoming { ready, local },
-        router(app.clone()).into_make_service_with_connect_info::<Peer>(),
-    )
-    .with_graceful_shutdown(async move {
+    let server = connections(ready, router(app.clone()), async move {
         stop.await;
         _ = stopping.send(());
     });
     let result = tokio::select! {
-        result = async { server.await } => result.map_err(|e| e.to_string()),
+        () = server => Ok(()),
         _ = async { _ = stopped.await; tokio::time::sleep(Duration::from_secs(5)).await } => Ok(()),
     };
     note_stop(&app).await;
