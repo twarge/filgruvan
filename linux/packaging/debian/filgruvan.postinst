@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+#DEBHELPER#
+# After an update, whoever is syncing goes on with the new version.
+if [ "$1" = configure ] && [ -n "$2" ] && [ -d /run/systemd/system ]; then
+    for id in $(systemctl --no-legend --quiet list-units 'user@*' | sed -n 's/.*user@\([0-9]*\)\.service.*/\1/p'); do
+        systemctl --quiet --user --machine "$id@" daemon-reload || true
+        systemctl --quiet --user --machine "$id@" try-restart filer.service || true
+    done
+fi

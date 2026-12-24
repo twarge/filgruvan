@@ -1,0 +1,47 @@
+#!/bin/bash
+# Makes the source that both packages are built from, with every Rust library in it, as
+# the machines that build for a distribution have no network:
+#   linux/packaging/source.sh OUT
+# Prints the version. A tag such as linux-v0.1.0 gives 0.1.0, anything else a version that
+# counts as older than it.
+set -euo pipefail
+[ $# = 1 ] || { echo "Usage: $0 OUT" >&2; exit 1; }
+mkdir -p "$1"
+out=$(cd "$1" && pwd)
+cd "$(dirname "$0")/../.."
+export TZ=UTC LC_ALL=C
+
+version=$(sed -n '/^\[package\]/,/^\[lib\]/s/^version = "\(.*\)"/\1/p' linux/Cargo.toml)
+tag=$(git describe --exact-match --tags --match 'linux-v*' HEAD 2>/dev/null || true)
+if [ -n "$tag" ]; then
+    [ "$tag" = "linux-v$version" ] || { echo "The tag is $tag, but linux/Cargo.toml says $version." >&2; exit 1; }
+else
+    version="$version~git$(git show -s --format=%cd --date=format-local:%Y%m%d%H%M HEAD).$(git rev-parse --short=8 HEAD)"
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+top=$work/filgruvan-$version
+mkdir "$top"
+# The server too: the client's tests run a real one, and Cargo wants to see it.
+git ls-files -z -- LICENSE linux server | tar --null -T - -cf - | tar xf - -C "$top"
+cargo vendor --locked --quiet --versioned-dirs --manifest-path "$top/linux/Cargo.toml" "$top/vendor" >/dev/null
+
+# The licenses of what ends up in the program ask that their texts come with it.
+notices=$top/THIRD-PARTY-LICENSES
+echo "filer contains these Rust libraries. Their licenses follow." > "$notices"
+for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+    cargo tree --locked --manifest-path "$top/linux/Cargo.toml" --target $target -e normal --prefix none -f '{p}|{l}'
+done | sed 's/ (proc-macro)//; s/ (\*)$//' | grep -v '^filer v' | sort -u | while IFS='|' read -r crate license; do
+    folder=$top/vendor/${crate/ v/-}
+    [ -d "$folder" ] || { echo "$folder isn't there" >&2; exit 1; }
+    printf '\n\n======== %s: %s\n' "$crate" "$license"
+    find "$folder" -maxdepth 1 -type f \( -iname 'licen[sc]e*' -o -iname 'copying*' -o -iname 'notice*' -o -iname 'unlicense*' \) | sort | while read -r file; do
+        printf '\n---- %s\n\n' "$(basename "$file")"
+        cat "$file"
+    done
+done >> "$notices"
+
+when=$(git show -s --format=%ct HEAD)
+tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$when" -C "$work" -cf - "$(basename "$top")" | xz -T0 -6 > "$out/filgruvan-$version.tar.xz"
+echo "$version"

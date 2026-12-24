@@ -1,0 +1,183 @@
+name: Linux client
+
+# Tests the Linux client and builds its packages. They are kept with each run for 14 days.
+# A tag such as linux-v0.1.0 also puts them on the releases page.
+on:
+  push:
+    branches: [main]
+    tags: ['linux-v*']
+    paths: ['linux/**', 'server/**', '.github/workflows/linux.yml']
+  pull_request:
+    paths: ['linux/**', 'server/**', '.github/workflows/linux.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: linux/packaging/source.sh source
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: source
+          path: source/*.tar.xz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
+  # On Fedora too: it has OpenSSL 4, Ubuntu 24.04 has 3.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:24.04', 'fedora:45']
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the tools
+        run: |
+          if command -v dnf; then
+              dnf -y -q install cargo gcc openssl openssl-devel pkgconf unzip
+          else
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends ca-certificates cargo-1.97 gcc libc6-dev libssl-dev openssl pkgconf rustc-1.97 unzip
+              echo /usr/lib/rust-1.97/bin >> "$GITHUB_PATH"
+          fi
+      - run: openssl version && cd linux && cargo test --locked --no-fail-fast
+
+  deb:
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    container: ubuntu:24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: source
+          path: source
+      - name: Install the tools
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends build-essential cargo-1.97 debhelper libssl-dev lintian pkgconf rustc-1.97 xz-utils
+      - run: linux/packaging/deb.sh source/*.tar.xz packages
+      - run: lintian --allow-root --fail-on error packages/*.deb
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deb-${{ runner.arch }}
+          path: packages/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # One for each version of Fedora, as their OpenSSL differs.
+  rpm:
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        fedora: [44, 45]
+    runs-on: ${{ matrix.runner }}
+    container: fedora:${{ matrix.fedora }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: source
+          path: source
+      - run: dnf -y -q install cargo-rpm-macros desktop-file-utils gcc openssl-devel pkgconf rpm-build systemd-rpm-macros xz
+      - run: linux/packaging/rpm.sh source/*.tar.xz packages
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rpm-${{ matrix.fedora }}-${{ runner.arch }}
+          path: packages/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # On systems that have never seen a compiler.
+  install:
+    needs: [deb, rpm]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: 'ubuntu:24.04', packages: deb-X64 }
+          - { image: 'ubuntu:26.04', packages: deb-X64 }
+          - { image: 'debian:13', packages: deb-X64 }
+          - { image: 'fedora:44', packages: rpm-44-X64 }
+          - { image: 'fedora:45', packages: rpm-45-X64 }
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.packages }}
+      - name: Install, try and remove
+        run: |
+          if command -v dnf; then
+              dnf -y install ./*.rpm
+          else
+              apt-get update -qq
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ./*.deb
+          fi
+          filer --version
+          filer status
+          test -f /usr/lib/systemd/user/filer.service
+          if command -v dnf; then dnf -y remove filgruvan; else apt-get remove -y filgruvan; fi
+          ! test -e /usr/bin/filer
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/linux-v')
+    needs: [test, install]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: packages
+          merge-multiple: true
+      - run: cd packages && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+      # Anyone can check where a package comes from: gh attestation verify FILE -R twarge/filgruvan
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: packages/*
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" packages/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "Filer for Linux ${GITHUB_REF_NAME#linux-v}" --generate-notes

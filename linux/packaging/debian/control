@@ -1,0 +1,23 @@
+Source: filgruvan
+Section: net
+Priority: optional
+Maintainer: Filgruvan <twarge@users.noreply.github.com>
+Build-Depends: cargo-1.97 | cargo (>= 1.90),
+               debhelper-compat (= 13),
+               libssl-dev,
+               pkgconf,
+               rustc-1.97 | rustc (>= 1.90)
+Standards-Version: 4.6.2
+Homepage: https://github.com/twarge/filgruvan
+Rules-Requires-Root: no
+
+Package: filgruvan
+Architecture: amd64 arm64
+Depends: ca-certificates, ${misc:Depends}, ${shlibs:Depends}
+Recommends: libpam-systemd, xdg-utils
+Description: keeps a folder in sync with a Filgruvan server
+ Filgruvan is a file server that you run yourself. Filer keeps a full copy of
+ your files in ~/Filer and syncs changes both ways, as a service of your own
+ that needs no desktop.
+ .
+ Start with: filer sign-in files.example.com
