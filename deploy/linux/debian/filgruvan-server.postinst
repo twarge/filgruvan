@@ -1,0 +1,39 @@
+#!/bin/sh
+set -e
+
+#DEBHELPER#
+
+if [ "$1" = configure ]; then
+    # The service itself sees this folder read-only.
+    for folder in /etc/filgruvan /etc/filgruvan/tls /var/lib/filgruvan; do
+        [ -d $folder ] || install -d -o filgruvan -g filgruvan -m 0700 $folder
+    done
+    if [ ! -e /etc/filgruvan/filgruvan.toml ]; then
+        install -o filgruvan -g filgruvan -m 0600 /usr/share/filgruvan-server/filgruvan.example.toml /etc/filgruvan/filgruvan.toml
+        if [ "$(cat /proc/sys/crypto/fips_enabled 2>/dev/null)" != 1 ]; then
+            echo "This system isn't in FIPS mode. On Ubuntu Pro: sudo pro enable fips-updates, then restart it."
+        fi
+        echo "Configure the server in /etc/filgruvan. Then, as in https://github.com/twarge/filgruvan#set-up-a-server:"
+        echo "  sudo -u filgruvan filgruvan init"
+        echo "  sudo -u filgruvan filgruvan check"
+        echo "  sudo systemctl enable --now filgruvan"
+    fi
+fi
+
+# It ran until preinst stopped it, for this update or one that was called off.
+if [ -e /run/filgruvan-server.restart ]; then
+    systemctl start filgruvan.service || true
+    for second in 1 2 3 4 5; do
+        sleep 1
+        [ "$(systemctl show --property ActiveState --value filgruvan.service)" = active ] || {
+            echo "The server doesn't start. See: sudo journalctl -u filgruvan -n 20" >&2
+            echo "The database from before the update is in /var/backups/filgruvan-server. To go back:" >&2
+            echo "https://github.com/twarge/filgruvan/blob/main/docs/operations.md#updating-the-package" >&2
+            exit 1
+        }
+    done
+    rm /run/filgruvan-server.restart
+    # It works, so only the last few copies are of use. Their names begin with the date.
+    find /var/backups/filgruvan-server -mindepth 1 -maxdepth 1 -type d -name '2*_before_*' | sort | head -n -5 |
+        while read -r old; do rm -rf "$old"; done
+fi

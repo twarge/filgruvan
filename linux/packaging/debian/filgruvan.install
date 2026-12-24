@@ -1,0 +1,2 @@
+linux/target/release/filer usr/bin
+linux/filer.desktop usr/share/applications

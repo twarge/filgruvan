@@ -1,0 +1,31 @@
+#!/usr/bin/make -f
+# Ubuntu 24.04 keeps newer versions of Rust beside its own.
+export PATH := /usr/lib/rust-1.97/bin:$(PATH)
+export CARGO_HOME := $(CURDIR)/debian/cargo
+export CARGO_PROFILE_RELEASE_DEBUG := line-tables-only
+export DEB_BUILD_MAINT_OPTIONS := hardening=+all
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+	mkdir -p $(CARGO_HOME)
+	printf '[source.crates-io]\nreplace-with = "vendor"\n[source.vendor]\ndirectory = "%s/vendor"\n' '$(CURDIR)' > $(CARGO_HOME)/config.toml
+
+override_dh_auto_build:
+	cd linux && cargo build --release --frozen
+	sed 's|%h/.local/bin/filer|/usr/bin/filer|' linux/filer.service > debian/filgruvan.filer.user.service
+
+# They need the network, and run before any of this.
+override_dh_auto_test:
+
+override_dh_auto_clean:
+	rm -rf linux/target debian/cargo debian/filgruvan.filer.user.service
+
+# Some of the Rust libraries have files that look like leftovers.
+override_dh_clean:
+	dh_clean -X.orig -X.rej -X.bak
+
+# Signing in turns it on, for the person who does.
+override_dh_installsystemduser:
+	dh_installsystemduser --name=filer --no-enable

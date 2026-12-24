@@ -1,0 +1,50 @@
+.TH FILER 1
+.SH NAME
+filer \- keep a folder in sync with a Filgruvan server
+.SH SYNOPSIS
+.B filer sign\-in
+.RI [ \-\-folder " FOLDER" ]
+.RB [ \-\-code ]
+.I ADDRESS
+.br
+.B filer status
+.br
+.B filer sign\-out
+.RI [ ADDRESS ]
+.br
+.B filer delete
+|
+.B put\-back
+|
+.B run
+.SH DESCRIPTION
+Filer keeps full copies of your files in
+.I ~/Filer
+and syncs changes both ways. It runs as a systemd service of your own, which signing in turns on.
+.SH COMMANDS
+.TP
+.B sign\-in
+Adds a server, such as files.example.com. A second one gets a folder of its own. With
+.B \-\-code
+you sign in on another computer and type in a code here.
+.TP
+.B status
+Shows what is going on and which files need a look. Exits with 2 if any do.
+.TP
+.B delete\fR, \fBput\-back
+Answers when 500 or more files were deleted at once. Until then, the server keeps them.
+.TP
+.B sign\-out
+Sends what is new, then takes the files off this computer.
+.TP
+.B run
+Syncs until stopped. The service does this.
+.SH ENVIRONMENT
+.TP
+.B FILER_LOG
+What to write to the journal, such as
+.IR filer=debug .
+.SH SEE ALSO
+.BR systemctl (1),
+.BR loginctl (1),
+https://github.com/twarge/filgruvan

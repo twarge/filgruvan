@@ -130,7 +130,15 @@ Add the NAS mount to `/etc/fstab`, substituting your address and export path.
 ```
 
 The last three options have the server wait for the NAS when the machine starts.
-Then build and install, with [Rust](https://rustup.rs):
+Then install the `filgruvan-server` package from the
+[releases page](https://github.com/twarge/filgruvan/releases). The one called
+`filgruvan` is the client, for computers that are to have the files.
+
+```bash
+sudo apt install nfs-common ./filgruvan-server_*.deb
+```
+
+Or build it yourself, with [Rust](https://rustup.rs):
 
 ```bash
 sudo apt install build-essential pkg-config libssl-dev nfs-common poppler-utils
@@ -138,6 +146,9 @@ sudo apt install build-essential pkg-config libssl-dev nfs-common poppler-utils
 ```bash
 make server && sudo deploy/linux/install.sh
 ```
+
+To go from that to the package, just install it: it shows the commands to run
+first. [How updates work](docs/operations.md#updating-the-package).
 
 **3b. On a Mac** with Xcode and Rust. The installer also mounts the NAS at
 every start.
@@ -254,20 +265,31 @@ with a spare Mac or macOS account and a backup before you allow it.
 
 ## Set up a Linux computer
 
-The Linux client is new. It was tried on Ubuntu 24.04 only, so keep a copy of
+The Linux client is new, so keep a copy of
 important files elsewhere for now. It needs the folder to be on a disk of the
 computer itself, such as ext4. Network drives and most USB sticks can't do
 what it needs, and it says so.
 
-1. Build and install it for yourself, without `sudo`, with
-   [Rust](https://rustup.rs):
+1. Install the package for your system from the
+   [releases page](https://github.com/twarge/filgruvan/releases): the `.deb` on
+   Ubuntu 24.04 or later and Debian 13, or the `.rpm` for your version of Fedora.
 
    ```bash
-   sudo apt install build-essential pkg-config libssl-dev
+   sudo apt install ./filgruvan_*.deb
    ```
+   ```bash
+   sudo dnf install ./filgruvan-*.rpm
+   ```
+
+   Or build it for yourself alone, with [Rust](https://rustup.rs), a C compiler,
+   `pkg-config` and OpenSSL's development files:
+
    ```bash
    make linux && linux/install.sh
    ```
+
+   To go from that to the package, first delete `~/.local/bin/filer` and
+   `~/.config/systemd/user/filer.service`, or the old one keeps running.
 2. Sign in. Your browser opens, and your files then arrive in `~/Filer`.
 
    ```bash
@@ -297,7 +319,7 @@ by itself when you sign in to the computer.
 
 If the server ends the session, the files are removed from the computer. What
 was never sent stays, in a folder such as `~/Filer - Not Sent 2026-12-23`.
-[How it works](docs/linux-client.md)
+[How it works](docs/linux-client.md) · [How the packages are made](docs/linux-packages.md)
 
 ## Sharing a folder
 

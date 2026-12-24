@@ -214,7 +214,7 @@ It also builds on a Mac, without inotify and leases, to work on. Only Linux is s
 | Step | What | Rough size, tests included |
 |---|---|---|
 | **1. First version** | All of the above: sync both ways, `sign-in`, `status`, `sign-out`, the service, an installer from source | 4,000–5,000 lines |
-| **2. For everyday use** | A `.deb` for Ubuntu and Debian and an `.rpm` for Fedora. A choice of folders, which can follow *Keep Downloaded*. Desktop notices | 800 |
+| **2. For everyday use** | A `.deb` for Ubuntu and Debian and an `.rpm` for Fedora ([built](linux-packages.md)). A choice of folders, which can follow *Keep Downloaded*. Desktop notices | 800 |
 | **3. On the desktop** | Marks and menu in GNOME Files, Nemo and Dolphin (*Share with…*, *Copy Link*, *Timeline*), all through one socket of the service. A small window | 2,000 |
 | **4. On demand** | The kernel's way, with a small helper that runs as root, once the systems in use have 6.14 or later. Studied anew then | Unknown |
 
@@ -279,4 +279,4 @@ No other test had found these. Each has a test of its own now. The two that lost
 
 ### Not tested
 
-Other distributions, Intel processors, FIPS mode, a real desktop with its browser, btrfs and XFS, a real power cut, and more than about 6,000 files. The two live servers don't have the code page yet, so signing in without a browser waits for their next update.
+Other distributions, Intel processors, FIPS mode, a real desktop with its browser, btrfs and XFS, a real power cut, and more than about 6,000 files. The [packages](linux-packages.md) came later the same day, with the tests run on Fedora 45 too.

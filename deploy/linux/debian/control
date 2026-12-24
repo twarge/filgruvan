@@ -1,0 +1,26 @@
+Source: filgruvan-server
+Section: net
+Priority: optional
+Maintainer: Filgruvan <twarge@users.noreply.github.com>
+Build-Depends: cargo-1.97 | cargo (>= 1.90),
+               debhelper-compat (= 13),
+               libssl-dev,
+               pkgconf,
+               rustc-1.97 | rustc (>= 1.90)
+Standards-Version: 4.6.2
+Homepage: https://github.com/twarge/filgruvan
+Rules-Requires-Root: no
+
+Package: filgruvan-server
+Architecture: amd64 arm64
+Pre-Depends: ${misc:Pre-Depends}
+Depends: ca-certificates, ${misc:Depends}, ${shlibs:Depends}
+Recommends: poppler-utils
+Suggests: nfs-common
+Description: file server with encryption, for Macs, iPhones and Linux
+ Filgruvan keeps people's files on a server that you run yourself, encrypted on
+ its storage, and gives them the same files in Finder, on an iPhone or iPad, on
+ Linux and in a browser. People sign in through Pocket ID.
+ .
+ It starts once you have configured it. The program for a Linux computer that
+ is to have the files is in the package filgruvan.

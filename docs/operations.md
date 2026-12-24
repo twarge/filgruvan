@@ -31,7 +31,7 @@ Start with [the handbook](guide.md) for client behavior and [the review](correct
 Use the appropriate command prefix for every administrative operation. For example, on Ubuntu run
 
 ```sh
-sudo -u filgruvan /usr/local/bin/filgruvan check
+sudo -u filgruvan filgruvan check
 ```
 
 On macOS run
@@ -75,6 +75,31 @@ Pause writes and update the Apple clients first, then the server. Reload open br
 Plan for higher storage use from recoverable immediate deletes. Multipart uploads flush each accepted part and read it back. Parts that came before a server restart are read again when the upload finishes, which can take minutes for a very large file. Check available space and measure upload times on your storage. See [upload verification](review-storage.md) and [Mac policy migration](review-mac.md).
 
 Record the running revision and configuration. Preserve the database, store and matching key before upgrading. Build with `make server` and use the appropriate installer. Both installers restart a running service. Check logs, run `check` and repeat the two-way sync test. Update clients together for features that span server and extension. For rollback, preserve the previous binary and its compatible data set. Check schema compatibility before using an older binary.
+
+### Updating the package
+
+On Ubuntu, with the `filgruvan-server` package:
+
+```sh
+sudo apt install ./filgruvan-server_*.deb
+```
+
+Before anything is replaced, the running server stops and its database is copied to `/var/backups/filgruvan-server`. If that fails, the old version starts again and the update is off. Otherwise the new version starts, and `apt` reports an error if it doesn't keep running for five seconds. The last five copies are kept. They are on the server's own disk, unencrypted like the database itself, and only root can open them. A stopped server is copied too, and stays stopped.
+
+**If the new version didn't start**, go back to the old one with the copy from before the update:
+
+```sh
+sudo systemctl stop filgruvan
+sudo ls /var/backups/filgruvan-server
+sudo mkdir -m 0700 /root/filgruvan-newer && sudo sh -c 'mv /var/lib/filgruvan/filgruvan.db* /root/filgruvan-newer/'
+sudo sh -c 'cp -p /var/backups/filgruvan-server/COPY/filgruvan.db* /var/lib/filgruvan/'
+sudo apt install --allow-downgrades ./filgruvan-server_OLDER.deb
+sudo systemctl start filgruvan
+```
+
+**If the new version did run**, don't use that copy. Clients aren't told that the database went back in time, and could miss changes. Stop the server, install the older package and [restore](#restore-a-server) a backup from before the update with `restore NAME`. What was changed since then is lost on the server.
+
+Removing or purging the package leaves `/etc/filgruvan`, `/var/lib/filgruvan`, the copies and the stored files. Settings that a new version adds have defaults. The annotated ones are in `/usr/share/filgruvan-server/filgruvan.example.toml`.
 
 ## Backups and verification
 

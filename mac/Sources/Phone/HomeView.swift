@@ -172,6 +172,7 @@ private struct SignInView: View {
     private let done: (String?) -> Void
     @Environment(Servers.self) private var servers
     @Environment(\.webAuthenticationSession) private var browser
+    @FocusState private var isTyping: Bool
 
     init(_ text: String, isMore: Bool = false, done: @escaping (String?) -> Void) {
         _signIn = State(initialValue: SignIn(text))
@@ -189,6 +190,7 @@ private struct SignInView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.go)
+                .focused($isTyping)
                 .accessibilityLabel("Server address")
                 .onSubmit(start)
             if let problem = signIn.problem { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
@@ -203,5 +205,10 @@ private struct SignInView: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func start() { signIn.start(servers, browser, done: done) }
+    private func start() {
+        // On an iPad the browser is a sheet over this. A field that keeps the
+        // keyboard may leave none for the passcode that a passkey asks for.
+        isTyping = false
+        signIn.start(servers, browser, done: done)
+    }
 }

@@ -1,0 +1,3 @@
+server/target/release/filgruvan usr/bin
+server/filgruvan.example.toml usr/share/filgruvan-server
+debian/units/* usr/lib/systemd/system

@@ -5,6 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 [ "$(id -u)" = 0 ] || { echo "Run this with sudo." >&2; exit 1; }
+! dpkg -s filgruvan-server >/dev/null 2>&1 || { echo "The filgruvan-server package is installed. Update that instead." >&2; exit 1; }
 binary=server/target/release/filgruvan
 [ -x "$binary" ] || { echo "Build the server first: make server" >&2; exit 1; }
 

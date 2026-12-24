@@ -1,0 +1,51 @@
+#!/bin/sh
+set -e
+
+# A server that install.sh put here would hide the package's: its service is in
+# a folder that comes first, and so is its program.
+if [ "$1" = install ] && { [ -f /etc/systemd/system/filgruvan.service ] || [ -e /usr/local/bin/filgruvan ]; }; then
+    cat >&2 <<END
+This server was installed by hand. Its settings, keys and files can stay. First stop it and put
+its program aside, then install this package again:
+  sudo systemctl disable --now filgruvan.service filgruvan-reader.socket
+  sudo mkdir -m 0700 /root/filgruvan-by-hand
+  sudo mv /usr/local/bin/filgruvan /etc/systemd/system/filgruvan.service /etc/systemd/system/filgruvan-reader* /root/filgruvan-by-hand/
+  sudo systemctl daemon-reload
+END
+    exit 1
+fi
+
+# A new version may change the database so that the old one can't read it any more. So
+# there is a copy first, and without one there is no update.
+settings=/etc/filgruvan/filgruvan.toml
+if [ "$1" = install ] || [ "$1" = upgrade ]; then
+    [ -e "$settings" ] || exit 0
+    data=$(sed -n '/^\[/q; s/^data *= *["'\'']\([^"'\'']*\)["'\''].*/\1/p' "$settings")
+    [ -n "$data" ] || { echo "$settings doesn't say where the data is, so nothing was changed." >&2; exit 1; }
+    case "$data" in /*) ;; *) data=/etc/filgruvan/$data ;; esac
+    [ -e "$data/filgruvan.db" ] || exit 0
+
+    running=
+    if [ -d /run/systemd/system ]; then
+        case "$(systemctl show --property ActiveState --value filgruvan.service)" in
+            active|activating|reloading) running=yes; systemctl stop filgruvan.service ;;
+        esac
+    fi
+    copy=/var/backups/filgruvan-server/$(date +%Y%m%d-%H%M%S)_before_${3:-update}
+    stop() {
+        rm -rf "$copy"
+        [ -z "$running" ] || systemctl start filgruvan.service || true
+        echo "$1 So nothing was changed." >&2
+        exit 1
+    }
+    if [ -e "$data/lock" ] && ! flock --nonblock "$data/lock" true; then stop "Something else is using the database."; fi
+    (
+        umask 077
+        mkdir -p "$copy" && cp -p "$data/filgruvan.db" "$copy/" &&
+            { [ ! -e "$data/filgruvan.db-wal" ] || cp -p "$data/filgruvan.db-wal" "$copy/"; } && sync -f "$copy"
+    ) || stop "The database couldn't be copied to $copy."
+    # For postinst, also if the update is called off.
+    [ -z "$running" ] || touch /run/filgruvan-server.restart
+fi
+
+#DEBHELPER#

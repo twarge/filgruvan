@@ -174,7 +174,7 @@ It must be mounted and empty. If it holds anything, stop and ask.
 git clone https://github.com/twarge/filgruvan.git ~/filgruvan && cd ~/filgruvan
 (cd server && cargo test)
 make server && sudo deploy/linux/install.sh
-ldd /usr/local/bin/filgruvan | grep -E 'libssl|libcrypto'
+ldd "$(command -v filgruvan)" | grep -E 'libssl|libcrypto'
 ```
 
 - If the build or a test fails, report the full error. Don't change the code

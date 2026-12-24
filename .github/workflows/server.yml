@@ -1,0 +1,138 @@
+name: Server for Linux
+
+# Tests the server on Linux and builds its package, which is kept with each run for 14 days.
+# A tag such as server-v0.1.0 also puts it on the releases page.
+on:
+  push:
+    branches: [main]
+    tags: ['server-v*']
+    paths: ['server/**', 'deploy/linux/**', 'linux/packaging/*.sh', '.github/workflows/server.yml']
+  pull_request:
+    paths: ['server/**', 'deploy/linux/**', 'linux/packaging/*.sh', '.github/workflows/server.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: linux/packaging/source.sh source server
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: source
+          path: source/*.tar.xz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
+  test:
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      # unzip, which a test uses, needs it for names such as Å.
+      LANG: C.UTF-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the tools
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates cargo-1.97 gcc libc6-dev libssl-dev openssl pkgconf poppler-utils rustc-1.97 unzip
+          echo /usr/lib/rust-1.97/bin >> "$GITHUB_PATH"
+      - run: openssl version && cd server && cargo test --locked --no-fail-fast
+
+  deb:
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    container: ubuntu:24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: source
+          path: source
+      - name: Install the tools
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends build-essential cargo-1.97 debhelper libssl-dev lintian pkgconf rustc-1.97 xz-utils
+      - run: linux/packaging/deb.sh source/*.tar.xz packages
+      - run: lintian --allow-root --fail-on error packages/*.deb
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deb-${{ runner.arch }}
+          path: packages/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # On a whole system, as it is about the service: installing, updating, a version that
+  # doesn't start, removing, and taking over from deploy/linux/install.sh.
+  install:
+    needs: deb
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, packages: deb-X64 }
+          - { runner: ubuntu-24.04-arm, packages: deb-ARM64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.packages }}
+          path: packages
+      - run: sudo apt-get update -qq && deploy/linux/test-package.sh packages/*.deb
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/server-v')
+    needs: [test, install]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: packages
+          pattern: deb-*
+          merge-multiple: true
+      - run: cd packages && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+      # Anyone can check where a package comes from: gh attestation verify FILE -R twarge/filgruvan
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: packages/*
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" packages/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "Filgruvan server ${GITHUB_REF_NAME#server-v}" --generate-notes
