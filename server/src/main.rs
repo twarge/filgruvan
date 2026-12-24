@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 use filgruvan::{
     app::{self, Lock},
+    audit::{By, Entry, Event},
     auth::Provider,
     config::Config,
     crypto, db,
@@ -88,10 +89,13 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Runtime::new().map_err(|e| e.to_string())
 }
 
-async fn stop_signal() {
+/// It listens for them from here on, not only once it is waited for: a stop
+/// just after the start is to be an orderly one too.
+fn stop_signal() -> impl Future<Output = ()> + Send + 'static {
     use tokio::signal::unix::{SignalKind, signal};
     let mut terminate = signal(SignalKind::terminate()).unwrap();
-    tokio::select! { _ = terminate.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
+    let mut interrupt = signal(SignalKind::interrupt()).unwrap();
+    async move { tokio::select! { _ = terminate.recv() => {}, _ = interrupt.recv() => {} } }
 }
 
 fn init(config: &Config) -> Result<(), String> {
@@ -197,6 +201,7 @@ fn restore(config: &Config, name: Option<String>) -> Result<(), String> {
     let db = db::Db::open(&temporary, None)?;
     db.run_blocking(|tx| {
         db::restored(tx)?;
+        Entry::new(Event::RestoreBackup, &By::command()).saying(&name).save(tx)?;
         Ok(tx.query_row("PRAGMA integrity_check", (), |r| r.get::<_, String>(0))?)
     })
     .map_err(|e| format!("{name}: {e:?}"))
@@ -246,6 +251,8 @@ fn rotate_key(config: &Config) -> Result<(), String> {
     db.run_blocking(|tx| {
         let key = db::token_key(tx, store.keys())?;
         db::save_token_key(tx, store.keys(), &key)?;
+        let entry = Entry::new(Event::RotateKey, &By::command()).with("objects", objects.len());
+        if failed > 0 { entry.failed("rewrap").with("failed", failed).save(tx)? } else { entry.save(tx)? }
         Ok(tx.execute("DELETE FROM uploads", ())?)
     })
     .map_err(|e| format!("{e:?}"))?;

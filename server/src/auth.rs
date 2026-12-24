@@ -7,9 +7,10 @@
 
 use crate::{
     app::{App, Inner},
+    audit::{self, By, Entry, Event, Origin, Trail},
     config::{Config, SignIn},
     crypto::{fetch, new_id, new_secret, random, sha256, verify_es256, verify_es384, verify_rs256},
-    db::{self, now},
+    db::now,
     error::{Error, Result},
     model::{self, User},
 };
@@ -23,6 +24,7 @@ use axum::{
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD as B64, prelude::BASE64_STANDARD};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::json;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -442,7 +444,8 @@ struct CallbackQuery {
 
 /// Back from the provider.
 async fn callback(State(app): State<App>, client: Client, headers: HeaderMap, Query(q): Query<CallbackQuery>) -> Response {
-    match finish(&app, &client, &headers, q).await {
+    let mut stage = "not_begun_here";
+    match finish(&app, &client, &headers, q, &mut stage).await {
         Ok(response) => response,
         // This is a page someone is looking at, not an answer to a script.
         Err(e) => {
@@ -451,13 +454,34 @@ async fn callback(State(app): State<App>, client: Client, headers: HeaderMap, Qu
                 Error::Unavailable(_) => "unavailable",
                 _ => "failed",
             };
+            // Whoever is in no group has an entry with their name already.
+            if !matches!(e, Error::Forbidden(_)) {
+                let why = match e {
+                    Error::Unavailable(_) => "provider_unavailable",
+                    Error::Internal(_) => "server_error",
+                    _ => stage,
+                };
+                sign_in_failed(&app, &client.0, why, None).await;
+            }
             _ = e.into_response(); // Logs it.
             Redirect::to(&format!("/?sign-in={reason}")).into_response()
         }
     }
 }
 
-async fn finish(app: &App, client: &Client, headers: &HeaderMap, q: CallbackQuery) -> Result<Response> {
+/// Anyone can cause these, so many of a kind are one.
+async fn sign_in_failed(app: &App, address: &str, why: &'static str, user: Option<&User>) {
+    let mut entry = Entry::new(Event::SignInFailed, &By::unknown(Origin::at(address))).failed(why).saying(why.replace('_', " "));
+    if let Some(user) = user {
+        entry = entry.about("user", &user.id, &user.name);
+    }
+    audit::repeated(app, format!("{address} sign-in {why}"), entry, None).await;
+}
+
+/// `stage` tells how far it got, in words for the audit log.
+async fn finish(
+    app: &App, client: &Client, headers: &HeaderMap, q: CallbackQuery, stage: &mut &'static str,
+) -> Result<Response> {
     let state = q.state.ok_or(Error::SignedOut)?;
     // The same browser that set out: nobody can hand someone else's sign-in
     // to a victim as a link.
@@ -465,6 +489,7 @@ async fn finish(app: &App, client: &Client, headers: &HeaderMap, q: CallbackQuer
         return Err(Error::SignedOut);
     }
     let flow = recall(&app.provider.flows, &state).ok_or(Error::SignedOut)?;
+    *stage = "refused_by_provider";
     if let Some(error) = q.error {
         return Err(Refusal::Refused(format!("the provider says {error}")).into());
     }
@@ -478,6 +503,7 @@ async fn finish(app: &App, client: &Client, headers: &HeaderMap, q: CallbackQuer
             ("code_verifier", &flow.verifier),
         ])
         .await?;
+    *stage = "bad_token";
     let id_token = tokens.id_token.ok_or(Error::SignedOut)?;
     let (token, claims) = app.provider.verify(&id_token).await?;
     if token.nonce.as_ref() != Some(&flow.nonce) {
@@ -487,16 +513,20 @@ async fn finish(app: &App, client: &Client, headers: &HeaderMap, q: CallbackQuer
     let address = client.0.clone();
     if !app.provider.admits(&claims) {
         let who = claims.email.or(claims.preferred_username).unwrap_or(claims.sub);
-        app.db.run(move |tx| db::audit(tx, None, "sign_in_refused", &who, &address)).await?;
+        let refused = Entry::new(Event::SignInRefused, &By::unknown(Origin::at(&address)));
+        let refused = refused.refused("not_in_group").with("who", &who).saying(who);
+        app.db.run(move |tx| refused.save(tx)).await?;
         return Err(Error::Forbidden("You’re not in a group that may use Filgruvan."));
     }
     let is_admin = app.provider.is_admin(&claims);
-    let user = app.db.run(move |tx| save_user(tx, claims, is_admin)).await?;
+    let from = Origin::at(&address);
+    let origin = from.clone();
+    let user = app.db.run(move |tx| save_user(tx, claims, is_admin, Some(&origin))).await?;
     let grant = Grant { refresh_token: tokens.refresh_token, provider_session: token.sid };
     let clear = cookie(app, "filgruvan-flow", "", 0);
     match flow.purpose {
         Purpose::Web { return_to } => {
-            let secret = create_session(app, &user, "web", &client.browser(headers), grant, address).await?;
+            let secret = create_session(app, &user, "web", &client.browser(headers), grant, from).await?;
             let session = cookie(app, "filgruvan-session", &secret, WEB_SESSION / 1000);
             let cookies = axum::response::AppendHeaders([(header::SET_COOKIE, clear), (header::SET_COOKIE, session)]);
             Ok((cookies, Redirect::to(&return_to)).into_response())
@@ -534,8 +564,8 @@ fn code_page(name: &str, code: &str) -> String {
 }
 
 /// Records what the provider says about someone. A first sign-in also makes
-/// their own space.
-fn save_user(db: &Connection, claims: Claims, is_admin: bool) -> Result<User> {
+/// their own space. `from` is where they are signing in, if they are.
+fn save_user(db: &Connection, claims: Claims, is_admin: bool, from: Option<&Origin>) -> Result<User> {
     let name = [claims.name, claims.preferred_username, claims.email.clone()]
         .into_iter()
         .flatten()
@@ -543,6 +573,16 @@ fn save_user(db: &Connection, claims: Claims, is_admin: bool) -> Result<User> {
         .unwrap_or_else(|| "Someone".into());
     let email = claims.email.unwrap_or_default();
     let groups = serde_json::to_string(&claims.groups).unwrap();
+    let about = |name: &str, email: &str, mut groups: Vec<String>, is_admin: bool| {
+        groups.sort(); // They come in any order.
+        [("name", json!(name)), ("email", json!(email)), ("groups", json!(groups)), ("is_admin", json!(is_admin))]
+    };
+    let query = "SELECT name, email, groups, is_admin FROM users WHERE subject = ?1";
+    let was = db.query_row(query, [&claims.sub], |r| {
+        let groups = serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default();
+        Ok(about(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?, groups, r.get(3)?))
+    });
+    let (was, is) = (was.optional()?, about(&name, &email, claims.groups.clone(), is_admin));
     let id: String = db.query_row(
         "INSERT INTO users VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
          ON CONFLICT (subject) DO UPDATE SET name = ?3, email = ?4, groups = ?5, is_admin = ?6, seen_at = ?7
@@ -554,14 +594,27 @@ fn save_user(db: &Connection, claims: Claims, is_admin: bool) -> Result<User> {
     if !has_space {
         model::create_space(db, "My Files", Some(&id), None)?;
     }
+    let by = from.map_or_else(By::server, |from| By::user(&id, &name, from.clone()));
+    let entry = |event| Entry::new(event, &by).about("user", &id, &name).saying(&name);
+    match was {
+        None => is.into_iter().fold(entry(Event::AddUser), |entry, (key, now)| entry.with(key, now)).save(db)?,
+        Some(was) if was != is => {
+            let changed = was.into_iter().zip(is).filter(|(was, is)| was != is);
+            changed.fold(entry(Event::ChangeUser), |entry, ((key, was), (_, now))| entry.with(key, json!({ "was": was, "now": now }))).save(db)?;
+        }
+        Some(_) => {}
+    }
     Ok(User { id, name, email, groups: claims.groups, is_admin })
 }
 
 async fn create_session(
-    app: &App, user: &User, kind: &'static str, name: &str, grant: Grant, address: String,
+    app: &App, user: &User, kind: &'static str, name: &str, grant: Grant, from: Origin,
 ) -> Result<String> {
     let secret = new_secret();
-    let (id, user, name, token) = (new_id(), user.id.clone(), name.to_owned(), sha256(secret.as_bytes()));
+    let (id, name, token) = (new_id(), name.to_owned(), sha256(secret.as_bytes()));
+    let from = Origin { via: Some(kind.into()), client: Some(name.clone()), session: Some(id.clone()), ..from };
+    let entry = Entry::new(Event::SignIn, &By::user(&user.id, &user.name, from)).saying(&name);
+    let user = user.id.clone();
     let sealed = grant.refresh_token.map(|t| app.token_key.seal(id.as_bytes(), t.as_bytes()));
     let lasts = if kind == "web" { WEB_SESSION } else { DEVICE_SESSION };
     app.db
@@ -570,10 +623,33 @@ async fn create_session(
                 "INSERT INTO sessions VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?6)",
                 (&id, token, &user, kind, &name, now(), now() + lasts, grant.provider_session, sealed),
             )?;
-            db::audit(tx, Some(&user), "sign_in", &name, &address)
+            entry.save(tx)
         })
         .await?;
     Ok(secret)
+}
+
+/// Ends the sessions that `which` names, with a line in the audit log for each.
+pub fn end_sessions(
+    db: &Connection, by: &By, event: Event, why: Option<&str>, which: &str, values: impl rusqlite::Params,
+) -> Result<Vec<String>> {
+    let query = format!(
+        "DELETE FROM sessions WHERE {which}
+         RETURNING id, kind, name, user, (SELECT name FROM users WHERE id = user)"
+    );
+    let mut query = db.prepare_cached(&query)?;
+    let ended = query.query_map(values, |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, Option<String>>(4)?.unwrap_or_default()))
+    })?;
+    let ended: Vec<(String, String, String, String, String)> = ended.collect::<rusqlite::Result<_>>()?;
+    let mut names = vec![];
+    for (id, kind, name, user, user_name) in ended {
+        let entry = Entry::new(event, by).about("user", &user, &user_name).saying(&name);
+        let entry = entry.with("session", &id).with("via", kind).with("client", &name);
+        if let Some(why) = why { entry.because(why).save(db)? } else { entry.save(db)? }
+        names.push(name);
+    }
+    Ok(names)
 }
 
 #[derive(Deserialize)]
@@ -585,20 +661,24 @@ struct DeviceToken {
 /// The app collects its session, proving that it is the one that asked: the
 /// code alone, caught by another app claiming our URL scheme, is worthless.
 async fn device_token(State(app): State<App>, client: Client, Json(q): Json<DeviceToken>) -> Result<Response> {
-    let pending = recall(&app.provider.codes, &sha256(q.code.as_bytes())).ok_or(Error::SignedOut)?;
+    let Some(pending) = recall(&app.provider.codes, &sha256(q.code.as_bytes())) else {
+        sign_in_failed(&app, &client.0, "unknown_code", None).await;
+        return Err(Error::SignedOut);
+    };
     if B64.encode(sha256(q.verifier.as_bytes())) != pending.challenge {
+        sign_in_failed(&app, &client.0, "code_of_another_device", Some(&pending.user)).await;
         return Err(Error::SignedOut);
     }
-    let token = create_session(&app, &pending.user, "device", &pending.name, pending.grant, client.0).await?;
+    let from = Origin::at(&client.0);
+    let token = create_session(&app, &pending.user, "device", &pending.name, pending.grant, from).await?;
     Ok(Json(serde_json::json!({ "token": token, "user": pending.user })).into_response())
 }
 
-async fn logout(State(app): State<App>, session: Session, client: Client) -> Result<Response> {
+async fn logout(State(app): State<App>, session: Session) -> Result<Response> {
     let provider = app.provider.known(DAY).await.ok().and_then(|k| k.metadata.end_session_endpoint.clone());
     app.db
         .run(move |tx| {
-            tx.execute("DELETE FROM sessions WHERE id = ?1", [&session.id])?;
-            db::audit(tx, Some(&session.user.id), "sign_out", "", &client.0)
+            end_sessions(tx, &session.by(), Event::SignOut, None, "id = ?1", [&session.id]).map(drop)
         })
         .await?;
     let clear = [(header::SET_COOKIE, cookie(&app, "filgruvan-session", "", 0))];
@@ -613,19 +693,30 @@ struct LogoutForm {
 /// Pocket ID calls this when someone signs out of it, or is disabled. Their
 /// browsers are signed out at once. Their Macs are checked at once: signing
 /// out of a browser shouldn't take a Mac's files away, but being disabled must.
-async fn backchannel_logout(State(app): State<App>, Form(form): Form<LogoutForm>) -> StatusCode {
+async fn backchannel_logout(State(app): State<App>, client: Client, Form(form): Form<LogoutForm>) -> StatusCode {
     const EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
-    let Ok((token, _)) = app.provider.verify(&form.logout_token).await else { return StatusCode::BAD_REQUEST };
-    let meant = token.events.as_ref().is_some_and(|e| e.contains_key(EVENT)) && token.nonce.is_none();
-    if !meant || (token.sub.is_none() && token.sid.is_none()) {
-        return StatusCode::BAD_REQUEST;
-    }
+    let meant = |token: &Token| {
+        token.events.as_ref().is_some_and(|e| e.contains_key(EVENT)) && token.nonce.is_none()
+            && (token.sub.is_some() || token.sid.is_some())
+    };
+    let token = match app.provider.verify(&form.logout_token).await {
+        Ok((token, _)) if meant(&token) => token,
+        _ => {
+            let asked = "POST /auth/backchannel-logout";
+            let entry = Entry::new(Event::AccessRefused, &By::unknown(Origin::at(&client.0)));
+            let entry = entry.refused("bad_logout_token").with("asked", asked).saying(asked);
+            audit::repeated(&app, format!("{} {asked}", client.0), entry, None).await;
+            return StatusCode::BAD_REQUEST;
+        }
+    };
+    let by = By { from: Origin::at(&client.0), ..By::server() };
     let done = app
         .db
         .run(move |tx| {
             let affected = "((?1 IS NOT NULL AND provider_session = ?1)
                 OR (?1 IS NULL AND user = (SELECT id FROM users WHERE subject = ?2)))";
-            tx.execute(&format!("DELETE FROM sessions WHERE kind = 'web' AND {affected}"), (&token.sid, &token.sub))?;
+            let which = format!("kind = 'web' AND {affected}");
+            end_sessions(tx, &by, Event::SessionEnded, Some("signed_out_of_provider"), &which, (&token.sid, &token.sub))?;
             let mut devices = tx.prepare(
                 "SELECT s.id FROM sessions s JOIN users u ON u.id = s.user
                  WHERE s.kind = 'device' AND (s.provider_session = ?1 OR u.subject = ?2)",
@@ -689,14 +780,13 @@ async fn try_recheck(app: &App, session: &str) -> Result<()> {
     let end = |reason: &'static str, whole_user: bool| {
         let (session, user) = (session.to_owned(), user.clone());
         app.db.run(move |tx| {
-            let query = "DELETE FROM sessions WHERE id = ?1 OR (?2 AND user = ?3)";
-            tx.execute(query, (session, whole_user, &user))?;
-            db::audit(tx, Some(&user), "session_ended", reason, "")
+            let which = "id = ?1 OR (?2 AND user = ?3)";
+            end_sessions(tx, &By::server(), Event::SessionEnded, Some(reason), which, (session, whole_user, &user)).map(drop)
         })
     };
     let tokens = match app.provider.token(&[("grant_type", "refresh_token"), ("refresh_token", &token)]).await {
         Ok(tokens) => tokens,
-        Err(Refusal::Refused(_)) => return end("The identity provider no longer vouches for it", false).await,
+        Err(Refusal::Refused(_)) => return end("refused_by_provider", false).await,
         Err(away) => return Err(away.into()),
     };
     // The old token is spent: keep the new one before anything can go wrong.
@@ -707,15 +797,15 @@ async fn try_recheck(app: &App, session: &str) -> Result<()> {
     let known = app.provider.known(HOUR).await?;
     let claims: Claims = get_json(&known.metadata.userinfo_endpoint, Some(&tokens.access_token)).await?;
     if claims.sub != subject {
-        return end("The identity provider answered for someone else", false).await;
+        return end("provider_answered_for_someone_else", false).await;
     }
     if !app.provider.admits(&claims) {
-        return end("No longer in a group that may use Filgruvan", true).await;
+        return end("not_in_group", true).await;
     }
     let (id, is_admin) = (session.to_owned(), app.provider.is_admin(&claims));
     app.db
         .run(move |tx| {
-            save_user(tx, claims, is_admin)?;
+            save_user(tx, claims, is_admin, None)?;
             tx.execute("UPDATE sessions SET checked_at = ?2 WHERE id = ?1", (id, now()))?;
             Ok(())
         })
@@ -734,6 +824,10 @@ pub struct Session {
     /// downloaded, and so isn't to hear of the one that others share.
     #[serde(skip)]
     pub keeps_apart: bool,
+    #[serde(skip)]
+    pub from: Origin,
+    #[serde(skip)]
+    pub trail: Trail,
 }
 
 impl Session {
@@ -743,7 +837,7 @@ impl Session {
             .run(move |tx| {
                 let found = tx
                     .prepare_cached(
-                        "SELECT s.id, s.kind, s.used_at, u.id, u.name, u.email, u.groups, u.is_admin
+                        "SELECT s.id, s.kind, s.used_at, u.id, u.name, u.email, u.groups, u.is_admin, s.name
                          FROM sessions s JOIN users u ON u.id = s.user
                          WHERE s.token = ?1 AND s.expires_at > ?2 AND s.checked_at > ?3",
                     )?
@@ -755,7 +849,10 @@ impl Session {
                             groups: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
                             is_admin: r.get(7)?,
                         };
-                        Ok((Session { id: r.get(0)?, kind: r.get(1)?, user, keeps_apart: false }, r.get::<_, i64>(2)?))
+                        let (id, kind): (String, String) = (r.get(0)?, r.get(1)?);
+                        let from = Origin { via: Some(kind.clone()), client: r.get(8)?, session: Some(id.clone()), ..Origin::default() };
+                        let session = Session { id, kind, user, keeps_apart: false, from, trail: Trail::default() };
+                        Ok((session, r.get::<_, i64>(2)?))
                     })
                     .optional()?;
                 let (session, used) = found.ok_or(Error::SignedOut)?;
@@ -768,6 +865,23 @@ impl Session {
                 Ok(session)
             })
             .await
+    }
+
+    /// For the audit log.
+    pub fn by(&self) -> By {
+        By::user(&self.user.id, &self.user.name, self.from.clone())
+    }
+
+    /// The same, with where this request came from.
+    async fn found(app: &App, secret: &str, parts: &Parts) -> Result<Self> {
+        let trail = parts.extensions.get::<Trail>().cloned().unwrap_or_default();
+        trail.has_credential();
+        let session = Self::find(app, secret).await?;
+        let Origin { via, client, session: id, .. } = session.from.clone();
+        let from = Origin { via, client, session: id, ..Origin::at(&audit::address(&parts.extensions)) };
+        let session = Self { from, trail: trail.clone(), ..session };
+        trail.is_by(session.by());
+        Ok(session)
     }
 
     /// Who this is by now, if they are still signed in. A request can take long
@@ -800,7 +914,7 @@ impl FromRequestParts<App> for Session {
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self> {
         let bearer = parts.headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
         if let Some(token) = bearer.and_then(|v| v.strip_prefix("Bearer ")) {
-            let session = Self::find(app, token).await?;
+            let session = Self::found(app, token, parts).await?;
             let keeps_apart = parts.headers.contains_key("x-filgruvan-keeps-apart");
             return Ok(Self { keeps_apart, ..session });
         }
@@ -810,7 +924,7 @@ impl FromRequestParts<App> for Session {
         if changes && !parts.headers.contains_key("x-filgruvan") {
             return Err(Error::Forbidden("That request didn’t come from Filgruvan."));
         }
-        Self::find(app, token).await
+        Self::found(app, token, parts).await
     }
 }
 
@@ -865,7 +979,6 @@ impl FromRequestParts<App> for Client {
     type Rejection = std::convert::Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &App) -> std::result::Result<Self, Self::Rejection> {
-        let peer = parts.extensions.get::<axum::extract::ConnectInfo<crate::serve::Peer>>();
-        Ok(Self(peer.map(|p| p.0.0.ip().to_canonical().to_string()).unwrap_or_default()))
+        Ok(Self(audit::address(&parts.extensions)))
     }
 }

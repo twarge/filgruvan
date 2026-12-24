@@ -2,6 +2,7 @@
 //! files' contents.
 
 mod admin;
+pub mod audit;
 mod files;
 mod keeping;
 mod logo;
@@ -10,7 +11,7 @@ mod texts;
 
 use crate::{
     app::App,
-    auth::{Admin, Client, Session},
+    auth::{self, Admin, Session},
     db,
     error::{Error, Result},
     model::{self, Access},
@@ -40,6 +41,7 @@ pub fn routes() -> Router<App> {
         .merge(sharing::routes())
         .merge(keeping::routes())
         .merge(admin::routes())
+        .merge(audit::routes())
         .merge(logo::routes())
         .route("/api/{*unknown}", any(async || Error::NotFound))
 }
@@ -48,15 +50,24 @@ pub fn routes() -> Router<App> {
 async fn with_access<T: Send + 'static>(
     app: &App, session: &Session, work: impl FnOnce(&Connection, &Access) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    let who = who(session);
-    app.db.run(move |tx| work(tx, &who(tx)?)).await
+    let (who, trail) = (who(session), session.trail.clone());
+    app.db
+        .run(move |tx| {
+            let access = who(tx)?;
+            let done = work(tx, &access);
+            if matches!(done, Err(Error::NotFound | Error::Forbidden(_))) {
+                trail.kept_from(access.kept_from());
+            }
+            done
+        })
+        .await
 }
 
 /// What this person may see, once there is a connection to ask.
 fn who(session: &Session) -> impl FnOnce(&Connection) -> Result<Access> + Send + 'static {
-    let (id, apart) = (session.id.clone(), session.keeps_apart);
+    let (id, apart, from) = (session.id.clone(), session.keeps_apart, session.from.clone());
     move |db| {
-        let access = Access::of(db, &Session::user(db, &id)?)?;
+        let access = Access::of(db, &Session::user(db, &id)?)?.from(from);
         Ok(if apart { access.keeping(Default::default()) } else { access })
     }
 }
@@ -78,6 +89,7 @@ async fn me(State(app): State<App>, session: Session) -> Result<Json<Value>> {
         "part_size": crate::store::CHUNK,
         "trash_days": app.config.retention.trash_days,
         "logo": logo,
+        "reads_audit": app.config.reads_audit(&session.user),
         "sync_kept_folders": app.config.sync_kept_folders,
         "desktop_and_documents": { "offer": app.config.desktop_and_documents, "folder": own },
     })))
@@ -119,13 +131,14 @@ async fn sessions(State(app): State<App>, session: Session) -> Result<Json<Vec<S
 
 /// One's own session, or anyone's for an administrator.
 async fn end_session(
-    State(app): State<App>, session: Session, client: Client, Path(id): Path<String>,
+    State(app): State<App>, session: Session, Path(id): Path<String>,
 ) -> Result<Json<Value>> {
     app.db
         .run(move |tx| {
-            let query = "DELETE FROM sessions WHERE id = ?1 AND (?2 OR user = ?3) RETURNING name";
-            let name: String = tx.query_row(query, (id, session.user.is_admin, &session.user.id), |r| r.get(0))?;
-            db::audit(tx, Some(&session.user.id), "end_session", &name, &client.0)
+            let (which, by) = ("id = ?1 AND (?2 OR user = ?3)", session.by());
+            let ended = (id, session.user.is_admin, &session.user.id);
+            let ended = auth::end_sessions(tx, &by, crate::audit::Event::EndSession, None, which, ended)?;
+            if ended.is_empty() { Err(Error::NotFound) } else { Ok(()) }
         })
         .await?;
     Ok(Json(json!({})))

@@ -7,7 +7,7 @@ use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD as B64};
 use bytes::Bytes;
 use filgruvan::{
     app::{self, App, Lock},
-    auth,
+    audit, auth,
     config::Config,
     crypto::{new_secret, sha256},
     db::Db,
@@ -729,8 +729,8 @@ async fn an_administrator_manages_without_reading() {
     let overview = ann.get("/api/admin/overview").await.ok();
     assert_eq!((&overview["counts"]["users"], &overview["counts"]["files"]), (&json!(1), &json!(0)));
     assert_eq!(overview["storage"]["ok"], true);
-    let log = ann.get("/api/admin/audit").await.ok();
-    assert_eq!((&log[0]["action"], &log[0]["detail"]), (&json!("delete_user"), &json!("Bob")));
+    let log = log(&ann, "category=people&newest_first=true").await;
+    assert_eq!((&log[0]["type"], &log[0]["summary"]), (&json!("delete_user"), &json!("Bob")));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -769,8 +769,8 @@ async fn a_logo_of_ones_own() {
     ann.call("DELETE", "/api/admin/logo/light", json!({})).await.ok();
     assert_eq!(logo(&bob).await, json!({ "light": null, "dark": now["light"] }));
     assert_eq!(bob.get("/api/logo/light").await.status, 404);
-    let log = ann.get("/api/admin/audit").await.ok();
-    assert_eq!((&log[0]["action"], &log[0]["detail"]), (&json!("remove_logo"), &json!("light")));
+    let log = log(&ann, "category=server&newest_first=true").await;
+    assert_eq!((&log[0]["type"], &log[0]["summary"]), (&json!("remove_logo"), &json!("light")));
 }
 
 /// The paths of all routes in these files.
@@ -1143,7 +1143,8 @@ async fn each_route_asks_who_may() {
     covered.insert("/api/sessions/{id}".into());
     // Anyone signed in sees the logo: `a_logo_of_ones_own`.
     covered.insert("/api/logo/{theme}".into());
-    // `events_arrive_when_something_visible_changes` has this one.
+    // `events_arrive_when_something_visible_changes` has this one, and
+    // `the_audit_log_is_for_auditors` those of the log.
     covered.extend(["/api/events", "/api/{*unknown}"].map(str::to_owned));
     let all = [include_str!("../src/api/mod.rs"), include_str!("../src/api/files.rs"), include_str!("../src/api/sharing.rs"),
         include_str!("../src/api/keeping.rs"), include_str!("../src/api/logo.rs"), include_str!("../src/api/texts.rs")];
@@ -1240,8 +1241,7 @@ async fn only_administrators_manage() {
     assert_eq!(cat.get(&format!("/api/items/{folder}")).await.status, 404);
     ann.call("DELETE", &group, json!({})).await.ok();
     assert_eq!(ann.get("/api/admin/shares").await.ok(), json!([]));
-    let log = ann.get("/api/admin/audit").await.ok();
-    let log: Vec<_> = log.as_array().unwrap().iter().map(|e| format!("{} {}", e["action"], e["detail"]).replace('"', "")).collect();
+    let log: Vec<_> = log(&ann, "limit=1000").await.iter().map(|e| format!("{} {}", e["type"], e["summary"]).replace('"', "")).collect();
     for line in ["delete_group Kin", "change_group Kin: nobody", "share Plans: Family (editor)", "unshare Plans: Family", "create_group Family: Cat"] {
         assert!(log.iter().any(|entry| entry == line), "{line} in {log:?}");
     }
@@ -1408,6 +1408,14 @@ async fn a_backup_and_the_key_are_enough_to_start_again() {
     assert!(ok && text.contains("new master key"), "{text}");
     let (ok, text) = command(&["verify"]);
     assert!(ok && text.contains("1 of 1"), "after rotating: {text}");
+    {
+        let (db, _) = app::open(&config).unwrap();
+        let page = db.run_blocking(|tx| audit::page(tx, &audit::Filter::default(), None, 100, true)).unwrap();
+        let said: Vec<_> = page.events.iter().map(|e| (e["type"].as_str().unwrap(), e["from"]["via"].as_str())).collect();
+        assert_eq!(said[0], ("rotate_key", Some("command")));
+        let restored = page.events.iter().find(|e| e["type"] == "restore_backup").expect("a line where the backup begins");
+        assert_eq!(restored["summary"], name);
+    }
     let (ok, text) = command(&["check"]);
     assert!(ok, "{text}");
 
@@ -1588,4 +1596,308 @@ async fn tls_offers_only_approved_algorithms() {
         assert!(connect(|c| c.set_ciphersuites("TLS_CHACHA20_POLY1305_SHA256").unwrap()).await.is_err(), "ChaCha20");
         assert!(connect(|c| c.set_max_proto_version(Some(SslVersion::TLS1_2)).unwrap()).await.is_err(), "TLS 1.2");
     }
+}
+
+// MARK: - The audit log
+
+/// What the log has, for someone who may read it.
+async fn log(who: &Person<'_>, query: &str) -> Vec<Value> {
+    who.get(&format!("/api/audit/events?{query}")).await.ok()["events"].as_array().unwrap().clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_audit_log_is_for_auditors() {
+    // Cat is in this group, and no administrator.
+    let w = World::with(|config| config.sign_in.audit_group = Some("design".into())).await;
+    let (ann, bob, cat) = (w.browser("ann").await, w.mac("bob").await, w.browser("cat").await);
+    let me = async |who: &Person<'_>| who.get("/api/me").await.ok()["reads_audit"].clone();
+    assert_eq!((me(&ann).await, me(&bob).await, me(&cat).await), (json!(true), json!(false), json!(true)));
+    for route in routes(&[include_str!("../src/api/audit.rs")]) {
+        let path = route.replace("{id}", "x");
+        for method in ["GET", "POST", "DELETE", "PUT", "PATCH"] {
+            let answer = bob.call(method, &path, json!({ "name": "x" })).await;
+            assert!([403, 405].contains(&answer.status), "{method} {route}: {}", answer.status);
+            assert!(!String::from_utf8_lossy(&answer.body).contains("sign_in"), "{method} {route}");
+            assert!([401, 405].contains(&w.raw(method, &path).await), "{method} {route}");
+        }
+        // It can't be changed by those who read it either.
+        for method in ["POST", "DELETE", "PUT", "PATCH"].into_iter().filter(|_| !route.contains("keys")) {
+            assert_eq!(ann.call(method, &path, json!({})).await.status, 405, "{method} {route}");
+        }
+    }
+    assert!(!log(&cat, "").await.is_empty());
+    assert_eq!(cat.get("/api/admin/overview").await.status, 403, "the group opens nothing else");
+
+    // Bob's attempts are in it, with his name.
+    let refused = log(&cat, "type=access_refused&result=refused").await;
+    let his = refused.iter().find(|e| e["actor"]["name"] == "Bob" && e["details"]["asked"] == "GET /api/audit/events").expect("his attempt");
+    assert_eq!((&his["reason"], &his["from"]["client"], &his["from"]["address"]), (&json!("forbidden"), &json!("Test Mac"), &json!("127.0.0.1")));
+
+    // A key reads the log, and that's it.
+    let key = async |who: &Person<'_>, body: Value| who.call("POST", "/api/audit/keys", body).await;
+    for wrong in [json!({ "name": " " }), json!({ "name": "x", "days": 0 }), json!({ "name": "x", "days": 366 })] {
+        assert_eq!(key(&cat, wrong).await.status, 400);
+    }
+    let made = key(&cat, json!({ "name": "Collector", "days": 30 })).await.ok();
+    let program = |made: &Value| Person { world: &w, credential: ("authorization", format!("Bearer {}", made["key"].as_str().unwrap())) };
+    let collector = program(&made);
+    assert!(!log(&collector, "").await.is_empty());
+    assert!(collector.get("/api/audit/types").await.ok().as_array().unwrap().len() > 40);
+    for path in ["/api/me", "/api/spaces", "/api/changes", "/api/search?q=x", "/api/audit/keys", "/api/admin/overview", "/api/admin/users", "/api/events"] {
+        assert_eq!(collector.get(path).await.status, 401, "{path}");
+    }
+    assert_eq!(key(&collector, json!({ "name": "Another" })).await.status, 401);
+    let read = log(&ann, "type=read_log").await;
+    assert!(read.iter().any(|e| e["actor"] == json!({ "kind": "program", "id": made["id"], "name": "Collector" })), "{read:?}");
+    let listed = ann.get("/api/audit/keys").await;
+    assert!(!String::from_utf8_lossy(&listed.body).contains(made["key"].as_str().unwrap()), "shown once");
+    assert_eq!((&listed.json()[0]["name"], &listed.json()[0]["by"]), (&json!("Collector"), &json!("Cat")));
+
+    // It ends when it is deleted, when its time is over, and with what Cat may do.
+    let short = program(&key(&cat, json!({ "name": "Short" })).await.ok());
+    log(&short, "").await;
+    w.app.db.run(|tx| Ok(tx.execute("UPDATE audit_keys SET expires_at = 1 WHERE name = 'Short'", ())?)).await.unwrap();
+    assert_eq!(short.get("/api/audit/events").await.status, 401);
+    let third = key(&cat, json!({ "name": "Third" })).await.ok();
+    ann.call("DELETE", &format!("/api/audit/keys/{}", third["id"].as_str().unwrap()), json!({})).await.ok();
+    assert_eq!(program(&third).get("/api/audit/events").await.status, 401);
+    w.app.db.run(|tx| Ok(tx.execute("UPDATE users SET groups = '[\"users\"]' WHERE name = 'Cat'", ())?)).await.unwrap();
+    assert_eq!(collector.get("/api/audit/events").await.status, 401);
+    assert_eq!(cat.get("/api/audit/events").await.status, 403);
+    let forged = Person { world: &w, credential: ("authorization", "Bearer filgruvan-audit-guess".into()) };
+    assert_eq!(forged.get("/api/audit/events").await.status, 401);
+    let keys: Vec<_> = log(&ann, "category=log&limit=1000").await.iter().map(|e| e["type"].as_str().unwrap().to_owned()).collect();
+    assert_eq!((keys.iter().filter(|t| *t == "create_key").count(), keys.iter().filter(|t| *t == "delete_key").count()), (3, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrong_question_to_the_audit_log_is_no_empty_answer() {
+    let w = World::new().await;
+    let ann = w.browser("ann").await;
+    for wrong in ["type=sign_ins", "category=sign_in", "type=share&category=files", "result=ok", "since=yesterday", "typ=share", "limit=-1"] {
+        assert_eq!(ann.get(&format!("/api/audit/events?{wrong}")).await.status, 400, "{wrong}");
+    }
+    let gone = ann.get("/api/audit/events?cursor=00000000-5").await;
+    assert_eq!((gone.status, gone.code()), (410, "cursor_expired".into()));
+    let start = ann.get("/api/audit/events?cursor=now").await.ok();
+    assert_eq!((&start["events"], &start["more"]), (&json!([]), &json!(false)));
+    let from = filgruvan::db::now();
+    let own = ann.space("My Files").await;
+    let id = ann.put(&own, "a.txt", b"x").await;
+    let since = log(&ann, &format!("cursor={}", start["cursor"].as_str().unwrap())).await;
+    assert_eq!(since.iter().map(|e| &e["type"]).collect::<Vec<_>>(), ["upload"]);
+    // Both ways to say a time, and the end isn't included.
+    let text = jiff::Timestamp::from_millisecond(from).unwrap().to_string();
+    for query in [format!("since={from}&item={id}"), format!("since={text}&type=upload,save")] {
+        assert_eq!(log(&ann, &query).await, since, "{query}");
+    }
+    assert!(log(&ann, &format!("item={id}&until={}", since[0]["at"])).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_audit_log_tells_who_did_what() {
+    let w = World::new().await;
+    let (ann, bob, cat) = (w.browser("ann").await, w.mac("bob").await, w.browser("cat").await);
+    let own = bob.space("My Files").await;
+    let folder = async |name: &str| bob.call("POST", "/api/folders", json!({ "parent": own, "name": name })).await.ok()["id"].as_str().unwrap().to_owned();
+    let (plans, other) = (folder("Plans").await, folder("Other").await);
+    let contents = b"nobody may find these words in the log";
+    let file = bob.put(&plans, "draft.txt", contents).await;
+    let path = format!("/api/items/{file}");
+    bob.upload(b"nor may anyone find those", json!({ "item": file })).await.ok();
+    bob.call("PATCH", &path, json!({ "name": "final.txt" })).await.ok();
+    bob.call("PATCH", &path, json!({ "parent": other })).await.ok();
+    // Someone who takes it in pieces has it too, and once is enough to say so.
+    for range in ["bytes=0-", "bytes=3-9", "bytes=9-12"] {
+        assert_eq!(bob.raw("GET", &format!("{path}/content"), &[("range", range)], "").await.status, 206);
+    }
+    let whole = bob.get(&format!("{path}/content")).await;
+    let tag = whole.headers["etag"].to_str().unwrap().to_owned();
+    assert_eq!(bob.raw("GET", &format!("{path}/content"), &[("if-none-match", &tag)], "").await.status, 304);
+    bob.get(&format!("{path}/content?inline=true")).await;
+    let now = bob.get(&path).await.ok();
+    bob.call("PATCH", &path, json!({ "trashed": true, "base": now["content_rev"], "seen": now["meta_rev"] })).await.ok();
+    bob.call("PATCH", &path, json!({ "trashed": false })).await.ok();
+    bob.call("DELETE", &format!("{path}?for_good=true"), json!({})).await.ok();
+    // Found by the item that is gone.
+    let entries = log(&ann, &format!("item={file}")).await;
+    let types: Vec<_> = entries.iter().map(|e| e["type"].as_str().unwrap()).collect();
+    assert_eq!(types, ["upload", "save", "rename", "move", "download", "download", "preview", "trash", "restore", "delete"]);
+    let numbers: Vec<i64> = entries.iter().map(|e| e["id"].as_str().unwrap().split_once('-').unwrap().1.parse().unwrap()).collect();
+    assert!(numbers.is_sorted());
+    for entry in &entries {
+        assert_eq!((&entry["actor"]["name"], &entry["result"]), (&json!("Bob"), &json!("done")));
+        let from = &entry["from"];
+        assert_eq!((&from["address"], &from["via"], &from["client"]), (&json!("127.0.0.1"), &json!("device"), &json!("Test Mac")));
+    }
+    assert_eq!((&entries[2]["details"]["was"], &entries[2]["details"]["name"]), (&json!("draft.txt"), &json!("final.txt")));
+    assert_eq!((&entries[3]["details"]["path_was"], &entries[3]["item"]["path"]), (&json!("My Files/Plans/final.txt"), &json!("My Files/Other/final.txt")));
+    assert_eq!((&entries[4]["details"]["part"], entries[5]["details"].get("part")), (&json!("bytes"), None));
+
+    // Sharing, with who it was done to.
+    let people = bob.get("/api/people").await.ok();
+    let person = |name: &str| people.as_array().unwrap().iter().find(|p| p["name"] == name).unwrap()["principal"].clone();
+    for role in [json!("viewer"), json!("editor"), json!(null)] {
+        bob.call("PUT", &format!("/api/items/{plans}/sharing"), json!({ "kind": "user", "principal": person("Cat"), "role": role })).await.ok();
+    }
+    let about_cat = log(&ann, &format!("category=sharing&user={}", person("Cat").as_str().unwrap())).await;
+    assert_eq!(about_cat.iter().map(|e| e["type"].as_str().unwrap()).collect::<Vec<_>>(), ["share", "change_role", "unshare"]);
+    assert_eq!(about_cat[1]["details"], json!({ "role": "editor", "was": "viewer" }));
+
+    // What is hidden looks like nothing to Cat, but not to an auditor.
+    for _ in 0..3 {
+        assert_eq!(cat.get(&format!("/api/items/{other}")).await.status, 404);
+    }
+    assert_eq!(cat.get("/api/items/00000000000000000000000000000000").await.status, 404);
+    let hidden = log(&ann, "type=access_refused").await;
+    let hidden: Vec<_> = hidden.iter().filter(|e| e["reason"] == "not_visible").collect();
+    assert_eq!((hidden.len(), &hidden[0]["item"]["name"], &hidden[0]["actor"]["name"]), (1, &json!("Other"), &json!("Cat")));
+    audit::settle(&w.app, true).await;
+    let counted = log(&ann, &format!("type=access_refused&item={other}&newest_first=true")).await;
+    assert_eq!((counted.len(), &counted[0]["details"]["again"]), (2, &json!(2)));
+
+    // It all stays when Bob is gone, with his name.
+    let before = log(&ann, "limit=1000").await;
+    let bobs = person("Bob");
+    ann.call("DELETE", &format!("/api/admin/users/{}", bobs.as_str().unwrap()), json!({})).await.ok();
+    let after = log(&ann, "limit=1000").await;
+    assert_eq!(after[..before.len()], before);
+    let last: Vec<_> = after[before.len()..].iter().map(|e| e["type"].as_str().unwrap()).collect();
+    assert!(last.contains(&"end_session") && last.contains(&"delete_user"), "{last:?}");
+
+    // Nothing in it opens anything or tells what is in a file.
+    let raw = w.app.db.run(|tx| {
+        let mut query = tx.prepare("SELECT concat_ws(' ', user, action, detail, address, item, result, more) FROM audit")?;
+        Ok(query.query_map((), |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?.join("\n"))
+    });
+    let raw = raw.await.unwrap();
+    let credentials = [&ann, &bob, &cat].map(|who| who.credential.1.rsplit([' ', '=']).next().unwrap().to_owned());
+    for secret in credentials.iter().map(String::as_str).chain(["these words", "find those", idp::SECRET, "Bearer", "filgruvan-session"]) {
+        assert!(secret.len() > 5 && !raw.contains(secret), "{secret}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_sign_ins_are_in_the_audit_log() {
+    let w = World::new().await;
+    let ann = w.browser("ann").await;
+    for _ in 0..4 {
+        send("GET", &format!("{}/auth/callback?code=x&state=y", w.base), &[], "").await;
+        w.post("/auth/device/token", &json!({ "code": "x", "verifier": "a guess" })).await;
+        assert_eq!(w.logout_everywhere("not.a.token").await, 400);
+    }
+    w.visit("/auth/login", "eve").await;
+    assert_eq!(w.raw("GET", "/api/spaces").await, 401);
+    let old = Person { world: &w, credential: ("cookie", "filgruvan-session=an-old-one".into()) };
+    assert_eq!(old.get("/api/spaces").await.status, 401);
+    let not_done = async || {
+        let all = log(&ann, "limit=1000").await.into_iter().filter(|e| e["result"] != "done");
+        all.map(|e| (e["type"].as_str().unwrap().to_owned(), e["reason"].as_str().unwrap().to_owned(), e["details"]["again"].clone())).collect::<Vec<_>>()
+    };
+    let found = not_done().await;
+    for (kind, reason) in [("sign_in_failed", "not_begun_here"), ("sign_in_failed", "unknown_code"), ("access_refused", "bad_logout_token"),
+        ("sign_in_refused", "not_in_group"), ("access_refused", "no_credential"), ("access_refused", "not_signed_in")] {
+        assert_eq!(found.iter().filter(|(k, r, _)| k == kind && r == reason).count(), 1, "{kind} {reason} in {found:?}");
+    }
+    audit::settle(&w.app, true).await;
+    let counted = not_done().await.into_iter().filter(|(_, _, again)| again == &json!(3)).count();
+    assert_eq!(counted, 3);
+}
+
+/// One reads page by page while many others write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_auditor_misses_nothing_while_others_write() {
+    const WRITERS: usize = 6;
+    const EACH: usize = 20;
+    let w = World::new().await;
+    let (ann, bob) = (w.browser("ann").await, w.mac("bob").await);
+    let own = bob.space("My Files").await;
+    let mut cursor = ann.get("/api/audit/events?cursor=now").await.ok()["cursor"].as_str().unwrap().to_owned();
+    let mut writers = tokio::task::JoinSet::new();
+    for writer in 0..WRITERS {
+        let (url, token, own) = (format!("{}/api/folders", w.base), bob.credential.1.clone(), own.clone());
+        writers.spawn(async move {
+            for n in 0..EACH {
+                let body = json!({ "parent": own, "name": format!("{writer} {n}") }).to_string();
+                let headers = [("authorization", token.as_str()), ("content-type", "application/json")];
+                assert_eq!(send("POST", &url, &headers, body).await.status, 200);
+            }
+        });
+    }
+    let (mut seen, mut pages) = (vec![], 0);
+    loop {
+        // Asked before the page is: what is written after it comes with the next one.
+        while let Some(done) = writers.try_join_next() {
+            done.unwrap();
+        }
+        let over = writers.is_empty();
+        let page = ann.get(&format!("/api/audit/events?limit=7&type=create_folder&cursor={cursor}")).await.ok();
+        seen.extend(page["events"].as_array().unwrap().iter().map(|e| (e["id"].as_str().unwrap().to_owned(), e["item"]["name"].as_str().unwrap().to_owned())));
+        cursor = page["cursor"].as_str().unwrap().to_owned();
+        pages += 1;
+        if over && page["more"] == false {
+            break;
+        }
+    }
+    assert!(pages > WRITERS * EACH / 7);
+    let names: std::collections::BTreeSet<_> = seen.iter().map(|(_, name)| name).collect();
+    assert_eq!((seen.len(), names.len()), (WRITERS * EACH, WRITERS * EACH), "each of them, once");
+    let numbers: Vec<i64> = seen.iter().map(|(id, _)| id.split_once('-').unwrap().1.parse().unwrap()).collect();
+    assert!(numbers.is_sorted());
+    // One writer's own come in the order in which it made them.
+    for writer in 0..WRITERS {
+        let own: Vec<_> = names_of(&seen, writer);
+        assert_eq!(own, (0..EACH).collect::<Vec<_>>());
+    }
+}
+
+/// The real program, stopped as the system does it, and started with other settings.
+#[tokio::test(flavor = "multi_thread")]
+async fn starts_stops_and_settings_are_in_the_audit_log() {
+    let idp = Idp::start(0, &[]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let listen = prepare(dir.path(), &idp.issuer, "").listen;
+    let file = dir.path().join("filgruvan.toml");
+    for settings in ["", "[retention]\ntrash_days = 7"] {
+        fs::write(&file, fs::read_to_string(&file).unwrap() + settings).unwrap();
+        let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_filgruvan"));
+        let mut server = server.arg("--config").arg(&file).arg("serve").spawn().unwrap();
+        for _ in 0..200 {
+            if tokio::net::TcpStream::connect(listen).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let stop = std::process::Command::new("kill").arg(server.id().to_string()).status().unwrap();
+        assert!(stop.success() && server.wait().unwrap().success());
+    }
+    let config = Config::load(&file).unwrap();
+    let (db, _) = app::open(&config).unwrap();
+    let page = db.run_blocking(|tx| audit::page(tx, &audit::Filter::default(), None, 100, false)).unwrap();
+    let types: Vec<_> = page.events.iter().map(|e| e["type"].as_str().unwrap()).collect();
+    assert_eq!(types, ["server_start", "server_stop", "server_start", "change_settings", "server_stop"]);
+    assert_eq!(page.events[3]["details"], json!({ "trash_days": { "was": 30, "now": 7 } }));
+    let text = json!(page.events).to_string();
+    for secret in [idp::SECRET, dir.path().to_str().unwrap(), "master.key"] {
+        assert!(!text.contains(secret), "{secret}");
+    }
+}
+
+fn names_of(seen: &[(String, String)], writer: usize) -> Vec<usize> {
+    let own = seen.iter().filter_map(|(_, name)| name.split_once(' ')).filter(|(by, _)| *by == writer.to_string());
+    own.map(|(_, n)| n.parse().unwrap()).collect()
+}
+
+/// Whoever adds a route has to say what of it is recorded.
+#[test]
+fn the_audit_guide_has_every_route() {
+    let guide = include_str!("../../docs/audit.md");
+    let mut sources = vec![include_str!("../src/auth.rs").to_owned(), include_str!("../src/serve.rs").to_owned()];
+    for file in fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src/api")).unwrap() {
+        sources.push(fs::read_to_string(file.unwrap().path()).unwrap());
+    }
+    let all = routes(&sources.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(all.len() > 50);
+    let missing: Vec<_> = all.iter().filter(|route| !guide.contains(&format!("`{route}`"))).collect();
+    assert!(missing.is_empty(), "docs/audit.md doesn't say what is recorded of {missing:?}");
 }

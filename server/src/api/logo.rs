@@ -4,7 +4,8 @@
 use super::Admin;
 use crate::{
     app::App,
-    auth::{Client, Session},
+    audit::{Entry, Event},
+    auth::Session,
     crypto::{hex, sha256},
     db,
     error::{Error, Result},
@@ -88,7 +89,7 @@ async fn show(State(app): State<App>, _: Session, Path(theme): Path<Theme>) -> R
 }
 
 async fn set(
-    State(app): State<App>, Admin(session): Admin, client: Client, Path(theme): Path<Theme>, picture: Bytes,
+    State(app): State<App>, Admin(session): Admin, Path(theme): Path<Theme>, picture: Bytes,
 ) -> Result<Json<Value>> {
     if picture.len() > LARGEST {
         return Err(Error::Invalid("A logo can’t be larger than 1 MB.".into()));
@@ -100,19 +101,17 @@ async fn set(
         Session::admin(tx, &session.id)?;
         tx.execute("INSERT OR REPLACE INTO meta VALUES (?1, ?2)", (theme.key(), &picture[..]))?;
         db::set_meta(tx, &theme.tag(), &hex(&sha256(&picture)[..8]))?;
-        db::audit(tx, Some(&session.user.id), "set_logo", theme.name(), &client.0)?;
+        Entry::new(Event::SetLogo, &session.by()).saying(theme.name()).save(tx)?;
         tags(tx)
     };
     app.db.run(change).await.map(Json)
 }
 
-async fn remove(
-    State(app): State<App>, Admin(session): Admin, client: Client, Path(theme): Path<Theme>,
-) -> Result<Json<Value>> {
+async fn remove(State(app): State<App>, Admin(session): Admin, Path(theme): Path<Theme>) -> Result<Json<Value>> {
     let change = move |tx: &rusqlite::Transaction| {
         Session::admin(tx, &session.id)?;
         if tx.execute("DELETE FROM meta WHERE key IN (?1, ?2)", (theme.key(), theme.tag()))? > 0 {
-            db::audit(tx, Some(&session.user.id), "remove_logo", theme.name(), &client.0)?;
+            Entry::new(Event::RemoveLogo, &session.by()).saying(theme.name()).save(tx)?;
         }
         tags(tx)
     };

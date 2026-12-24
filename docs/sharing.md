@@ -133,7 +133,7 @@ SCIM is the better one to add later. An API key isn't worth its risk.
 | Search | Finds what is in shared folders, and the shared folders themselves |
 | Conflict copies | Beside the original, with the name of who saved, as in shared spaces |
 | Packages | One item, as everywhere |
-| Activity list | Sharing, changed roles, ended shares, leaving, groups and who is in them |
+| [Activity list](audit.md) | Sharing, changed roles, ended shares, leaving, groups and who is in them |
 
 ## What the Mac hears
 

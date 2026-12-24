@@ -61,6 +61,9 @@ client_secret_file = "pocket-id.key"
 # Names of groups in Pocket ID. Only their members can sign in.
 user_group = "filgruvan-users"
 admin_group = "filgruvan-admins"
+# Members of this group can also read all activity, but get no other rights.
+# Administrators always can.
+# audit_group = "filgruvan-auditors"
 
 # Optional retention settings, shown with their defaults.
 [retention]
@@ -68,4 +71,4 @@ versions = 50     # of each file
 trash_days = 30
 purge_days = 7    # how long the NAS keeps an encrypted file after its deletion
 backups = 72      # of the database, made hourly
-audit_days = 365
+audit_days = 365  # how long the activity goes back

@@ -3,8 +3,7 @@
 use super::with_access;
 use crate::{
     app::App,
-    auth::{Client, Session},
-    db,
+    auth::Session,
     error::Result,
     model::{
         Role,
@@ -36,15 +35,10 @@ struct Change {
 
 /// Answers with what then is. That is nothing for someone who left.
 async fn share(
-    State(app): State<App>, session: Session, client: Client, Path(id): Path<String>, Json(q): Json<Change>,
+    State(app): State<App>, session: Session, Path(id): Path<String>, Json(q): Json<Change>,
 ) -> Result<Json<Option<Sharing>>> {
-    let user = session.user.id.clone();
     let changed = id.clone();
-    with_access(&app, &session, move |db, a| {
-        let what = sharing::share(db, a, &changed, &q.to, q.role)?;
-        db::audit(db, Some(&user), if q.role.is_some() { "share" } else { "unshare" }, &what, &client.0)
-    })
-    .await?;
+    with_access(&app, &session, move |db, a| sharing::share(db, a, &changed, &q.to, q.role)).await?;
     // Their access may be another now.
     let now = with_access(&app, &session, move |db, a| sharing::sharing(db, a, &id)).await;
     match now {

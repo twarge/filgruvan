@@ -1,7 +1,8 @@
 //! What every request shares, and the work done between requests.
 
 use crate::{
-    auth::Provider,
+    audit::{self, By, Entry, Event, Recent, Repeats},
+    auth::{Provider, end_sessions},
     config::Config,
     crypto::Key,
     db::{self, Db, now},
@@ -30,6 +31,8 @@ pub struct Inner {
     pub token_key: Key,
     pub crypto: crate::crypto::Status,
     pub started: i64,
+    pub repeats: Repeats,
+    pub recent: Recent,
     /// Held for reading while a part is written, for writing by a commit.
     uploads: Mutex<HashMap<String, Arc<RwLock<()>>>>,
     /// The parts of unfinished uploads that were read back since the server
@@ -99,6 +102,8 @@ pub fn start(config: Config, lock: Lock) -> std::result::Result<App, String> {
         token_key,
         crypto,
         started: now(),
+        repeats: Repeats::default(),
+        recent: Recent::default(),
         uploads: Mutex::default(),
         checked: Mutex::default(),
         io: Arc::new(Semaphore::new(32)),
@@ -180,8 +185,11 @@ impl Inner {
         let (dropped, abandoned) = self
             .db
             .run(move |tx| {
-                tx.execute("DELETE FROM sessions WHERE expires_at < ?1", [now()])?;
-                tx.execute("DELETE FROM audit WHERE at < ?1", [before(keep.audit_days)])?;
+                end_sessions(tx, &By::server(), Event::SessionEnded, Some("expired"), "expires_at < ?1", [now()])?;
+                // The last one stays, or its number would be given out again.
+                let old = "DELETE FROM audit WHERE at < ?1 AND id < (SELECT max(id) FROM audit)";
+                tx.execute(old, [before(keep.audit_days)])?;
+                crate::api::audit::forget_old_keys(tx)?;
                 tx.execute("DELETE FROM answers WHERE at < ?1", [before(2)])?;
                 model::empty_old_trash(tx, before(keep.trash_days))?;
                 model::forget_tombstones(tx, 100_000)?;
@@ -189,7 +197,12 @@ impl Inner {
                 tx.execute("UPDATE uploads SET state = 2 WHERE created_at < ?1", [before(2)])?;
                 let mut old = tx.prepare("SELECT id FROM uploads WHERE state = 2")?;
                 let old: Vec<String> = old.query_map((), |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
-                Ok((model::dropped_objects(tx, before(keep.purge_days))?, old))
+                let dropped = model::dropped_objects(tx, before(keep.purge_days))?;
+                if !dropped.is_empty() {
+                    let entry = Entry::new(Event::Erase, &By::server()).with("objects", dropped.len());
+                    entry.saying(format!("{} encrypted files", dropped.len())).save(tx)?;
+                }
+                Ok((dropped, old))
             })
             .await?;
         // Off the NAS first: a failure in between leaves a record to retry.
@@ -246,24 +259,63 @@ impl Inner {
     }
 }
 
+/// Records that the server starts, and whether it does so with other settings
+/// than the last time.
+pub async fn note_start(app: &App) -> Result<()> {
+    let (now, fips) = (app.config.policy(), app.crypto.fips_mode);
+    app.db
+        .run(move |tx| {
+            let by = By::server();
+            let text = serde_json::Value::Object(now.clone()).to_string();
+            let was = db::meta(tx, "policy")?.and_then(|was| serde_json::from_str::<serde_json::Map<_, _>>(&was).ok());
+            let start = Entry::new(Event::ServerStart, &by).with("version", env!("CARGO_PKG_VERSION")).with("fips", fips);
+            start.with("settings", &now).save(tx)?;
+            if let Some(was) = was.filter(|was| *was != now) {
+                let changed: Vec<_> = now.iter().filter(|(key, value)| was.get(*key) != Some(value)).collect();
+                let names: Vec<_> = changed.iter().map(|(key, _)| key.as_str()).collect();
+                let entry = Entry::new(Event::ChangeSettings, &by).saying(names.join(", "));
+                let all = changed.into_iter().fold(entry, |entry, (key, value)| {
+                    entry.with(key, serde_json::json!({ "was": was.get(key), "now": value }))
+                });
+                all.save(tx)?;
+            }
+            Ok(db::set_meta(tx, "policy", &text)?)
+        })
+        .await
+}
+
+pub async fn note_stop(app: &App) {
+    audit::settle(app, true).await;
+    if let Err(e) = app.db.run(|tx| Entry::new(Event::ServerStop, &By::server()).save(tx)).await {
+        tracing::error!("the stop could not be recorded: {e:?}");
+    }
+}
+
 /// Runs for as long as the server does.
 pub async fn background(app: App) {
     let mut minute = tokio::time::interval(Duration::from_secs(60));
     minute.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut backed_up = -1;
+    let mut backed_up = (-1, -1);
     for count in 0u64.. {
         minute.tick().await;
         crate::auth::recheck_due(&app).await;
+        audit::settle(&app, false).await;
         if count % 60 == 1 {
             if let Err(e) = app.tidy().await {
                 tracing::warn!("housekeeping: {e:?}");
             }
-            let seq = *app.db.changes().borrow();
+            // What only the audit log knows of is worth a backup too.
+            let entries = app.db.run(|tx| audit::last(tx)).await.unwrap_or(-1);
+            let seq = (*app.db.changes().borrow(), entries);
             // Once a day even if nothing changed, so an old backup always means trouble.
             if seq != backed_up || count % 1440 == 1 {
                 match app.back_up().await {
                     Ok(_) => backed_up = seq,
-                    Err(e) => tracing::error!("the hourly backup failed: {e:?}"),
+                    Err(e) => {
+                        tracing::error!("the hourly backup failed: {e:?}");
+                        let entry = Entry::new(Event::BackUp, &By::server()).failed("storage").saying(e.to_string());
+                        _ = app.db.run(move |tx| entry.save(tx)).await;
+                    }
                 }
             }
         }

@@ -3,12 +3,13 @@
 use super::with_access;
 use crate::{
     app::App,
-    auth::{Client, Session},
+    audit::{Entry as Record, Event, TOGETHER},
+    auth::Session,
     crypto::{new_id, sha256},
-    db::{self, now},
+    db::now,
     error::{Error, Result},
     model::{
-        self, Commit, Committed, Contents, Deleted, Details, Found, Item, Kind, NewObject, Patch, Step, Version, history,
+        self, Commit, Committed, Contents, Details, Found, Item, Kind, NewObject, Patch, Step, Version, history,
         package::{self, Entry, Manifest},
         timeline::{self, Timeline},
     },
@@ -138,21 +139,12 @@ async fn create_link(State(app): State<App>, session: Session, Json(q): Json<New
 }
 
 async fn update(
-    State(app): State<App>, session: Session, client: Client, Path(id): Path<String>, Json(patch): Json<Patch>,
+    State(app): State<App>, session: Session, Path(id): Path<String>, Json(patch): Json<Patch>,
 ) -> Result<Json<Item>> {
     if (patch.trashed == Some(true) || patch.target.is_some()) && (patch.base.is_none() || patch.seen.is_none()) {
         return Err(Error::Invalid("Update your client to send the item’s revisions before trashing it or changing a link.".into()));
     }
-    let user = session.user.id.clone();
-    with_access(&app, &session, move |db, a| {
-        let item = model::update(db, a, &id, &patch)?;
-        if let Some(trashed) = patch.trashed {
-            db::audit(db, Some(&user), if trashed { "trash" } else { "restore" }, &item.name, &client.0)?;
-        }
-        Ok(item)
-    })
-    .await
-    .map(Json)
+    with_access(&app, &session, move |db, a| model::update(db, a, &id, &patch)).await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -167,18 +159,9 @@ struct DeleteQuery {
 }
 
 async fn delete(
-    State(app): State<App>, session: Session, client: Client, Path(id): Path<String>, Query(q): Query<DeleteQuery>,
+    State(app): State<App>, session: Session, Path(id): Path<String>, Query(q): Query<DeleteQuery>,
 ) -> Result<Json<Value>> {
-    let user = session.user.id.clone();
-    with_access(&app, &session, move |db, a| {
-        let (item, how) = model::delete(db, a, &id, q.base, q.seen, q.for_good)?;
-        match how {
-            Deleted::ForGood => db::audit(db, Some(&user), "delete", &item.name, &client.0),
-            Deleted::Quietly => db::audit(db, Some(&user), "trash", &item.name, &client.0),
-            Deleted::Before => Ok(()),
-        }
-    })
-    .await?;
+    with_access(&app, &session, move |db, a| model::delete(db, a, &id, q.base, q.seen, q.for_good).map(drop)).await?;
     Ok(Json(json!({})))
 }
 
@@ -197,8 +180,7 @@ async fn trash(State(app): State<App>, session: Session, Query(q): Query<TrashQu
     list.await.map(Json)
 }
 
-async fn empty_trash(State(app): State<App>, session: Session, client: Client) -> Result<Json<Value>> {
-    let user = session.user.id.clone();
+async fn empty_trash(State(app): State<App>, session: Session) -> Result<Json<Value>> {
     let count = with_access(&app, &session, move |db, a| {
         let mut count = 0;
         for trashed in model::all_trash(db, a)?.into_iter().filter(|t| t.mine) {
@@ -209,7 +191,7 @@ async fn empty_trash(State(app): State<App>, session: Session, client: Client) -
                 Err(e) => return Err(e),
             }
         }
-        db::audit(db, Some(&user), "empty_trash", &format!("{count} items"), &client.0)?;
+        Record::new(Event::EmptyTrash, a.by()).with("items", count).saying(format!("{count} items")).save(db)?;
         Ok(count)
     })
     .await?;
@@ -231,12 +213,11 @@ async fn deletions(
 }
 
 async fn undo_deletions(
-    State(app): State<App>, session: Session, client: Client, Query(q): Query<SinceQuery>,
+    State(app): State<App>, session: Session, Query(q): Query<SinceQuery>,
 ) -> Result<Json<Value>> {
-    let user = session.user.id.clone();
     let count = with_access(&app, &session, move |db, a| {
         let count = model::undo_deletions(db, a, q.since, q.until)?;
-        db::audit(db, Some(&user), "restore", &format!("{count} items"), &client.0)?;
+        Record::new(Event::UndoDeletions, a.by()).with("items", count).saying(format!("{count} items")).save(db)?;
         Ok(count)
     });
     Ok(Json(json!({ "restored": count.await? })))
@@ -285,16 +266,10 @@ async fn versions(State(app): State<App>, session: Session, Path(id): Path<Strin
 }
 
 async fn restore_version(
-    State(app): State<App>, session: Session, client: Client, Path((id, version)): Path<(String, String)>,
+    State(app): State<App>, session: Session, Path((id, version)): Path<(String, String)>,
 ) -> Result<Json<Item>> {
     let (user, keep) = (session.user.clone(), app.config.retention.versions);
-    with_access(&app, &session, move |db, a| {
-        let item = model::restore_version(db, a, &user, &id, &version, keep)?;
-        db::audit(db, Some(&user.id), "restore_version", &item.name, &client.0)?;
-        Ok(item)
-    })
-    .await
-    .map(Json)
+    with_access(&app, &session, move |db, a| model::restore_version(db, a, &user, &id, &version, keep)).await.map(Json)
 }
 
 // MARK: - The past
@@ -321,13 +296,15 @@ struct FromThePast {
 }
 
 async fn restore_past(
-    State(app): State<App>, session: Session, client: Client, Path(id): Path<String>, Json(q): Json<FromThePast>,
+    State(app): State<App>, session: Session, Path(id): Path<String>, Json(q): Json<FromThePast>,
 ) -> Result<Json<history::Restored>> {
     let (user, keep) = (session.user.clone(), app.config.retention.versions);
     with_access(&app, &session, move |db, a| {
         let done = history::restore(db, a, &user, &id, &q.items, q.at, keep)?;
         let names: Vec<&str> = done.items.iter().map(|i| i.name.as_str()).collect();
-        db::audit(db, Some(&user.id), "restore_past", &names.join(", "), &client.0)?;
+        let entry = Record::new(Event::RestorePast, a.by()).item(db, &id)?.with("at", q.at);
+        let entry = entry.with("restored", done.restored).with("missing", done.missing);
+        entry.with("items", done.items.iter().map(|i| &i.id).collect::<Vec<_>>()).saying(names.join(", ")).save(db)?;
         Ok(done)
     })
     .await
@@ -671,21 +648,62 @@ struct ContentQuery {
     inline: Option<String>,
 }
 
+/// Records that someone was given the contents of something. It comes before
+/// they are sent: not all of them may arrive, but none go unrecorded. What is
+/// fetched in pieces, `in_part`, is recorded again only after an hour.
+#[derive(Clone)]
+struct Reading {
+    app: App,
+    session: String,
+    in_part: bool,
+}
+
+impl Reading {
+    fn new(app: &App, session: &Session, in_part: bool) -> Self {
+        Self { app: app.clone(), session: session.id.clone(), in_part }
+    }
+    /// A version's object, or for what comes with the contents nothing.
+    fn key(&self, item: &str, object: &str) -> String {
+        format!("{} {item} {object}", self.session)
+    }
+    fn record(&self, db: &rusqlite::Connection, item: &Item, object: &str, entry: Record) -> Result<()> {
+        if self.in_part && self.app.recent.has(&self.key(&item.id, object), TOGETHER) {
+            return Ok(());
+        }
+        entry.item(db, &item.id)?.with("size", item.size).save(db)
+    }
+    /// Once that is certain.
+    fn done(&self, item: &str, objects: &[&str]) {
+        objects.iter().for_each(|object| self.app.recent.note(self.key(item, object)));
+    }
+}
+
 async fn content(
-    State(app): State<App>, session: Session, client: Client, Path(id): Path<String>, Query(q): Query<ContentQuery>,
+    State(app): State<App>, session: Session, Path(id): Path<String>, Query(q): Query<ContentQuery>,
     headers: HeaderMap,
 ) -> Result<Response> {
     let version = q.version.clone();
-    let user = session.user.id.clone();
-    let ranged = headers.contains_key(header::RANGE);
+    let reading = Reading::new(&app, &session, headers.contains_key(header::RANGE));
+    let (known, inline) = (headers.get(header::IF_NONE_MATCH).cloned(), q.inline.is_some());
+    let read = reading.clone();
     let (item, object, size) = with_access(&app, &session, move |db, a| {
-        let found = model::contents(db, a, &id, version.as_deref())?;
-        if !ranged {
-            db::audit(db, Some(&user), "download", &found.0.name, &client.0)?;
+        let (item, object, size) = model::contents(db, a, &id, version.as_deref())?;
+        // Who has them already is sent nothing. A package always goes whole.
+        if item.kind == Kind::Package || known.is_none_or(|known| known != format!("\"{object}\"").as_str()) {
+            let shown = inline && inline_type(&item.name).is_some();
+            let mut entry = Record::new(if shown { Event::Preview } else { Event::Download }, a.by());
+            if let Some(version) = version {
+                entry = entry.with("version", version);
+            }
+            if read.in_part {
+                entry = entry.with("part", "bytes");
+            }
+            read.record(db, &item, &object, entry)?;
         }
-        Ok(found)
+        Ok((item, object, size))
     })
     .await?;
+    reading.done(&item.id, &[&object, ""]);
     if item.kind == Kind::Package {
         return zipped(app, &item, object).await;
     }
@@ -774,7 +792,13 @@ async fn put_picture(
     let item = id.clone();
     if with_access(&app, &session, move |db, a| model::wants_picture(db, a, &item, q.revision)).await? {
         let new = store_small(&app, &session, body).await?;
-        with_access(&app, &session, move |db, a| model::add_picture(db, a, &id, q.revision, &new)).await?;
+        with_access(&app, &session, move |db, a| {
+            if model::wants_picture(db, a, &id, q.revision)? {
+                Record::new(Event::AddPicture, a.by()).item(db, &id)?.save(db)?;
+            }
+            model::add_picture(db, a, &id, q.revision, &new)
+        })
+        .await?;
     }
     Ok(Json(json!({})))
 }
@@ -783,12 +807,16 @@ async fn put_picture(
 async fn fork(
     State(app): State<App>, session: Session, Path(id): Path<String>, headers: HeaderMap,
 ) -> Result<Response> {
+    let reading = Reading::new(&app, &session, true);
+    let read = reading.clone();
     let (item, object, size) = with_access(&app, &session, move |db, a| {
         let (item, object) = model::fork(db, a, &id)?;
         let size = model::part(db, a, &id, &object)?;
+        read.record(db, &item, "", Record::new(Event::Download, a.by()).with("part", "resource fork"))?;
         Ok((item, object, size))
     })
     .await?;
+    reading.done(&item.id, &[""]);
     let mut response = as_data(send(&app, object, size, &headers).await?);
     response.headers_mut().insert("x-filgruvan-revision", item.content_rev.into());
     Ok(response)
@@ -799,7 +827,16 @@ async fn part(
     State(app): State<App>, session: Session, Path((id, object)): Path<(String, String)>, headers: HeaderMap,
 ) -> Result<Response> {
     let asked = object.clone();
-    let size = with_access(&app, &session, move |db, a| model::part(db, a, &id, &asked)).await?;
+    let reading = Reading::new(&app, &session, true);
+    let (read, item) = (reading.clone(), id.clone());
+    let size = with_access(&app, &session, move |db, a| {
+        let size = model::part(db, a, &id, &asked)?;
+        let item = model::item(db, a, &id)?;
+        read.record(db, &item, "", Record::new(Event::Download, a.by()).with("part", "file in it"))?;
+        Ok(size)
+    })
+    .await?;
+    reading.done(&item, &[""]);
     Ok(as_data(send(&app, object, size, &headers).await?))
 }
 
@@ -820,18 +857,24 @@ struct ManifestQuery {
 
 /// What is in a package.
 async fn manifest(
-    State(app): State<App>, session: Session, client: Client, Path(id): Path<String>, Query(q): Query<ManifestQuery>,
+    State(app): State<App>, session: Session, Path(id): Path<String>, Query(q): Query<ManifestQuery>,
 ) -> Result<Json<Value>> {
-    let user = session.user.id.clone();
+    let reading = Reading::new(&app, &session, false);
+    let read = reading.clone();
     let (item, object, _) = with_access(&app, &session, move |db, a| {
         let found = model::contents(db, a, &id, q.version.as_deref())?;
         if found.0.kind != Kind::Package {
             return Err(Error::Invalid("That isn’t a package.".into()));
         }
-        db::audit(db, Some(&user), "download", &found.0.name, &client.0)?;
+        let mut entry = Record::new(Event::Download, a.by());
+        if let Some(version) = q.version {
+            entry = entry.with("version", version);
+        }
+        read.record(db, &found.0, &found.1, entry)?;
         Ok(found)
     })
     .await?;
+    reading.done(&item.id, &[""]);
     let entries = read_manifest(&app, object).await?.entries;
     Ok(Json(json!({ "item": item, "entries": entries })))
 }

@@ -311,6 +311,38 @@ CREATE INDEX IF NOT EXISTS nodes_by_name ON nodes(zone, modified_at, name_key, i
     WHERE parent IS NOT NULL AND trashed_at IS NULL;
 ";
 
+/// The audit log began with a user, an action and a text for each entry. An
+/// older server goes on writing those. Like the pictures, all this needs no
+/// version of its own.
+const AUDIT: &str = "
+CREATE INDEX IF NOT EXISTS audit_by_item ON audit(item, id) WHERE item IS NOT NULL;
+CREATE TRIGGER IF NOT EXISTS audit_stays BEFORE UPDATE ON audit BEGIN
+    SELECT RAISE(ABORT, 'the audit log is only ever added to');
+END;
+-- Which entries are of which branch of the database, see `restored`.
+CREATE TABLE IF NOT EXISTS audit_branches (
+    after INTEGER PRIMARY KEY,         -- the last entry from before it
+    epoch TEXT NOT NULL
+);
+INSERT INTO audit_branches SELECT 0, value FROM meta
+    WHERE key = 'epoch' AND NOT EXISTS (SELECT 1 FROM audit_branches);
+-- What programs read the log with, and nothing else.
+CREATE TABLE IF NOT EXISTS audit_keys (
+    id TEXT PRIMARY KEY,
+    token BLOB NOT NULL UNIQUE,        -- SHA-256 of what the program holds
+    name TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    created_by TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL,
+    used_at INTEGER
+) WITHOUT ROWID;
+";
+const AUDIT_COLUMNS: &[&str] = &[
+    "item TEXT",                       // its id
+    "result TEXT",                     // done, refused or failed
+    "more TEXT",                       // JSON, see `audit::Entry`
+];
+
 /// Goes up with each change of the tables that needs one. The server only
 /// opens its own.
 const VERSION: i64 = 1;
@@ -356,6 +388,16 @@ impl Db {
                 connection.execute_batch(RESTORES)?;
                 connection.execute_batch(TEXTS)?;
                 connection.execute_batch(NAMES)?;
+                let tx = connection.transaction()?;
+                for column in AUDIT_COLUMNS {
+                    let name = column.split(' ').next();
+                    let there = "SELECT EXISTS (SELECT 1 FROM pragma_table_info('audit') WHERE name = ?1)";
+                    if !tx.query_row(there, [name], |r| r.get::<_, bool>(0))? {
+                        tx.execute_batch(&format!("ALTER TABLE audit ADD COLUMN {column}"))?;
+                    }
+                }
+                tx.execute_batch(AUDIT)?;
+                tx.commit()?;
             }
             Ok::<_, rusqlite::Error>((connection, seq))
         };
@@ -424,7 +466,9 @@ pub fn set_meta(db: &Connection, key: &str, value: &str) -> rusqlite::Result<()>
 pub fn restored(db: &Connection) -> rusqlite::Result<()> {
     let epoch = new_id();
     set_meta(db, "epoch", &epoch)?;
-    db.execute("INSERT OR REPLACE INTO restores VALUES (?1, ?2)", (seq(db)?, epoch))?;
+    db.execute("INSERT OR REPLACE INTO restores VALUES (?1, ?2)", (seq(db)?, &epoch))?;
+    let entries = "INSERT OR REPLACE INTO audit_branches SELECT coalesce(max(id), 0), ?1 FROM audit";
+    db.execute(entries, [epoch])?;
     db.execute("DELETE FROM views", ()).map(drop)
 }
 
@@ -454,14 +498,6 @@ pub fn save_token_key(db: &Connection, keys: &MasterKeys, key: &Key) -> Result<(
     let (master, wrapped) = keys.wrap(key);
     db.execute("INSERT OR REPLACE INTO meta VALUES ('token_key_master', ?1)", params![master])?;
     db.execute("INSERT OR REPLACE INTO meta VALUES ('token_key', ?1)", params![wrapped])?;
-    Ok(())
-}
-
-pub fn audit(db: &Connection, user: Option<&str>, action: &str, detail: &str, address: &str) -> Result<()> {
-    db.execute(
-        "INSERT INTO audit (at, user, action, detail, address) VALUES (?1, ?2, ?3, ?4, ?5)",
-        (now(), user, action, detail, address),
-    )?;
     Ok(())
 }
 

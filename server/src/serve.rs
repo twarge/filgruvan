@@ -2,8 +2,8 @@
 
 use crate::{
     api,
-    app::{App, background},
-    auth,
+    app::{App, background, note_start, note_stop},
+    audit, auth,
     config::Config,
     crypto::{Tls, TlsStream},
 };
@@ -36,6 +36,7 @@ pub fn router(app: App) -> Router {
         .merge(auth::routes())
         .route("/healthz", get(async || "ok"))
         .merge(web::routes())
+        .layer(middleware::from_fn_with_state(app.clone(), audit::watch))
         .layer(middleware::from_fn_with_state(app.clone(), headers))
         .with_state(app)
 }
@@ -242,6 +243,7 @@ pub async fn serve(app: App, stop: impl Future<Output = ()> + Send + 'static) ->
     if let Some(tls) = &tls {
         tokio::spawn(watch_certificate(config.clone(), tls.clone()));
     }
+    note_start(&app).await.map_err(|e| format!("{e:?}"))?;
     let (sender, ready) = mpsc::channel(64);
     tokio::spawn(accept(listener, tls, sender));
     tokio::spawn(background(app.clone()));
@@ -254,14 +256,16 @@ pub async fn serve(app: App, stop: impl Future<Output = ()> + Send + 'static) ->
     let (stopping, stopped) = tokio::sync::oneshot::channel();
     let server = axum::serve(
         Incoming { ready, local },
-        router(app).into_make_service_with_connect_info::<Peer>(),
+        router(app.clone()).into_make_service_with_connect_info::<Peer>(),
     )
     .with_graceful_shutdown(async move {
         stop.await;
         _ = stopping.send(());
     });
-    tokio::select! {
+    let result = tokio::select! {
         result = async { server.await } => result.map_err(|e| e.to_string()),
         _ = async { _ = stopped.await; tokio::time::sleep(Duration::from_secs(5)).await } => Ok(()),
-    }
+    };
+    note_stop(&app).await;
+    result
 }
