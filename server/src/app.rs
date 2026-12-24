@@ -33,6 +33,8 @@ pub struct Inner {
     pub started: i64,
     pub repeats: Repeats,
     pub recent: Recent,
+    pub tickets: crate::api::nearby::Tickets,
+    pub codes: crate::api::caches::Codes,
     /// Held for reading while a part is written, for writing by a commit.
     uploads: Mutex<HashMap<String, Arc<RwLock<()>>>>,
     /// The parts of unfinished uploads that were read back since the server
@@ -106,6 +108,8 @@ pub fn start(config: Config, lock: Lock) -> std::result::Result<App, String> {
         started: now(),
         repeats: Repeats::default(),
         recent: Recent::default(),
+        tickets: Default::default(),
+        codes: Default::default(),
         uploads: Mutex::default(),
         checked: Mutex::default(),
         io: Arc::new(Semaphore::new(32)),

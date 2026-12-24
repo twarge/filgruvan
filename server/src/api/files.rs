@@ -5,6 +5,7 @@ use crate::{
     app::App,
     audit::{Entry as Record, Event, TOGETHER},
     auth::Session,
+    blocks,
     crypto::{new_id, sha256},
     db::now,
     error::{Error, Result},
@@ -40,6 +41,7 @@ pub fn routes() -> Router<App> {
         .route("/api/items/{id}", get(item).patch(update).delete(delete))
         .route("/api/items/{id}/children", get(children))
         .route("/api/items/{id}/content", get(content))
+        .route("/api/items/{id}/blocks", get(blocks))
         .route("/api/items/{id}/fork", get(fork))
         .route("/api/items/{id}/picture", pictures)
         .route("/api/items/{id}/manifest", get(manifest))
@@ -652,28 +654,28 @@ struct ContentQuery {
 /// they are sent: not all of them may arrive, but none go unrecorded. What is
 /// fetched in pieces, `in_part`, is recorded again only after an hour.
 #[derive(Clone)]
-struct Reading {
+pub(super) struct Reading {
     app: App,
     session: String,
     in_part: bool,
 }
 
 impl Reading {
-    fn new(app: &App, session: &Session, in_part: bool) -> Self {
+    pub fn new(app: &App, session: &Session, in_part: bool) -> Self {
         Self { app: app.clone(), session: session.id.clone(), in_part }
     }
     /// A version's object, or for what comes with the contents nothing.
     fn key(&self, item: &str, object: &str) -> String {
         format!("{} {item} {object}", self.session)
     }
-    fn record(&self, db: &rusqlite::Connection, item: &Item, object: &str, entry: Record) -> Result<()> {
+    pub fn record(&self, db: &rusqlite::Connection, item: &Item, object: &str, entry: Record) -> Result<()> {
         if self.in_part && self.app.recent.has(&self.key(&item.id, object), TOGETHER) {
             return Ok(());
         }
         entry.item(db, &item.id)?.with("size", item.size).save(db)
     }
     /// Once that is certain.
-    fn done(&self, item: &str, objects: &[&str]) {
+    pub fn done(&self, item: &str, objects: &[&str]) {
         objects.iter().for_each(|object| self.app.recent.note(self.key(item, object)));
     }
 }
@@ -838,6 +840,54 @@ async fn part(
     .await?;
     reading.done(&item, &[""]);
     Ok(as_data(send(&app, object, size, &headers).await?))
+}
+
+#[derive(Clone, Deserialize)]
+pub(super) struct Which {
+    /// A file in a package. Otherwise it is the item's own contents.
+    object: Option<String>,
+}
+
+impl Which {
+    pub fn is_whole(&self) -> bool {
+        self.object.is_none()
+    }
+    pub fn find(&self, db: &rusqlite::Connection, a: &model::Access, id: &str) -> Result<(Item, String, u64)> {
+        if let Some(object) = &self.object {
+            let size = model::part(db, a, id, object)?;
+            return Ok((model::item(db, a, id)?, object.clone(), size));
+        }
+        let found = model::contents(db, a, id, None)?;
+        if found.0.kind == Kind::File { Ok(found) } else { Err(Error::Invalid("Name a file in the package.".into())) }
+    }
+}
+
+/// What contents are made of, for a device that has an older copy, see
+/// `blocks`. No list for small ones, and 202 if it is still being made.
+async fn blocks(
+    State(app): State<App>, session: Session, Path(id): Path<String>, Query(q): Query<Which>, headers: HeaderMap,
+) -> Result<Response> {
+    // The pieces that are fetched next belong to this.
+    let reading = Reading::new(&app, &session, true);
+    let (read, whole) = (reading.clone(), q.is_whole());
+    let (item, object, size) = with_access(&app, &session, move |db, a| {
+        let (item, object, size) = q.find(db, a, &id)?;
+        if size >= blocks::SMALLEST {
+            let key = if whole { &object } else { "" };
+            read.record(db, &item, key, Record::new(Event::Download, a.by()).with("part", "changes"))?;
+        }
+        Ok((item, object, size))
+    })
+    .await?;
+    if size < blocks::SMALLEST {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+    reading.done(&item.id, &[if whole { &object } else { "" }, ""]);
+    let Some((list, length)) = blocks::list(&app, &object).await? else { return Ok(StatusCode::ACCEPTED.into_response()) };
+    let mut response = as_data(send(&app, list, length, &headers).await?);
+    response.headers_mut().insert("x-filgruvan-revision", item.content_rev.into());
+    response.headers_mut().insert("x-filgruvan-object", HeaderValue::from_str(&object).unwrap());
+    Ok(response)
 }
 
 async fn read_manifest(app: &App, object: String) -> Result<Manifest> {

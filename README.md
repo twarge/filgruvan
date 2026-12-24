@@ -478,7 +478,8 @@ spreadsheets, slides and code are found by name ([more](docs/content-search.md))
 that runs on a Mac, PDF, Word, `.odt` and `.rtf` files are too: only Linux has the locked-down
 service that reads them.
 
-Filgruvan runs one server at a time without failover.
+Filgruvan runs one server at a time without failover. An office with many Macs can have
+[a cache](docs/office-cache.md), so that a large file comes through its internet line once.
 When a media player fetches a file in pieces, [the activity list](docs/audit.md)
 records that once an hour.
 

@@ -304,6 +304,40 @@ CREATE TRIGGER IF NOT EXISTS text_dropped AFTER DELETE ON texts BEGIN
 END;
 ";
 
+/// Lists of the blocks that contents are made of, see `blocks`. Like the
+/// pictures, they need no version of their own.
+const BLOCKS: &str = "
+CREATE TABLE IF NOT EXISTS blocks (
+    contents TEXT PRIMARY KEY REFERENCES objects(id) ON DELETE CASCADE,  -- a file, or one in a package
+    object TEXT NOT NULL REFERENCES objects(id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS blocks_by_object ON blocks(object);
+CREATE TRIGGER IF NOT EXISTS blocks_dropped AFTER DELETE ON blocks BEGIN
+    UPDATE objects SET dropped_at = 0 WHERE id = old.object;
+END;
+";
+
+/// Caches in offices, see `api::caches`. Like the pictures, they need no version
+/// of their own.
+const CACHES: &str = "
+CREATE TABLE IF NOT EXISTS caches (
+    id TEXT PRIMARY KEY,
+    key BLOB NOT NULL UNIQUE,          -- SHA-256 of what the cache holds
+    name TEXT NOT NULL,
+    address TEXT NOT NULL,             -- for devices in its office
+    certificate TEXT NOT NULL,         -- its SHA-256
+    networks TEXT NOT NULL,            -- JSON: the office's public addresses -> when it was seen there
+    created_at INTEGER NOT NULL,
+    created_by TEXT NOT NULL,          -- a name
+    seen_at INTEGER,                   -- null until it has started
+    version TEXT NOT NULL,
+    held INTEGER NOT NULL DEFAULT 0,
+    size INTEGER NOT NULL,
+    sent INTEGER NOT NULL DEFAULT 0,   -- since it started
+    fetched INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+";
+
 /// All that a search by name reads, see `model::search`. Like the pictures, it
 /// needs no version of its own.
 const NAMES: &str = "
@@ -387,6 +421,8 @@ impl Db {
                 connection.execute_batch(RECEIPTS)?;
                 connection.execute_batch(RESTORES)?;
                 connection.execute_batch(TEXTS)?;
+                connection.execute_batch(BLOCKS)?;
+                connection.execute_batch(CACHES)?;
                 connection.execute_batch(NAMES)?;
                 let tx = connection.transaction()?;
                 for column in AUDIT_COLUMNS {
@@ -518,7 +554,7 @@ mod tests {
         let db = Db::open(&path, Some("store")).unwrap();
         db.run_blocking(|tx| {
             set_meta(tx, "kept", "as it was")?;
-            Ok(tx.execute_batch("DROP TABLE pictures; DROP TABLE texts; DROP INDEX nodes_by_name")?)
+            Ok(tx.execute_batch("DROP TABLE pictures; DROP TABLE texts; DROP TABLE blocks; DROP TABLE caches; DROP INDEX nodes_by_name")?)
         })
         .unwrap();
         let indexed = |db: &Db| db.run_blocking(|tx| Ok(tx.prepare("SELECT id FROM nodes INDEXED BY nodes_by_name WHERE parent IS NOT NULL AND trashed_at IS NULL").is_ok())).unwrap();

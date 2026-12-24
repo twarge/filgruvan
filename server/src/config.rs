@@ -104,6 +104,11 @@ fn reader_socket() -> PathBuf {
     crate::reader::SOCKET.into()
 }
 
+/// Plain HTTP is only for what stays on one machine.
+pub fn is_local(url: &Url) -> bool {
+    matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self, String> {
         let at = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
@@ -125,10 +130,9 @@ impl Config {
         if self.tls.is_none() && !self.listen.ip().is_loopback() {
             return Err("without [tls], the server may only listen on 127.0.0.1 or [::1]".into());
         }
-        let local = |url: &Url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
         let issuer = Url::parse(&self.sign_in.issuer).map_err(|e| format!("sign_in.issuer: {e}"))?;
         for (name, url) in [("public_url", &self.public_url), ("sign_in.issuer", &issuer)] {
-            if url.scheme() != "https" && !local(url) {
+            if url.scheme() != "https" && !is_local(url) {
                 return Err(format!("{name} must be an https address"));
             }
         }

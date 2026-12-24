@@ -4,7 +4,7 @@ use crate::{
     api,
     app::{App, background, note_start, note_stop},
     audit, auth,
-    config::Config,
+    config::TlsFiles,
     crypto::{Tls, TlsStream},
     store::CHUNK,
 };
@@ -116,7 +116,7 @@ mod web {
 #[derive(Clone)]
 pub struct Peer(pub SocketAddr);
 
-enum Stream {
+pub(crate) enum Stream {
     Tls(Box<TlsStream>),
     Plain(TcpStream),
 }
@@ -157,7 +157,11 @@ impl AsyncWrite for Stream {
 /// hostile client delays only its own.
 async fn accept(listener: TcpListener, tls: Option<Arc<RwLock<Tls>>>, ready: mpsc::Sender<(Stream, SocketAddr)>) {
     loop {
-        let (stream, peer) = match listener.accept().await {
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            () = ready.closed() => return,
+        };
+        let (stream, peer) = match accepted {
             Ok(connection) => connection,
             Err(e) => {
                 tracing::warn!("accepting a connection: {e}");
@@ -181,16 +185,14 @@ async fn accept(listener: TcpListener, tls: Option<Arc<RwLock<Tls>>>, ready: mps
     }
 }
 
-fn load_tls(config: &Config) -> Result<Option<Tls>, String> {
-    let Some(files) = &config.tls else { return Ok(None) };
+fn load_tls(files: &TlsFiles) -> Result<Tls, String> {
     let read = |path: &std::path::Path| std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
-    Tls::new(&read(&files.certificate)?, &read(&files.key)?).map(Some)
+    Tls::new(&read(&files.certificate)?, &read(&files.key)?)
 }
 
 /// Picks up a renewed certificate without a restart.
-async fn watch_certificate(config: Config, tls: Arc<RwLock<Tls>>) {
+async fn watch_certificate(files: TlsFiles, tls: Arc<RwLock<Tls>>) {
     let stamp = || {
-        let files = config.tls.as_ref()?;
         let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
         Some((modified(&files.certificate)?, modified(&files.key)?))
     };
@@ -202,16 +204,31 @@ async fn watch_certificate(config: Config, tls: Arc<RwLock<Tls>>) {
             continue;
         }
         // If the two files don't match yet, try again in a minute.
-        match load_tls(&config) {
-            Ok(Some(new)) => {
+        match load_tls(&files) {
+            Ok(new) => {
                 *tls.write().unwrap() = new;
                 last = current;
                 tracing::info!("using the renewed certificate");
             }
-            Ok(None) => return,
             Err(e) => tracing::warn!("the renewed certificate: {e}"),
         }
     }
+}
+
+/// Listens at an address, with these certificates if there are any. Gives out
+/// connections that are ready to be answered, and says where it listens.
+pub(crate) async fn listen(
+    address: SocketAddr, files: Option<TlsFiles>,
+) -> Result<(mpsc::Receiver<(Stream, SocketAddr)>, SocketAddr), String> {
+    let tls = files.as_ref().map(load_tls).transpose()?.map(|tls| Arc::new(RwLock::new(tls)));
+    let listener = TcpListener::bind(address).await.map_err(|e| format!("{address}: {e}"))?;
+    let local = listener.local_addr().map_err(|e| e.to_string())?;
+    if let (Some(files), Some(tls)) = (files, &tls) {
+        tokio::spawn(watch_certificate(files, tls.clone()));
+    }
+    let (sender, ready) = mpsc::channel(64);
+    tokio::spawn(accept(listener, tls, sender));
+    Ok((ready, local))
 }
 
 /// How much may be on its way here over one connection before the sender has to
@@ -221,7 +238,7 @@ async fn watch_certificate(config: Config, tls: Arc<RwLock<Tls>>) {
 const WINDOW: u32 = 8 << 20;
 
 /// Answers each connection until `stop`, and then finishes what was asked.
-async fn connections(mut ready: mpsc::Receiver<(Stream, SocketAddr)>, router: Router, stop: impl Future<Output = ()>) {
+pub(crate) async fn connections(mut ready: mpsc::Receiver<(Stream, SocketAddr)>, router: Router, stop: impl Future<Output = ()>) {
     let mut http = Builder::new(TokioExecutor::new());
     http.http2().initial_connection_window_size(WINDOW).initial_stream_window_size(CHUNK as u32);
     let open = GracefulShutdown::new();
@@ -249,15 +266,8 @@ async fn connections(mut ready: mpsc::Receiver<(Stream, SocketAddr)>, router: Ro
 
 pub async fn serve(app: App, stop: impl Future<Output = ()> + Send + 'static) -> Result<(), String> {
     let config = app.config.clone();
-    let tls = load_tls(&config)?.map(|tls| Arc::new(RwLock::new(tls)));
-    let listener = TcpListener::bind(config.listen).await.map_err(|e| format!("{}: {e}", config.listen))?;
-    let local = listener.local_addr().map_err(|e| e.to_string())?;
-    if let Some(tls) = &tls {
-        tokio::spawn(watch_certificate(config.clone(), tls.clone()));
-    }
+    let (ready, local) = listen(config.listen, config.tls.clone()).await?;
     note_start(&app).await.map_err(|e| format!("{e:?}"))?;
-    let (sender, ready) = mpsc::channel(64);
-    tokio::spawn(accept(listener, tls, sender));
     tokio::spawn(background(app.clone()));
     tokio::spawn(crate::words::follow(app.clone()));
     tokio::spawn(crate::reader::follow(app.clone()));

@@ -5,7 +5,7 @@ export CARGO_HOME := $(CURDIR)/debian/cargo
 export CARGO_PROFILE_RELEASE_DEBUG := line-tables-only
 export DEB_BUILD_MAINT_OPTIONS := hardening=+all
 
-UNITS := filgruvan.service filgruvan-reader.socket filgruvan-reader@.service
+UNITS := filgruvan.service filgruvan-cache.service filgruvan-reader.socket filgruvan-reader@.service
 
 %:
 	dh $@
@@ -36,4 +36,4 @@ override_dh_clean:
 override_dh_installsystemd:
 	dh_installsysusers
 	dh_installsystemd filgruvan-reader.socket
-	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade filgruvan.service
+	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade filgruvan.service filgruvan-cache.service

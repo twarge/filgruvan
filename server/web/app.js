@@ -22,6 +22,7 @@ const PAGES = [
   [/^\/admin\/shares$/, admin.shares, true],
   [/^\/admin\/groups$/, admin.groups, true],
   [/^\/admin\/devices$/, admin.devices, true],
+  [/^\/admin\/caches$/, admin.caches, true],
   [/^\/admin\/activity$/, admin.activity, "reads_audit"],
   [/^\/admin\/activity\/keys$/, admin.auditKeys, "reads_audit"],
 ];
@@ -72,6 +73,7 @@ function show(title, body, held = document.activeElement) {
     me.user.is_admin && [
       link("/admin", "gauge", "Overview"), link("/admin/people", "person", "People"), link("/admin/groups", "people", "Groups"),
       link("/admin/spaces", "folder", "Shared spaces"), link("/admin/shares", "share", "Shared folders"), link("/admin/devices", "mac", "Signed-in devices"),
+      link("/admin/caches", "cache", "Caches"),
     ],
     me.reads_audit && link("/admin/activity", "clock", "Activity"),
     h("div", { className: "who" },

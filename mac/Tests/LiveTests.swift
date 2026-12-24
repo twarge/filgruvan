@@ -44,6 +44,45 @@ import UniformTypeIdentifiers
         await #expect(throws: NSFileProviderError(.versionNoLongerAvailable)) { try await driver.fetch(old, wanted) }
     }
 
+    @Test func onlyWhatChangedIsFetched() async throws {
+        let first = Live.random(Server.partSize + 300_000)
+        let made = try await driver.create(Live.item("plan.key", in: folder()), first).item
+        let second = first[..<2_000_000] + Data("a new slide".utf8) + first[2_000_000...]
+        let saved = try await driver.modify(made, from: made, .contents, second).item
+        let old = try Live.file(first)
+        let (file, item) = try await driver.fetchFile(made.id, reusing: old)
+        #expect(try Data(contentsOf: file) == second && item == saved)
+        // And not because it was fetched whole.
+        let contents = Contents(item: saved.id, size: saved.size, hash: try #require(saved.hash))
+        func assemble(_ contents: Contents, _ old: URL?) async throws -> Data? {
+            let (place, progress) = (URL.temporaryDirectory.appending(path: UUID().uuidString), Progress(totalUnitCount: contents.size))
+            guard try await server.assemble(contents, from: old, to: place, progress: progress) else {
+                #expect(!FileManager.default.fileExists(atPath: place.path) && progress.completedUnitCount == 0)
+                return nil
+            }
+            #expect(progress.completedUnitCount == contents.size)
+            return try Data(contentsOf: place)
+        }
+        #expect(try await assemble(contents, old) == second)
+        // What has nothing in common, and what isn't what it should be, is.
+        #expect(try await assemble(contents, Live.file(Live.random(2_000_000))) == nil)
+        #expect(try await assemble(Contents(item: saved.id, size: saved.size, hash: "0"), old) == nil)
+        #expect(try await driver.fetchFile(made.id, reusing: Live.file(Data("x".utf8))).0.resourceValues(forKeys: [.fileSizeKey]).fileSize == second.count)
+
+        // The same for a file in a package.
+        let package = try Live.package()
+        let before = try await driver.create(Live.item("Text.rtfd", in: folder(), .package), at: package).item
+        let copy = try await driver.fetchFile(before.id).0
+        let large = package.appending(path: "Contents/large")
+        try (Data("moved".utf8) + Data(contentsOf: large)).write(to: large)
+        _ = try await driver.modify(before, from: before, .contents, at: package)
+        let entry = try #require(try await server.manifest(before.id).entries.first { $0.path == "Contents/large" })
+        let inside = Contents(item: before.id, object: entry.object, size: entry.size, hash: try #require(entry.hash))
+        #expect(try await assemble(inside, copy.appending(path: "Contents/large")) == Data(contentsOf: large))
+        let back = try await driver.fetchFile(before.id, reusing: copy).0
+        #expect(Package.isSame(try Package.list(package).entries, try Package.list(back).entries))
+    }
+
     @Test func savingRenamingAndTagging() async throws {
         let first = try await driver.create(Live.item("a.txt", in: folder()), Data("one".utf8)).item
         var edited = first

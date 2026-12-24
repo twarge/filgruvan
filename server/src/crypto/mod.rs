@@ -22,7 +22,7 @@ compile_error!("filgruvan runs on macOS and Linux");
 use serde::Serialize;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-pub use module::{Tls, TlsStream, fetch, verify_es256, verify_es384, verify_rs256};
+pub use module::{Tls, TlsStream, fetch_over, verify_es256, verify_es384, verify_rs256};
 
 /// Bytes a sealed message is longer than its plaintext: nonce and tag.
 pub const OVERHEAD: usize = NONCE + TAG;
@@ -197,7 +197,22 @@ pub fn self_test() -> Result<(), String> {
     check(random::<32>() != random::<32>(), "random generator")
 }
 
-/// An answer from the identity provider.
+/// Which addresses of a server to try.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Over {
+    Any,
+    V4,
+    V6,
+}
+
+/// A request to another server.
+pub async fn fetch(
+    method: &str, url: &str, headers: &[(&str, String)], body: Vec<u8>, patience: std::time::Duration,
+) -> Result<Response, String> {
+    fetch_over(Over::Any, method, url, headers, body, patience).await
+}
+
+/// An answer from another server.
 pub struct Response {
     pub status: u16,
     pub body: Vec<u8>,
@@ -210,6 +225,36 @@ mod tests {
     #[test]
     fn the_module_passes_its_known_answers() {
         self_test().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_request_can_choose_the_kind_of_address() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let v4 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = v4.local_addr().unwrap().port();
+        let url = format!("http://localhost:{port}/a?b");
+        let patience = std::time::Duration::from_secs(5);
+        let ask = async |over| fetch_over(over, "POST", &url, &[("x-a", "b".into())], b"body".to_vec(), patience).await;
+        let answer = async |listener: &tokio::net::TcpListener| {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut read = vec![];
+            while !read.ends_with(b"body") {
+                stream.read_buf(&mut read).await.unwrap();
+            }
+            stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 3\r\nconnection: close\r\n\r\nyes").await.unwrap();
+            String::from_utf8(read).unwrap().to_lowercase()
+        };
+        let (got, asked) = tokio::join!(ask(Over::V4), answer(&v4));
+        let got = got.unwrap();
+        assert_eq!((got.status, &got.body[..]), (404, &b"yes"[..]));
+        assert!(asked.starts_with("post /a") && asked.contains("x-a: b\r\n") && asked.contains(&format!("host: localhost:{port}\r\n")), "{asked}");
+        assert!(ask(Over::V6).await.is_err(), "nothing listens there");
+        // Not every machine that runs tests has IPv6.
+        if let Ok(v6) = tokio::net::TcpListener::bind(("::1", port)).await {
+            drop(v4);
+            assert_eq!(tokio::join!(ask(Over::V6), answer(&v6)).0.unwrap().status, 404);
+            assert!(ask(Over::V4).await.is_err());
+        }
     }
 
     #[test]

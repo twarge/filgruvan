@@ -140,7 +140,7 @@ instead, from the time of the last entry you have, and note that some may be mis
 | `move` | `files` | Another folder | `was_in`, `now_in`, `path_was`, and `other_access` if other people can see it there |
 | `change_details` | `files` | Dates, tags or whether it is a program | `changed` |
 | `add_picture` | `files` | A small picture for a file that had none | |
-| `download` | `files` | Someone was given the contents | `size`, `version`, `part` |
+| `download` | `files` | Someone was given the contents | `size`, `version`, `part`, `through` |
 | `preview` | `files` | The same, to show in the browser | `size`, `version`, `part` |
 | `trash` | `files` | Into the trash | `items`, `at_once` if a device said to delete it |
 | `restore` | `files` | Out of the trash | |
@@ -166,6 +166,9 @@ instead, from the time of the last entry you have, and note that some may be mis
 | `delete_space` | `spaces` | Deleted with all that was in it | `items` |
 | `set_logo` | `server` | Another logo | |
 | `remove_logo` | `server` | The logo was removed | |
+| `add_cache` | `server` | An office has [a new cache](office-cache.md). By whoever got the link for it | `cache`, `address`, `offices` |
+| `change_cache` | `server` | The cache has another address, certificate or office | `cache`, `address`, `offices` |
+| `remove_cache` | `server` | It may not get files any more | `cache` |
 | `change_settings` | `server` | The server started with other settings than the last time | Each with `was` and `now` |
 | `server_start` | `server` | The server started | `version`, `fips`, `settings` |
 | `server_stop` | `server` | It was stopped. Without this before the next start, it crashed or lost power | |
@@ -191,7 +194,8 @@ forgotten. Any of them can also lead to `access_refused`.
 | `/auth/backchannel-logout` | `session_ended` |
 | `/api/sessions/{id}` | `end_session` |
 | `/api/items/{id}` | Changes: `rename`, `move`, `trash`, `restore`, `delete`, `change_details`, `change_link`. Looking isn't |
-| `/api/items/{id}/content`, `/api/items/{id}/manifest`, `/api/items/{id}/parts/{object}`, `/api/items/{id}/fork` | `download`, `preview` |
+| `/api/items/{id}/content`, `/api/items/{id}/blocks`, `/api/items/{id}/nearby`, `/api/items/{id}/manifest`, `/api/items/{id}/parts/{object}`, `/api/items/{id}/fork` | `download`, `preview` |
+| `/api/nearby/tickets`, `/api/nearby/objects/{object}/parts/{part}` | Not. A cache asks for what `nearby` recorded, and gets it encrypted |
 | `/api/items/{id}/picture` | `add_picture`. Looking isn't |
 | `/api/items/{id}/versions/{version}/restore` | `restore_version` |
 | `/api/items/{id}/keep`, `/api/keeps` | `keep` |
@@ -210,6 +214,9 @@ forgotten. Any of them can also lead to `access_refused`.
 | `/api/admin/shares/{folder}` | `unshare` |
 | `/api/admin/groups`, `/api/admin/groups/{id}` | `create_group`, `change_group`, `delete_group`, `unshare` |
 | `/api/admin/logo/{theme}` | `set_logo`, `remove_logo` |
+| `/api/admin/caches`, `/api/admin/caches/{id}`, `/api/caches/join` | `add_cache`, `remove_cache`. Making a link isn't |
+| `/api/caches/here` | `change_cache`. That a cache is still there isn't |
+| `/cache/{code}`, `/cache/{code}/program` | Not |
 | `/api/admin/overview`, `/api/admin/users`, `/api/admin/shares`, `/api/admin/sessions` | Looking isn't |
 | `/api/audit/events`, `/api/audit/types` | `read_log` |
 | `/api/audit/keys`, `/api/audit/keys/{id}` | `create_key`, `delete_key` |
@@ -264,7 +271,11 @@ An entry takes about half a kilobyte.
   it once more.
 - **A download that is recorded may not have arrived.** The connection can break.
 - **Pieces of a file** that a player or a program fetches one by one are one entry an
-  hour for each session, with `part`.
+  hour for each session, with `part`. If a Mac fetches only what changed in a file, `part`
+  is `changes`.
+- **Files from [a cache in an office](office-cache.md)** are recorded when the server gives
+  out their key, before the first byte, with the cache's name as `through`. If the cache
+  then fails and the server sends the file, there can be a second entry.
 - **Refused requests and failed sign-ins** changed nothing, so they have a transaction
   of their own. If the database can't be written, the server's own log says so. The
   first is recorded at once. More of the same within an hour are counted, and follow

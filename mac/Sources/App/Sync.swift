@@ -250,6 +250,12 @@ final class Sync: Identifiable {
             state = .connected
             // What waited for the server can be tried again at once.
             await place.retry()
+            #if os(macOS)
+            // Only so that macOS asks now whether Filer may use the local
+            // network, if it has to. Without it, files come from the server.
+            let server = account.server
+            Task { if let cache = try? await server.nearby() { _ = await Neighbours.shared.answers(cache) } }
+            #endif
         }
         do {
             try await place.refresh()

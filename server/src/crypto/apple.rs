@@ -26,6 +26,7 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use std::{
     ffi::{CString, c_char, c_int, c_void},
     sync::Arc,
+    time::Duration,
 };
 use tokio::net::TcpStream;
 use zeroize::Zeroizing;
@@ -56,8 +57,8 @@ unsafe extern "C" {
     fn fg_signer_sign(object: *mut c_void, message: *const u8, len: usize, out: *mut u8, capacity: usize) -> isize;
     fn fg_object_free(object: *mut c_void);
     fn fg_http(
-        method: *const c_char, url: *const c_char, headers: *const c_char, body: *const u8, body_len: usize,
-        context: *mut c_void, done: extern "C" fn(*mut c_void, c_int, *const u8, usize),
+        over: c_int, method: *const c_char, url: *const c_char, headers: *const c_char, body: *const u8, body_len: usize,
+        patience: f64, context: *mut c_void, done: extern "C" fn(*mut c_void, c_int, *const u8, usize),
     );
 
     // CommonCrypto
@@ -134,8 +135,8 @@ pub fn verify_es384(point: &[u8; 96], message: &[u8], sig: &[u8; 96]) -> bool {
     unsafe { fg_verify_es384(point.as_ptr(), message.as_ptr(), message.len(), sig.as_ptr()) == 0 }
 }
 
-pub async fn fetch(
-    method: &str, url: &str, headers: &[(&str, String)], body: Vec<u8>,
+pub async fn fetch_over(
+    over: super::Over, method: &str, url: &str, headers: &[(&str, String)], body: Vec<u8>, patience: Duration,
 ) -> Result<super::Response, String> {
     extern "C" fn done(context: *mut c_void, status: c_int, body: *const u8, len: usize) {
         let out = unsafe { &mut *context.cast::<Option<(c_int, Vec<u8>)>>() };
@@ -145,12 +146,18 @@ pub async fn fetch(
     let c = |s: &str| CString::new(s).map_err(|_| "a NUL in the request".to_owned());
     let lines: Vec<String> = headers.iter().map(|(name, value)| format!("{name}: {value}")).collect();
     let (method, url, headers) = (c(method)?, c(url)?, c(&lines.join("\n"))?);
+    let over = match over {
+        super::Over::Any => 0,
+        super::Over::V4 => 4,
+        super::Over::V6 => 6,
+    };
     tokio::task::spawn_blocking(move || {
         let mut out: Option<(c_int, Vec<u8>)> = None;
         let body_ptr = if body.is_empty() { std::ptr::null() } else { body.as_ptr() };
         unsafe {
             fg_http(
-                method.as_ptr(), url.as_ptr(), headers.as_ptr(), body_ptr, body.len(), (&raw mut out).cast(), done,
+                over, method.as_ptr(), url.as_ptr(), headers.as_ptr(), body_ptr, body.len(), patience.as_secs_f64(),
+                (&raw mut out).cast(), done,
             )
         };
         match out {

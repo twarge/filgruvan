@@ -32,6 +32,7 @@ It takes the place of [`install.sh`](../deploy/linux/install.sh), with the same 
 
 - **Nothing starts at first**, as the server has to be configured.
 - **An update copies the database first**, and doesn't happen without a copy. [What it does exactly](operations.md#updating-the-package).
+- **It can also be [an office's cache](office-cache.md)**, a service that is off until someone turns it on. The releases also have the program alone, for Linux and Macs, for caches that someone runs as themselves.
 - **Updates are by hand.** It is in no package source, so a server never changes version by itself.
 - **Purging leaves the keys and all data.** Debian's custom is to delete them, but without the master key every stored file is lost.
 - **It refuses to install beside `install.sh`'s server**, which would hide it, and shows the commands that put that aside.
@@ -46,7 +47,7 @@ Every change on `main` leaves its packages with the run, for 14 days. For a rele
 git tag linux-v0.1.0 && git push origin linux-v0.1.0
 ```
 
-For the server, it is `server/Cargo.toml` and a tag such as `server-v0.1.0`. Its version is also in `linux/Cargo.lock`, so run `cargo check` in both folders.
+For the server, it is `server/Cargo.toml` and a tag such as `server-v0.1.0`. Its version is also in `linux/Cargo.lock`, so run `cargo check` in both folders. Its releases also have the programs that [offices' caches](office-cache.md) install, so make one with each new version of the server.
 
 The packages appear on the releases page with their checksums. Anyone can check that a file was built from this repository:
 

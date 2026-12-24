@@ -8,9 +8,10 @@ set -euo pipefail
 case "$#${2:-}" in
     1) name=filgruvan part=linux program=filer
        # The server too: the client's tests run a real one, and Cargo wants to see it.
-       files=(LICENSE linux server) ;;
+       files=(LICENSE linux server) targets=() ;;
     2server) name=filgruvan-server part=server program=filgruvan
-       files=(LICENSE server deploy/linux) ;;
+       # Its releases also have the program for Macs.
+       files=(LICENSE server deploy/linux) targets=(aarch64-apple-darwin) ;;
     *) echo "Usage: $0 OUT [server]" >&2; exit 1 ;;
 esac
 mkdir -p "$1"
@@ -36,7 +37,7 @@ cargo vendor --locked --quiet --versioned-dirs --manifest-path "$top/$part/Cargo
 # The licenses of what ends up in the program ask that their texts come with it.
 notices=$top/THIRD-PARTY-LICENSES
 echo "$program contains these Rust libraries. Their licenses follow." > "$notices"
-for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu "${targets[@]}"; do
     cargo tree --locked --manifest-path "$top/$part/Cargo.toml" --target $target -e normal --prefix none -f '{p}|{l}'
 done | sed 's/ (proc-macro)//; s/ (\*)$//' | grep -v "^$program v" | sort -u | while IFS='|' read -r crate license; do
     folder=$top/vendor/${crate/ v/-}

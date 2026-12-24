@@ -22,6 +22,7 @@ use std::{
     ffi::{CStr, c_char, c_int, c_void},
     pin::Pin,
     ptr,
+    time::Duration,
 };
 use tokio::net::TcpStream;
 
@@ -185,16 +186,23 @@ impl Tls {
     }
 }
 
-/// One request to the identity provider, on a connection of its own. Trusts
+/// One request to another server, on a connection of its own. Trusts
 /// what the system trusts, and follows no redirects.
-pub async fn fetch(
-    method: &str, url: &str, headers: &[(&str, String)], body: Vec<u8>,
+pub async fn fetch_over(
+    over: super::Over, method: &str, url: &str, headers: &[(&str, String)], body: Vec<u8>, patience: Duration,
 ) -> Result<super::Response, String> {
     let work = async {
         let url = url::Url::parse(url).map_err(|e| e.to_string())?;
         let host = url.host_str().ok_or("the address has no host")?;
         let port = url.port_or_known_default().ok_or("the address has no port")?;
-        let stream = TcpStream::connect((host.trim_matches(['[', ']']), port)).await.map_err(|e| e.to_string())?;
+        let found = tokio::net::lookup_host((host.trim_matches(['[', ']']), port)).await.map_err(|e| e.to_string())?;
+        let is_wanted = |address: &std::net::SocketAddr| match over {
+            super::Over::Any => true,
+            super::Over::V4 => address.is_ipv4(),
+            super::Over::V6 => address.is_ipv6(),
+        };
+        let addresses: Vec<_> = found.filter(is_wanted).collect();
+        let stream = TcpStream::connect(&addresses[..]).await.map_err(|e| e.to_string())?;
         if url.scheme() == "https" {
             let connect = || {
                 let mut tls = ssl::SslConnector::builder(ssl::SslMethod::tls_client())?;
@@ -209,7 +217,7 @@ pub async fn fetch(
             exchange(stream, method, &url, headers, body).await
         }
     };
-    tokio::time::timeout(std::time::Duration::from_secs(15), work).await.map_err(|_| "no answer in 15 seconds")?
+    tokio::time::timeout(patience, work).await.map_err(|_| format!("no answer in {} seconds", patience.as_secs()))?
 }
 
 async fn exchange<S>(
@@ -232,7 +240,7 @@ where
     let request = request.body(Full::new(bytes::Bytes::from(body))).map_err(|e| e.to_string())?;
     let response = sender.send_request(request).await.map_err(|e| e.to_string())?;
     let status = response.status().as_u16();
-    let body = Limited::new(response.into_body(), 4 << 20).collect().await.map_err(|e| e.to_string())?;
+    let body = Limited::new(response.into_body(), 8 << 20).collect().await.map_err(|e| e.to_string())?;
     Ok(super::Response { status, body: body.to_bytes().to_vec() })
 }
 

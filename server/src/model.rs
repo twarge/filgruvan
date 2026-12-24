@@ -1468,7 +1468,8 @@ fn release<'a>(db: &Connection, objects: impl IntoIterator<Item = &'a String>) -
     let mut query = db.prepare_cached(
         "UPDATE objects SET dropped_at = ?2 WHERE id = ?1 AND dropped_at IS NULL
          AND NOT EXISTS (SELECT 1 FROM versions WHERE object = ?1) AND NOT EXISTS (SELECT 1 FROM uses WHERE object = ?1)
-         AND NOT EXISTS (SELECT 1 FROM pictures WHERE object = ?1) AND NOT EXISTS (SELECT 1 FROM texts WHERE object = ?1)",
+         AND NOT EXISTS (SELECT 1 FROM pictures WHERE object = ?1) AND NOT EXISTS (SELECT 1 FROM texts WHERE object = ?1)
+         AND NOT EXISTS (SELECT 1 FROM blocks WHERE object = ?1)",
     )?;
     let now = now();
     for id in objects {

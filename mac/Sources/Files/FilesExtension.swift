@@ -111,7 +111,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
         }
     }
 
-    /// `old` is an earlier copy of a package, if there is one.
+    /// `old` is an earlier copy, if there is one.
     private func fetch(_ server: Server, _ id: String, _ progress: Progress, reusing old: URL? = nil) async throws -> (URL, Item) {
         var item = try await server.visible(id)
         progress.totalUnitCount = max(item.size, 1)
@@ -127,7 +127,13 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
             add(pictureTo: item, from: file, server)
             return (file, item)
         }
-        var revision = try await server.download(id, to: file, progress: progress)
+        var revision = item.contentRev
+        let contents = item.hash.map { Contents(item: id, size: item.size, hash: $0) }
+        if let contents, try await server.assemble(contents, from: old, to: file, progress: progress) {
+            // All that is left is what comes with it.
+        } else {
+            revision = try await server.download(id, to: file, progress: progress)
+        }
         // Saved by someone in between: say which revision this really is.
         if revision != item.contentRev { item = try await server.visible(id) }
         do {
@@ -552,7 +558,7 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
 // MARK: - Fetching what changed
 
 extension FilesExtension: NSFileProviderIncrementalContentFetching {
-    /// Lets a large package of which little changed come quickly.
+    /// Lets a large file or package of which little changed come quickly.
     func fetchContents(
         for identifier: NSFileProviderItemIdentifier, version: NSFileProviderItemVersion?, usingExistingContentsAt old: URL,
         existingVersion: NSFileProviderItemVersion, request: NSFileProviderRequest,
@@ -620,24 +626,10 @@ extension FilesExtension: NSFileProviderPartialContentFetching {
             defer { try? handle.close() }
             // The rest stays a hole, which takes no space.
             try handle.truncate(atOffset: UInt64(range.upperBound))
-            try await withThrowingTaskGroup(of: (Int64, Data).self) { group in
-                var parts = stride(from: range.lowerBound, to: range.upperBound, by: Server.partSize).makeIterator()
-                func start() {
-                    guard let from = parts.next() else { return }
-                    group.addTask {
-                        let part = from..<min(from + Int64(Server.partSize), range.upperBound)
-                        let (data, revision) = try await Server.patiently { try await server.download(item.id, part) }
-                        guard revision == item.contentRev else { throw NSFileProviderError(.versionNoLongerAvailable) }
-                        return (from, data)
-                    }
-                }
-                for _ in 0..<4 { start() }
-                while let (offset, data) = try await group.next() {
-                    try handle.seek(toOffset: UInt64(offset))
-                    try handle.write(contentsOf: data)
-                    progress.completedUnitCount += Int64(data.count)
-                    start()
-                }
+            try await Server.fill(handle, Server.parts(of: [range]), progress) { part in
+                let (data, revision) = try await Server.patiently { try await server.download(item.id, part) }
+                guard revision == item.contentRev else { throw NSFileProviderError(.versionNoLongerAvailable) }
+                return data
             }
             return file
         } catch {

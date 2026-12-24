@@ -55,6 +55,8 @@ Replace the final word with the desired [subcommand](../server/src/main.rs). Use
 
 **Policy changes.** Restart after editing TOML. The activity then has the old and new settings. The server loads renewed certificates automatically. With `sync_kept_folders = false`, each Mac manages downloads separately. Existing shared choices remain stored. With `desktop_and_documents = "off"`, new enrollment is unavailable and existing enrollments continue. Enabling `full_timelines` can disclose earlier names to current readers. Review that choice with owners. So can `viewers_see_past`, which shows viewers earlier versions and deleted files. A server from before a setting refuses to start with it, so take the line out before going back to an older one.
 
+**Offices with many Macs.** Macs with an older copy fetch only what changed in a file. If large files still fill an office's internet line, put [a cache](office-cache.md) there: *Caches* on the website gives a line to paste on a machine in that office. After updating the server, do so again to update the cache.
+
 **Capacity.** Monitor both local disk and the store. [Space usage](../server/src/model.rs#L1319) includes retained versions and items in Trash. An object reused across versions of one item counts once for it. Copies on different items can count separately. The physical store also needs room for staged transfers, delayed purges, backups and snapshots. Moving a file to Trash may leave quota unchanged.
 
 **Retention.** Defaults from the [configuration](../server/filgruvan.example.toml) and [maintenance loop](../server/src/app.rs#L153) are below. Cleanup runs periodically, so deadlines are approximate.
