@@ -4,7 +4,13 @@
     {
       "name": "filgruvan-dev",
       "runtimeExecutable": "cargo",
-      "runtimeArgs": ["run", "--manifest-path", "server/Cargo.toml", "--example", "dev"],
+      "runtimeArgs": [
+        "run",
+        "--manifest-path",
+        "server/Cargo.toml",
+        "--example",
+        "dev"
+      ],
       "port": 8443
     }
   ]

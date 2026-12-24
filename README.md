@@ -18,19 +18,23 @@ The apps require macOS 15, iOS 18 or iPadOS 18, or later. The Linux client runs 
 - Document packages such as `.rtfd` sync as a whole, and so do Finder tags and the Trash.
 - Connect several servers. Each is a drive of its own in Finder, under a name you can change.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/Filgruvan-macOS-Status-dark.avif">
-  <img src="docs/screenshots/Filgruvan-macOS-Status.avif" alt="The status of two servers on macOS: one up to date, the other with two files on their way">
-</picture>
+<div style="max-width:480px; margin:1.5em auto;">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/Filgruvan-macOS-Status-dark.avif">
+    <img width="480" style="filter:drop-shadow(0 2px 8px rgb(0 0 0 / 0.35));" src="docs/screenshots/Filgruvan-macOS-Status.avif" alt="The status of two servers on macOS: one up to date, the other with two files on their way">
+  </picture>
+</div>
 
 ## History
 
 Browse a folder as it looked before a change, much like Time Machine, and bring back one file or the whole folder. The timeline of a single file lists who changed it and when. Open or restore any version that the server still keeps.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/Filgruvan-macOS-Timeline-dark.avif">
-  <img src="docs/screenshots/Filgruvan-macOS-Timeline.avif" alt="The timeline of a floor plan on macOS: who changed it and when, with a button to restore each version">
-</picture>
+<div style="max-width:620px; margin:1.5em auto;">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/Filgruvan-macOS-Timeline-dark.avif">
+    <img width="620" style="filter:drop-shadow(0 2px 8px rgb(0 0 0 / 0.35));" src="docs/screenshots/Filgruvan-macOS-Timeline.avif" alt="The timeline of a floor plan on macOS: who changed it and when, with a button to restore each version">
+  </picture>
+</div>
 
 ## Sharing
 
@@ -38,10 +42,12 @@ Browse a folder as it looked before a change, much like Time Machine, and bring 
 - Give someone without an account a public link, with a password and an end if you like. Administrators switch public links on.
 - When access ends, the files leave that person's Mac. Changes that weren't sent yet are kept for them.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/Filgruvan-macOS-Share-dark.avif">
-  <img src="docs/screenshots/Filgruvan-macOS-Share.avif" alt="Sharing a folder on macOS with two groups and a person, and a public link below them">
-</picture>
+<div style="max-width:440px; margin:1.5em auto;">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/Filgruvan-macOS-Share-dark.avif">
+    <img width="440" style="filter:drop-shadow(0 2px 8px rgb(0 0 0 / 0.35));" src="docs/screenshots/Filgruvan-macOS-Share.avif" alt="Sharing a folder on macOS with two groups and a person, and a public link below them">
+  </picture>
+</div>
 
 ## On the web
 
@@ -49,14 +55,14 @@ Browse, upload, preview, share and restore files in any browser.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/Filgruvan-Web-dark.avif">
-  <img src="docs/screenshots/Filgruvan-Web.avif" alt="A project folder on the web, with the shared spaces and administration in the sidebar">
+  <img style="filter:drop-shadow(0 2px 8px rgb(0 0 0 / 0.35));" src="docs/screenshots/Filgruvan-Web.avif" alt="A project folder on the web, with the shared spaces and administration in the sidebar">
 </picture>
 
 Search as you type, by name and by what PDF, Word and text documents say.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/Filgruvan-Web-Search-dark.avif">
-  <img src="docs/screenshots/Filgruvan-Web-Search.avif" alt="A search for a word on the web, which finds the documents that contain it">
+  <img style="filter:drop-shadow(0 2px 8px rgb(0 0 0 / 0.35));" src="docs/screenshots/Filgruvan-Web-Search.avif" alt="A search for a word on the web, which finds the documents that contain it">
 </picture>
 
 Administrators manage people, groups, shared spaces and signed-in devices, and check storage and backups. They have to show their passkey again first. The activity list records who did what, from where and when. Other programs can read it through [an API](https://github.com/twarge/filgruvan/blob/main/docs/audit.md).
@@ -111,7 +117,7 @@ To look around first, run `make dev` on a Mac with Rust. It starts a server with
 ## Not there yet
 
 - Databases, Git repositories, photo libraries and virtual machines: keep them outside, as a partial copy could be damaged. [More limits](https://github.com/twarge/filgruvan/blob/main/docs/features.md#limitations)
-- Sharing, history and notifications in the iPhone and iPad app
+- Sharing and history in the iPhone and iPad app, and notifications while it is closed
 - Downloading on demand and choosing folders on Linux
 - A second server that takes over when the first one fails
 
