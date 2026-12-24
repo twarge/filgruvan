@@ -90,6 +90,8 @@ pub fn start(config: Config, lock: Lock) -> std::result::Result<App, String> {
     }
     let (db, store) = open(&config)?;
     let token_key = db.run_blocking(|tx| db::token_key(tx, store.keys())).map_err(|e| format!("{e:?}"))?;
+    let past = config.viewers_see_past;
+    db.run_blocking(|tx| model::let_viewers_see_past(tx, past)).map_err(|e| format!("{e:?}"))?;
     if let Err(e) = store.check() {
         // It may only be late. Requests fail with 503 until it is there.
         tracing::error!("{e}");

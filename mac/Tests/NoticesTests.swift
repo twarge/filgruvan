@@ -107,5 +107,30 @@ import Testing
         for (server, item) in [("a", "1"), ("b", "2"), ("a", "3")] { conflicts.add(.init(server: server, item: item)) }
         #expect(conflicts.take(for: "a").map(\.item) == ["1", "3"])
         #expect(conflicts.take(for: "a").isEmpty && conflicts.take(for: "b").map(\.item) == ["2"])
+        // One from before there was anything else to tell.
+        try Data(#"{"server":"a","item":"4"}"#.utf8).write(to: conflicts.folder!.appending(path: "4"))
+        conflicts.add(.init(server: "a", item: "5", recovered: .init(viewed: "Plans")))
+        #expect(conflicts.take(for: "a").map(\.recovered) == [nil, .init(viewed: "Plans")])
+    }
+
+    /// Much can end up in Recovered at once, and is told of once.
+    @Test func whatWasRecoveredIsToldTogether() async throws {
+        func copy(_ item: String, _ viewed: String?) -> Conflicts.Copy { .init(server: "s", item: item, recovered: .init(viewed: viewed)) }
+        let one = Notice.recovered([copy("1", "Plans")]), same = Notice.recovered([copy("1", "Plans"), copy("2", "Plans")])
+        #expect(one.title == "You can only view “Plans”" && one.title == same.title && one.id == same.id && same.item == "2")
+        #expect(Notice.recovered([copy("1", nil)]).body.hasPrefix("The folder is gone"))
+        let mixed = Notice.recovered([copy("1", nil), copy("2", "Plans")])
+        #expect(mixed.title.hasPrefix("2 changes") && mixed.body.hasPrefix("What you changed"))
+
+        let conflicts = Conflicts(folder: .temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: conflicts.folder!) }
+        for n in 1...5 { conflicts.add(copy("\(n)", "Plans")) }
+        conflicts.add(.init(server: "s", item: "6"))
+        let account = Account(address: URL(string: "http://localhost:1")!, token: "", user: .init(id: "u", name: "", email: ""), place: "s")
+        let news = News(notifier, settings: UserDefaults(suiteName: "test.\(UUID().uuidString)")!, conflicts: conflicts) { account }
+        await news.lookForConflicts()
+        #expect(notifier.told.map(\.kind) == [.conflict, .recovered])
+        await news.lookForConflicts()
+        #expect(notifier.told.count == 2)
     }
 }

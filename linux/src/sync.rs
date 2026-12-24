@@ -6,11 +6,11 @@
 //! reason, is simply found again.
 
 use crate::{
-    disk::{Disk, Look},
+    disk::{Disk, Look, What},
     error::{Error, Result},
     item::{Item, Kind},
-    names,
-    records::{Records, Synced},
+    names, package,
+    records::{Records, Recovered, Synced},
     seen::{self, AllSynced, Items, Seen},
     server::Server,
     transfer::{self, Job},
@@ -62,6 +62,8 @@ pub struct Problem {
 #[derive(Debug, Default, Clone)]
 pub struct Outcome {
     pub problems: Vec<Problem>,
+    /// What is in Recovered since a few days, and why.
+    pub recovered: Vec<Problem>,
     /// When to look again, even if nothing happens.
     pub again: Option<Duration>,
     /// Files whose deletion waits for someone to say so.
@@ -97,6 +99,8 @@ impl Work {
         Err(Error::Unfit("There are too many conflicted copies of it.".into()))
     }
 }
+
+const GONE: &str = "Its folder is gone, or isn’t shared with you any more.";
 
 /// Something that failed isn't tried again and again.
 struct Later {
@@ -295,6 +299,7 @@ impl Engine {
             }
             self.outcome.problems.sort();
             self.outcome.problems.dedup();
+            self.outcome.recovered = self.lately_recovered()?;
             return Ok(std::mem::take(&mut self.outcome));
         }
         tracing::warn!("this doesn’t come to an end; waiting for a while");
@@ -325,7 +330,52 @@ impl Engine {
                 view.synced.insert(id.clone(), Arc::new(now));
             }
         }
+        self.dress_folders(&mut view)?;
         Ok(view)
+    }
+
+    /// Nothing can be added to a folder that may only be viewed, or go from
+    /// it. Many programs save by putting a new file in the place of the old
+    /// one, so it isn't enough that the files are read-only.
+    fn dress_folders(&self, view: &mut View) -> Result<()> {
+        let (mut viewed, mut changed) = (vec![], vec![]);
+        for node in view.seen.nodes.iter().skip(1).filter(|node| node.kind.is_folder() && node.shut.is_none()) {
+            let Some(id) = &node.id else { continue };
+            // Something new that can't be sent, perhaps from when they could
+            // still change this. They have to be able to take it out.
+            let has_theirs = || node.children.iter().any(|child| view.seen.nodes[*child].id.is_none() || view.is_moved(*child));
+            let is_viewed = match view.item(id) {
+                Some(item) => !item.is_editable() && !has_theirs(),
+                // It is about to go.
+                None => view.synced[id].viewed,
+            };
+            let note = |viewed: bool| {
+                let now = Synced { viewed, ..Synced::clone(&view.synced[id]) };
+                self.work.records().note(now.clone()).map(|()| (id.clone(), Arc::new(now)))
+            };
+            // Noted first, so that one that is read-only for this is always
+            // known.
+            let mut now = None;
+            if is_viewed && !view.synced[id].viewed {
+                now = Some(note(true)?);
+            }
+            let done = if is_viewed == node.look.is_writable() && (is_viewed || view.synced[id].viewed) {
+                self.work.disk.allow_entries(&node.path, !is_viewed)
+            } else {
+                Ok(())
+            };
+            match done {
+                Err(e) if e.is_general() => return Err(e),
+                Err(e) => tracing::info!("who may change {} isn’t right yet: {e}", node.path.display()),
+                Ok(()) if !is_viewed && view.synced[id].viewed => now = Some(note(false)?),
+                Ok(()) => {}
+            }
+            viewed.extend(is_viewed.then_some(node.look.inode));
+            changed.extend(now);
+        }
+        view.synced.extend(changed);
+        self.work.disk.set_viewed(viewed.into_iter());
+        Ok(())
     }
 
     fn again(&mut self, after: Duration) {
@@ -515,15 +565,24 @@ impl Engine {
     }
 
     fn bring_back(&self, aside: &str, parent: Option<&str>, name: &str) -> Result<()> {
+        let mut is_recovered = false;
         let folder = parent.and_then(|id| self.place_of(id)).filter(|path| self.work.disk.look(path).is_ok_and(|look| look.is_some()));
         let folder = match folder {
             Some(folder) => folder,
-            None => self.recovered()?,
+            None => {
+                is_recovered = true;
+                self.recovered()?
+            }
         };
         for number in 1..100 {
             let name = if number > 1 { names::fit(name, &format!(" {number}")) } else { name.to_owned() };
-            match self.work.disk.put(aside, &folder.join(name)) {
+            let path = folder.join(name);
+            match self.work.disk.put(aside, &path) {
                 Err(Error::Moved) => {}
+                Ok(_) if is_recovered => {
+                    self.note_recovered(&path, GONE.into())?;
+                    return self.unlock(&path);
+                }
                 done => return done.map(drop),
             }
         }
@@ -557,8 +616,47 @@ impl Engine {
         Ok(path)
     }
 
+    fn note_recovered(&self, path: &Path, why: String) -> Result<()> {
+        let recovered = Recovered { path: path.display().to_string(), why, at: crate::disk::now() };
+        self.work.records().note_recovered(&recovered)
+    }
+
+    /// What still is where it was put, and hasn't been told of for long.
+    fn lately_recovered(&self) -> Result<Vec<Problem>> {
+        const LONG: i64 = 7 * 86_400_000_000_000;
+        let (all, mut lately) = (self.work.records().recovered()?, vec![]);
+        for one in all {
+            if crate::disk::now() - one.at < LONG && self.work.disk.look(Path::new(&one.path))?.is_some() {
+                lately.push(Problem { path: one.path.clone(), why: one.why.clone() });
+            } else {
+                self.work.records().end_recovered(&one.path)?;
+            }
+        }
+        lately.sort();
+        Ok(lately)
+    }
+
+    /// Lets someone change what is theirs now. It was read-only as they may
+    /// only view the original.
+    fn unlock(&self, path: &Path) -> Result<()> {
+        let done = match self.work.disk.look(path)? {
+            Some(look) if look.what == What::Folder => package::allow_changes(&self.work, path, true),
+            Some(look) if look.what == What::File && !look.is_writable() => self.work.disk.set_mode(path, &look, look.mode | 0o200).map(drop),
+            _ => Ok(()),
+        };
+        match done {
+            // It is all there, and they can do this themselves.
+            Err(e) if !e.is_general() => {
+                tracing::info!("{} may still be read-only: {e}", path.display());
+                Ok(())
+            }
+            done => done,
+        }
+    }
+
     /// Moves something to where it isn't in anyone's way, with its changes.
-    fn recover(&self, path: &Path, look: &Look) -> Result<()> {
+    /// It is there as its folder is gone, or may only be viewed.
+    fn recover(&self, path: &Path, look: &Look, is_gone: bool) -> Result<()> {
         let (folder, name) = (self.recovered()?, path.file_name().unwrap_or_default());
         tracing::warn!("{} was changed here, but can’t be sent: it goes to “Recovered”", path.display());
         let mut new = folder.join(name);
@@ -567,7 +665,10 @@ impl Engine {
             let free = (1..1000).map(|n| folder.join(names::conflicted(&name, &self.work.person, n)));
             new = free.into_iter().find(|path| self.work.disk.look(path).is_ok_and(|look| look.is_none())).ok_or(Error::Moved)?;
         }
-        self.work.disk.rename(path, look, &new).map(drop)
+        self.work.disk.rename(path, look, &new)?;
+        let top = path.iter().next().unwrap_or_default().to_string_lossy();
+        self.note_recovered(&new, if is_gone { GONE.into() } else { format!("You may only view “{top}”. This is your version.") })?;
+        self.unlock(&new)
     }
 
     // MARK: Folders, from here to there
@@ -701,7 +802,13 @@ impl Engine {
                     // It may not leave, or not go there. So it stays where it
                     // was, and what is here is a copy.
                     tracing::info!("{}: {}", path.display(), r.message);
-                    self.forget(&view.synced_below(&id))?;
+                    let all = view.synced_below(&id);
+                    for id in all.iter().filter(|id| view.synced.get(*id).is_some_and(|synced| synced.viewed)) {
+                        if let Some(at) = view.seen.by_id.get(id) {
+                            self.unlock(&view.seen.nodes[*at].path)?;
+                        }
+                    }
+                    self.forget(&all)?;
                     return Ok(Step::Stop);
                 }
                 Err(Error::Refused(r)) if r.code == "cycle" => return self.untangle(view, at),
@@ -771,7 +878,7 @@ impl Engine {
                     return Ok(Step::Stop);
                 }
                 Err(e) if e.is("forbidden") => {
-                    self.recover(&node.path, &node.look)?;
+                    self.recover(&node.path, &node.look, false)?;
                     self.forget(std::slice::from_ref(&item.id))?;
                     return Ok(Step::Stop);
                 }
@@ -1229,7 +1336,7 @@ impl Engine {
                     continue;
                 }
                 // The whole of a shared folder that is shared no more.
-                self.recover(&path, &look)?;
+                self.recover(&path, &look, true)?;
                 self.forget(&view.synced_below(&id))?;
                 return Ok(true);
             };
@@ -1306,7 +1413,7 @@ impl Engine {
             self.problem(&job.path, "It can’t be sent: you may only view this folder.");
             return Ok(false);
         };
-        self.recover(&job.path, look)?;
+        self.recover(&job.path, look, false)?;
         self.forget(std::slice::from_ref(&was.id))?;
         Ok(true)
     }

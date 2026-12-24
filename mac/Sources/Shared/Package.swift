@@ -58,6 +58,23 @@ enum Package {
         Set(one.map(\.essence)) == Set(other.map(\.essence))
     }
 
+    /// Makes the files in a package read-only, for someone who may only view
+    /// it. Apps save in some without looking at the package itself. The folders
+    /// stay as they are, or the system couldn't replace or remove them.
+    static func close(_ top: URL) throws {
+        for file in try files(in: top) { try Disk.close(file) }
+    }
+
+    /// Whether `close` was here. It shows in copies, too.
+    static func isClosed(_ top: URL) -> Bool {
+        (try? files(in: top))?.contains(where: Disk.isClosed) ?? false
+    }
+
+    private static func files(in top: URL) throws -> [URL] {
+        try FileManager.default.subpathsOfDirectory(atPath: top.path).map { top.appending(path: $0, directoryHint: .notDirectory) }
+            .filter { try Disk.status($0).st_mode & S_IFMT == S_IFREG }
+    }
+
     /// Everything in a package. Links aren't followed.
     static func list(_ top: URL, hashing: Bool = true) throws -> Listing {
         var listing = Listing()
@@ -342,6 +359,18 @@ enum Disk {
         try fork.close()
     }
 
+    /// Tells a file that is read-only as someone may only view it from one that
+    /// its owner wants so. It stays on this Mac.
+    private static let closed = "com.twarge.filgruvan.viewed"
+
+    static func isClosed(_ url: URL) -> Bool { getxattr(url.path, closed, nil, 0, 0, XATTR_NOFOLLOW) >= 0 }
+
+    static func close(_ url: URL) throws {
+        let mode = try status(url).st_mode
+        guard mode & 0o222 != 0 else { return }
+        guard setxattr(url.path, closed, "", 0, 0, XATTR_NOFOLLOW) == 0, chmod(url.path, mode & 0o7777 & ~0o222) == 0 else { throw failure() }
+    }
+
     /// The names of those that belong with a file wherever it goes.
     private static func extended(_ url: URL) throws -> [String] {
         let length = listxattr(url.path, nil, 0, XATTR_NOFOLLOW)
@@ -354,7 +383,7 @@ enum Disk {
             // macOS puts the second on all that this extension writes, so it
             // would make each download look like a change. Other Macs get
             // their own in the same way.
-            ![XATTR_RESOURCEFORK_NAME, "com.apple.quarantine"].contains($0) && xattr_preserve_for_intent($0, xattr_operation_intent_t(XATTR_OPERATION_INTENT_SYNC)) != 0
+            ![XATTR_RESOURCEFORK_NAME, "com.apple.quarantine", closed].contains($0) && xattr_preserve_for_intent($0, xattr_operation_intent_t(XATTR_OPERATION_INTENT_SYNC)) != 0
         }
     }
 
@@ -370,7 +399,7 @@ enum Disk {
         }
         if !values.isEmpty { attributes.extended = values }
         if status.st_flags & UInt32(UF_HIDDEN) != 0 { attributes.hidden = true }
-        if status.st_mode & S_IWUSR == 0 { attributes.readOnly = true }
+        if status.st_mode & S_IWUSR == 0, !isClosed(url) { attributes.readOnly = true }
         return attributes == Attributes() ? nil : attributes.text
     }
 
@@ -382,6 +411,8 @@ enum Disk {
         let flags = try status(url).st_flags, open = flags & ~UInt32(UF_IMMUTABLE | UF_APPEND)
         if open != flags, chflags(url.path, open) != 0 { throw failure() }
         guard chmod(url.path, entry.kind == .folder ? 0o700 : 0o600) == 0 else { throw failure() }
+        // Of an earlier copy that was only for viewing.
+        removexattr(url.path, closed, XATTR_NOFOLLOW)
         for name in try extended(url) where values[name] == nil { removexattr(url.path, name, XATTR_NOFOLLOW) }
         for (name, value) in values {
             let set = value.withUnsafeBytes { setxattr(url.path, name, $0.baseAddress, $0.count, 0, XATTR_NOFOLLOW) }

@@ -28,6 +28,15 @@ pub async fn leave(engine: &mut Engine) -> Result<Option<PathBuf>> {
         (records.synced.clone(), records.items.clone())
     };
     let seen = seen::look(&work.disk, &synced, &items)?;
+    // What stays is theirs, and they have to be able to clear it away.
+    for node in seen.nodes.iter().filter(|node| node.kind.is_folder() && node.shut.is_none()) {
+        if node.id.as_ref().is_some_and(|id| synced[id].viewed)
+            && let Err(e) = work.disk.allow_entries(&node.path, true)
+            && e.is_general()
+        {
+            return Err(e);
+        }
+    }
     let mut left = false;
     for (index, node) in seen.nodes.iter().enumerate().skip(1).rev() {
         (engine.tell)(index);

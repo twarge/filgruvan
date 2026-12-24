@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Computer, Elsewhere, World};
+use common::{Computer, Elsewhere, World, share};
 use filer::item::Item;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 use url::Url;
@@ -304,6 +304,181 @@ async fn names_that_differ_only_here() {
     }
 }
 
+/// Someone can still make what is theirs on the disk writable, and change it.
+fn open_up(folder: &std::path::Path) {
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn mode(path: &std::path::Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o700
+}
+
+/// All that happens in a folder that may only be viewed is refused at once,
+/// and what others do there still comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_may_only_be_viewed() {
+    let world = World::new().await;
+    let ann = world.elsewhere("Ann").await;
+    for folder in ["Shared", "Shared/in", "Shared/in/deep", "Shared/team", "Other"] {
+        ann.folder(folder).await;
+    }
+    for file in ["Shared/a", "Shared/in/b", "Shared/in/deep/c", "Shared/team/d"] {
+        ann.write(file, "hers").await;
+    }
+    let mut b = world.computer("Bob").await;
+    b.sync_well().await;
+    let (folder, team) = (ann.at("Shared").await.id, ann.at("Shared/team").await.id);
+    share(&ann, &folder, Some("viewer")).await;
+    share(&ann, &team, Some("editor")).await;
+    b.sync_well().await;
+    let top = b.home.path().join("Filer/Shared");
+    let modes = || ["", "in", "in/deep", "team"].map(|name| mode(&top.join(name)));
+    assert_eq!(modes(), [0o500, 0o500, 0o500, 0o700]);
+    fs::write(b.at("mine"), "his").unwrap();
+    assert!(fs::write(top.join("new"), "x").is_err() && fs::create_dir(top.join("in/new")).is_err());
+    assert!(fs::rename(b.at("mine"), top.join("a")).is_err(), "as programs save");
+    assert!(fs::remove_file(top.join("in/b")).is_err() && fs::rename(top.join("a"), b.at("a")).is_err());
+    fs::write(top.join("team/new"), "his").unwrap();
+    b.sync_well().await;
+    assert_eq!(ann.read(&ann.at("Shared/team/new").await).await, b"his");
+    assert_eq!(b.sync().await.again, None, "it comes to rest");
+
+    // Everything that can come from there, also several at once.
+    ann.write("Shared/a", "later").await;
+    ann.remove("Shared/in/deep/c").await;
+    ann.folder("Shared/in/more").await;
+    ann.mv("Shared/in/deep", "Shared/deep").await;
+    for n in 0..20 {
+        ann.write(&format!("Shared/in/more/{n}"), "x").await;
+    }
+    b.sync_well().await;
+    assert_eq!(fs::read(top.join("a")).unwrap(), b"later");
+    assert_eq!(fs::read_dir(top.join("in/more")).unwrap().count(), 20);
+    assert!(!top.join("in/deep").exists() && fs::read_dir(top.join("deep")).unwrap().next().is_none());
+    assert_eq!(["", "in", "in/more", "deep", "team"].map(|name| mode(&top.join(name))), [0o500, 0o500, 0o500, 0o500, 0o700]);
+
+    // The role changes back and forth.
+    share(&ann, &folder, Some("editor")).await;
+    b.sync_well().await;
+    assert_eq!(["", "in", "in/more"].map(|name| mode(&top.join(name))), [0o700; 3]);
+    // This was new before he heard. He has to be able to take it out.
+    fs::write(top.join("in/new"), "his").unwrap();
+    share(&ann, &folder, Some("viewer")).await;
+    let done = b.sync().await;
+    assert_eq!(done.problems.len(), 1, "{done:?}");
+    assert_eq!(["", "in", "in/more"].map(|name| mode(&top.join(name))), [0o500, 0o700, 0o500]);
+    fs::rename(top.join("in/new"), b.at("new")).unwrap();
+    b.sync_well().await;
+    assert_eq!((mode(&top.join("in")), b.read("new")), (0o500, "his".into()));
+
+    // One that he made read-only himself stays as he has it.
+    fs::create_dir(b.at("own")).unwrap();
+    b.sync_well().await;
+    fs::set_permissions(b.at("own"), fs::Permissions::from_mode(0o555)).unwrap();
+    b.sync_well().await;
+    assert_eq!(mode(&b.at("own")), 0o500);
+    open_up(&b.at("own"));
+
+    // It all goes with the share, but for what he changed.
+    share(&ann, &team, None).await;
+    open_up(&top.join("in"));
+    fs::remove_file(top.join("in/b")).unwrap();
+    fs::write(top.join("in/b"), "his").unwrap();
+    share(&ann, &folder, None).await;
+    b.sync_well().await;
+    assert!(!top.exists());
+    assert_eq!(b.read("Recovered/Shared/in/b"), "his");
+    assert_eq!((mode(&b.at("Recovered/Shared")), mode(&b.at("Recovered/Shared/in"))), (0o700, 0o700));
+}
+
+/// Stopped at any step, a viewed folder is read-only again afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn stopped_in_a_folder_that_may_only_be_viewed() {
+    let world = World::new().await;
+    let ann = world.elsewhere("Ann").await;
+    ann.folder("Shared").await;
+    ann.folder("Shared/in").await;
+    ann.write("Shared/in/a", "0").await;
+    let folder = ann.at("Shared").await.id;
+    let mut b = world.computer("Bob").await;
+    b.sync_well().await;
+    share(&ann, &folder, Some("viewer")).await;
+    b.sync_well().await;
+    let top = b.home.path().join("Filer/Shared");
+    for steps in 0..200 {
+        ann.write("Shared/in/a", format!("{steps}")).await;
+        ann.write(&format!("Shared/in/{steps}"), "x").await;
+        b.start(filer::server::Fuse::after(steps));
+        let done = b.step().await.is_ok();
+        // As if it was killed while something was changing.
+        open_up(&top.join("in"));
+        b.start(filer::server::Fuse::default());
+        b.sync_well().await;
+        assert_eq!(fs::read(top.join("in/a")).unwrap(), format!("{steps}").as_bytes());
+        assert_eq!((mode(&top), mode(&top.join("in")), mode(&top.join("in/a"))), (0o500, 0o500, 0o400), "after {steps} steps");
+        if done {
+            assert!(steps > 5, "nothing was stopped");
+            share(&ann, &folder, None).await;
+            b.sync_well().await;
+            assert!(!top.exists());
+            return;
+        }
+    }
+    panic!("it never ends");
+}
+
+/// Programs save in one without looking at the folder, so its files are
+/// read-only too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_package_that_may_only_be_viewed() {
+    let world = World::new().await;
+    let ann = world.elsewhere("Ann").await;
+    let (mut a, mut b) = (world.computer("Ann").await, world.computer("Bob").await);
+    a.sync_well().await;
+    b.sync_well().await;
+    fs::create_dir_all(a.at("Shared/Talk.key/Data")).unwrap();
+    a.write("Shared/Talk.key/index", "hers");
+    a.write("Shared/Talk.key/Data/run", "x");
+    fs::set_permissions(a.at("Shared/Talk.key/Data/run"), fs::Permissions::from_mode(0o755)).unwrap();
+    a.sync_well().await;
+    let folder = ann.at("Shared").await.id;
+    share(&ann, &folder, Some("viewer")).await;
+    b.sync_well().await;
+    let talk = b.home.path().join("Filer/Shared/Talk.key");
+    let modes = || (mode(&talk.join("index")), mode(&talk.join("Data/run")), mode(&talk.join("Data")));
+    assert_eq!(modes(), (0o400, 0o500, 0o700));
+    // Changed all the same.
+    fs::remove_file(talk.join("index")).unwrap();
+    fs::write(talk.join("index"), "his").unwrap();
+    let done = b.sync().await;
+    assert!(done.problems.is_empty() && done.recovered.len() == 1, "{done:?}");
+    assert_eq!((b.read("Recovered/Talk.key/index"), fs::read(talk.join("index")).unwrap()), ("his".into(), b"hers".to_vec()));
+    assert_eq!((mode(&b.at("Recovered/Talk.key/Data/run")), modes()), (0o700, (0o400, 0o500, 0o700)));
+    // Out of there it is his.
+    open_up(talk.parent().unwrap());
+    fs::rename(&talk, b.at("Mine.key")).unwrap();
+    b.sync_well().await;
+    assert_eq!((mode(&b.at("Mine.key/index")), modes()), (0o600, (0o400, 0o500, 0o700)));
+    // The files follow the role, and nothing is sent for that.
+    let rev = ann.at("Shared/Talk.key").await.content_rev;
+    share(&ann, &folder, Some("editor")).await;
+    b.sync_well().await;
+    assert_eq!(modes(), (0o600, 0o700, 0o700));
+    share(&ann, &folder, Some("viewer")).await;
+    b.sync_well().await;
+    assert_eq!((modes(), ann.at("Shared/Talk.key").await.content_rev), ((0o400, 0o500, 0o700), rev));
+    a.write("Shared/Talk.key/index", "later");
+    a.sync_well().await;
+    b.sync_well().await;
+    assert_eq!((fs::read(talk.join("index")).unwrap(), modes()), (b"later".to_vec(), (0o400, 0o500, 0o700)));
+    share(&ann, &folder, Some("editor")).await;
+    b.sync_well().await;
+    fs::write(talk.join("index"), "both").unwrap();
+    b.sync_well().await;
+    a.sync_well().await;
+    assert_eq!(a.read("Shared/Talk.key/index"), "both");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn what_may_only_be_viewed() {
     let world = World::new().await;
@@ -311,15 +486,7 @@ async fn what_may_only_be_viewed() {
     ann.folder("Shared").await;
     ann.write("Shared/a", "hers").await;
     let folder = ann.at("Shared").await.id;
-    let share = |role: Option<&'static str>| {
-        let (server, folder) = (ann.server.clone(), folder.clone());
-        async move {
-            let people: serde_json::Value = server.get("/api/people", &[("q", "Bob")]).await.unwrap();
-            let mut to = people[0].clone();
-            to["role"] = serde_json::json!(role);
-            server.call::<serde_json::Value>(hyper::Method::PUT, &format!("/api/items/{folder}/sharing"), &to).await.unwrap();
-        }
-    };
+    let share = |role| share(&ann, &folder, role);
     let mut b = world.computer("Bob").await;
     b.sync_well().await;
     share(Some("viewer")).await;
@@ -328,18 +495,33 @@ async fn what_may_only_be_viewed() {
     assert_eq!(fs::read(at(&b, "a")).unwrap(), b"hers");
     assert_eq!(fs::metadata(at(&b, "a")).unwrap().permissions().mode() & 0o222, 0);
     // Changed all the same: it goes where it is his.
+    open_up(&at(&b, ""));
     fs::remove_file(at(&b, "a")).unwrap();
     fs::write(at(&b, "a"), "his").unwrap();
-    b.sync_well().await;
+    // A program that writes into the file leaves it read-only.
+    fs::set_permissions(at(&b, "a"), fs::Permissions::from_mode(0o444)).unwrap();
+    let done = b.sync().await;
     assert_eq!(fs::read(at(&b, "a")).unwrap(), b"hers");
     assert_eq!(b.read("Recovered/a"), "his");
+    let can_write = |path: std::path::PathBuf| fs::metadata(path).unwrap().permissions().mode() & 0o200 != 0;
+    assert!(can_write(b.at("Recovered/a")) && !can_write(at(&b, "a")));
+    // It is no problem, but `filer status` says so for as long as it is there.
+    assert!(done.problems.is_empty());
+    let told = |done: &filer::sync::Outcome| done.recovered.iter().map(|r| (r.path.clone(), r.why.clone())).collect::<Vec<_>>();
+    assert_eq!(told(&done), [("My Files/Recovered/a".to_owned(), "You may only view “Shared”. This is your version.".to_owned())]);
+    assert_eq!(told(&b.sync().await).len(), 1);
+    fs::rename(b.at("Recovered/a"), b.at("Recovered/kept")).unwrap();
+    assert!(told(&b.sync().await).is_empty());
     // Deleted or moved: it comes back.
+    open_up(&at(&b, ""));
     fs::remove_file(at(&b, "a")).unwrap();
     b.sync_well().await;
     assert_eq!(fs::read(at(&b, "a")).unwrap(), b"hers");
+    open_up(&at(&b, ""));
     fs::rename(at(&b, "a"), b.at("mine")).unwrap();
     b.sync_well().await;
     assert_eq!((fs::read(at(&b, "a")).unwrap(), b.read("mine")), (b"hers".to_vec(), "hers".to_owned()));
+    assert!(can_write(b.at("mine")) && !can_write(at(&b, "a")), "a copy is his");
     share(Some("editor")).await;
     b.sync_well().await;
     fs::write(at(&b, "a"), "both").unwrap();
@@ -349,7 +531,8 @@ async fn what_may_only_be_viewed() {
     // Shared no more. What he had not sent stays with him.
     fs::write(at(&b, "b"), "unsent").unwrap();
     share(None).await;
-    b.sync_well().await;
+    let done = b.sync().await;
+    assert!(done.problems.is_empty() && told(&done)[0].1.starts_with("Its folder is gone"));
     assert!(!b.home.path().join("Filer/Shared").exists());
     assert_eq!(b.read("Recovered/Shared/b"), "unsent");
     assert!(!b.has("Recovered/Shared/a"));

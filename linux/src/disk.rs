@@ -16,16 +16,17 @@ use rustix::{
     io::Errno,
 };
 use std::{
+    collections::HashMap,
     ffi::{OsStr, OsString},
     fs::File,
     io::{Read, Write},
     os::{
-        fd::{AsFd, OwnedFd},
+        fd::{AsFd, BorrowedFd, OwnedFd},
         unix::{ffi::OsStrExt, fs::FileExt},
     },
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -101,6 +102,53 @@ pub struct Disk {
     /// When all goes, what is removed needn't be flushed each time. After a
     /// power cut, some of it is there again and is looked at once more.
     pub is_leaving: AtomicBool,
+    /// The folders that are read-only as they may only be viewed, by inode,
+    /// and by how many each is being changed just now.
+    viewed: Mutex<HashMap<u64, usize>>,
+}
+
+/// A folder in which something is about to change. If it is read-only as it
+/// may only be viewed, it is writable until this is dropped. If this program
+/// is killed meanwhile, the next one makes it read-only again.
+struct Changing<'a> {
+    folder: OwnedFd,
+    viewed: Option<(&'a Disk, u64)>,
+}
+
+impl std::ops::Deref for Changing<'_> {
+    type Target = OwnedFd;
+    fn deref(&self) -> &OwnedFd {
+        &self.folder
+    }
+}
+
+impl AsFd for Changing<'_> {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.folder.as_fd()
+    }
+}
+
+impl Drop for Changing<'_> {
+    fn drop(&mut self) {
+        let Some((disk, inode)) = self.viewed else { return };
+        let mut viewed = disk.viewed();
+        let Some(count) = viewed.get_mut(&inode) else { return };
+        *count -= 1;
+        if *count == 0
+            && let Err(e) = allow_entries(&self.folder, false)
+        {
+            tracing::debug!("a folder stays writable for now: {e}");
+        }
+    }
+}
+
+fn allow_entries(folder: &OwnedFd, yes: bool) -> Result<()> {
+    let mode = look_at(folder)?.mode;
+    let new = if yes { mode | 0o200 } else { mode & !0o222 };
+    if new != mode {
+        rustix::fs::fchmod(folder, Mode::from_raw_mode(new as _))?;
+    }
+    Ok(())
 }
 
 impl Disk {
@@ -145,7 +193,7 @@ impl Disk {
         }
         let aside = openat(&own, "aside", FOLDER, Mode::empty()).map_err(|_| missing("has lost a part that Filer needs"))?;
         let device = look_at(&top)?.device;
-        Ok(Self { root: root.to_owned(), top, aside, device, fuse: Fuse::default(), watch: None, is_leaving: AtomicBool::new(false) })
+        Ok(Self { root: root.to_owned(), top, aside, device, fuse: Fuse::default(), watch: None, is_leaving: AtomicBool::new(false), viewed: Mutex::default() })
     }
 
     /// Whether the folder is still where it was.
@@ -226,8 +274,50 @@ impl Disk {
 
     // MARK: Changes
 
-    pub fn make_folder(&self, path: &Path) -> Result<Look> {
+    fn viewed(&self) -> MutexGuard<'_, HashMap<u64, usize>> {
+        self.viewed.lock().unwrap_or_else(|broken| broken.into_inner())
+    }
+
+    /// Which folders this program made read-only. In others that are, someone
+    /// wants it so, and nothing is changed there.
+    pub fn set_viewed(&self, folders: impl Iterator<Item = u64>) {
+        let mut viewed = self.viewed();
+        viewed.retain(|_, count| *count > 0);
+        for inode in folders {
+            viewed.entry(inode).or_default();
+        }
+    }
+
+    fn change(&self, folder: OwnedFd) -> Result<Changing<'_>> {
+        let inode = look_at(&folder)?.inode;
+        let mut viewed = self.viewed();
+        let Some(count) = viewed.get_mut(&inode) else { return Ok(Changing { folder, viewed: None }) };
+        if *count == 0 {
+            allow_entries(&folder, true)?;
+        }
+        *count += 1;
+        Ok(Changing { folder, viewed: Some((self, inode)) })
+    }
+
+    /// The same as `place`, for something that is about to change there.
+    fn place_to_change<'a>(&self, path: &'a Path) -> Result<(Changing<'_>, &'a OsStr)> {
         let (folder, name) = self.place(path)?;
+        Ok((self.change(folder)?, name))
+    }
+
+    /// Whether anything can be added to a folder, or go from it.
+    pub fn allow_entries(&self, path: &Path, yes: bool) -> Result<()> {
+        self.fuse.step()?;
+        let folder = self.folder(path)?;
+        if yes {
+            // Or it would be read-only again after the next change in it.
+            self.viewed().remove(&look_at(&folder)?.inode);
+        }
+        allow_entries(&folder, yes)
+    }
+
+    pub fn make_folder(&self, path: &Path) -> Result<Look> {
+        let (folder, name) = self.place_to_change(path)?;
         self.fuse.step()?;
         mkdirat(&folder, name, Mode::from_raw_mode(0o777))?;
         fsync(&folder)?;
@@ -238,10 +328,12 @@ impl Disk {
     /// Moves something that looks as expected to where nothing is yet.
     pub fn rename(&self, from: &Path, expected: &Look, to: &Path) -> Result<Look> {
         tracing::trace!("rename {from:?} {to:?}");
-        let ((folder, name), (into, new)) = (self.place(from)?, self.place(to)?);
+        let ((folder, name), (into, new)) = (self.place_to_change(from)?, self.place_to_change(to)?);
         if !look_in(&folder, name)?.is_some_and(|now| now.inode == expected.inode && now.what == expected.what) {
             return Err(Error::Moved);
         }
+        // Linux wants to write to a folder that goes into another one.
+        let _moved = (expected.what == What::Folder && from.parent() != to.parent()).then(|| self.change(self.folder(from)?)).transpose()?;
         self.fuse.step()?;
         move_to(&folder, name, &into, new)?;
         fsync(&into)?;
@@ -252,7 +344,7 @@ impl Disk {
 
     /// Removes a folder, unless something is in it.
     pub fn remove_folder(&self, path: &Path) -> Result<()> {
-        let (folder, name) = self.place(path)?;
+        let (folder, name) = self.place_to_change(path)?;
         self.fuse.step()?;
         unlinkat(&folder, name, AtFlags::REMOVEDIR)?;
         fsync(&folder)?;
@@ -273,7 +365,7 @@ impl Disk {
     /// Puts something prepared aside where nothing is yet.
     pub fn put(&self, aside: &str, path: &Path) -> Result<Look> {
         tracing::trace!("put {aside:?} {path:?}");
-        let (folder, name) = self.place(path)?;
+        let (folder, name) = self.place_to_change(path)?;
         let prepared = self.look_aside(aside)?.ok_or(Error::Moved)?;
         self.fuse.step()?;
         move_to(&self.aside, OsStr::new(aside), &folder, name)?;
@@ -288,7 +380,7 @@ impl Disk {
     /// kept and looked at again later.
     pub fn swap(&self, aside: &str, path: &Path, expected: &Look) -> Result<Look> {
         tracing::trace!("swap {aside:?} {path:?}");
-        let (folder, name) = self.place(path)?;
+        let (folder, name) = self.place_to_change(path)?;
         let prepared = self.look_aside(aside)?.ok_or(Error::Moved)?;
         let _held = hold_in(&folder, name, expected)?;
         self.fuse.step()?;
@@ -307,7 +399,7 @@ impl Disk {
     /// Takes something away that looks as expected, and keeps it aside.
     pub fn take_away(&self, path: &Path, expected: &Look, aside: &str) -> Result<()> {
         tracing::trace!("take_away {path:?} {aside:?}");
-        let (folder, name) = self.place(path)?;
+        let (folder, name) = self.place_to_change(path)?;
         let _held = hold_in(&folder, name, expected)?;
         self.fuse.step()?;
         move_to(&folder, name, &self.aside, OsStr::new(aside))?;
@@ -332,7 +424,18 @@ impl Disk {
     /// One that was begun earlier, or a new one.
     pub fn continue_aside(&self, name: &str) -> Result<File> {
         let flags = OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        Ok(openat(&self.aside, name, flags, Mode::from_raw_mode(0o666))?.into())
+        let open = || openat(&self.aside, name, flags, Mode::from_raw_mode(0o666));
+        let opened = match open() {
+            // It was complete, and read-only as it may only be viewed, but
+            // didn't get to its place.
+            Err(Errno::ACCESS) => {
+                let begun = self.open_aside(name)?;
+                rustix::fs::fchmod(&begun.file, Mode::from_raw_mode((begun.look.mode | 0o200) as _))?;
+                open()
+            }
+            opened => opened,
+        };
+        Ok(opened?.into())
     }
 
     pub fn link_aside(&self, name: &str, target: &str) -> Result<()> {

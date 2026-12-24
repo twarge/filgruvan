@@ -63,6 +63,9 @@ pub struct Status {
     pub left: usize,
     pub held: usize,
     pub problems: Vec<Problem>,
+    /// What went to Recovered lately. Nobody has to do anything about it.
+    #[serde(default)]
+    pub recovered: Vec<Problem>,
     /// When both sides were the same last, in seconds since 1970.
     pub synced: Option<i64>,
     pub is_unwatched: bool,

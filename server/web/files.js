@@ -23,6 +23,8 @@ export const isFolder = (item) => item.kind === "folder" || item.kind === "space
 /** Whether it has contents, and versions of them. A package has: it is a folder to a browser, but one document to a Mac. */
 export const isFile = (item) => item.kind === "file" || item.kind === "package";
 const GLYPHS = { folder: "folder", space: "folder", package: "package", link: "alias" };
+/** Whether someone may see what it was before. The server only says if not. */
+const hasPast = (item) => item.past !== false;
 /** A small picture of what is in it, if a Mac has sent one. */
 const picture = (item) => h("img", { className: "small", src: `/api/items/${item.id}/picture`, alt: "", loading: "lazy", draggable: false });
 export const glyph = (item) => item.picture ? picture(item) : icon(GLYPHS[item.kind] ?? (shownAs(item) === "image" ? "image" : "file"), isFolder(item) ? "folder" : "");
@@ -49,7 +51,7 @@ export async function folder(id) {
   const bar = h("div", { className: "bar" });
   const drawBar = () => bar.replaceChildren(toggle(), ...(chosen.size ? selection() : [
     crumbs,
-    h("a", { className: "quiet", href: `/history/${id}`, title: "History", "aria-label": "History" }, icon("clock")),
+    hasPast(item) && h("a", { className: "quiet", href: `/history/${id}`, title: "History", "aria-label": "History" }, icon("clock")),
     shares(item) && quiet(shares(item), "share", () => share(item)),
     // At the top there is no list that it could be renamed in.
     syncsKept() && quiet(keeping(isKept(item)), "mac", () => keep(item)),
@@ -123,9 +125,9 @@ export const keep = (item, on = !isKept(item)) => attempt(async () => {
 
 const actions = (at, item) => menu(at, [
   isFile(item) && ["Open", "file", () => details(item, item.role === "editor")],
-  isFile(item) && ["Timeline of changes", "clock", () => details(item, item.role === "editor", true)],
+  isFile(item) && hasPast(item) && ["Timeline of changes", "clock", () => details(item, item.role === "editor", true)],
   isFile(item) && ["Download", "download", () => download(item)],
-  isFolder(item) && ["Browse history", "clock", () => go(`/history/${item.id}`)],
+  isFolder(item) && hasPast(item) && ["Browse history", "clock", () => go(`/history/${item.id}`)],
   shares(item) && [shares(item), "share", () => share(item)],
   ["Copy link", "link", () => copyLink(item)],
   item.kind !== "link" && syncsKept() && [keeping(isKept(item)), "mac", () => keep(item)],
@@ -181,7 +183,7 @@ export async function trash() {
           h("td", { className: "w-date soft" }, date(item.trashed)), h("td", { className: "w-size end soft num" }, isFile(item) ? size(item.size) : "—"),
           h("td", { className: "act" }, item.role === "editor" && quiet(`Actions for ${item.name}`, "more", (e) => menu(e.currentTarget, [
             ["Put back", "back", () => restore(item)], ...(item.mine ? [null, ["Delete for good…", "trash", () => forever(item), true]] : [])])))))))]
-      : empty("The trash is empty", "What anyone deletes where you can see it waits here before it’s gone, also what a Mac deleted at once.")) };
+      : empty("The trash is empty", "What is deleted waits here before it’s gone, also what a Mac deleted at once.")) };
 }
 
 // MARK: Doing things
@@ -269,14 +271,14 @@ export const look = (item, query) => dialog((close) => h("div", { className: "bo
 
 /** A file with all that can be done with it, or straight to what happened to it. */
 async function details(item, editor, toTimeline = false) {
-  const page = await attempt(() => api("GET", `/api/items/${item.id}/timeline`));
-  if (!page) return;
+  const page = hasPast(item) && await attempt(() => api("GET", `/api/items/${item.id}/timeline`));
+  if (!page && hasPast(item)) return;
   await dialog((close) => h("div", { className: "body" },
     h("div", { className: "row" }, h("div", { className: "grow" }, h("h2", {}, item.name),
       h("p", { className: "soft" }, `${size(item.size)}, changed `, date(item.modified))),
     button("Download", () => download(item), { icon: "download", kind: "main" }), quiet("Close", "close", () => close())),
-    !toTimeline && view(item),
-    h("div", {}, h("h2", {}, "Timeline"), h("br"), timeline(item, page, editor && (async (version) => {
+    !toTimeline && (view(item) || !page && h("p", { className: "soft" }, "There’s no preview for this kind of file.")),
+    page && h("div", {}, h("h2", {}, "Timeline"), h("br"), timeline(item, page, editor && (async (version) => {
       await api("POST", `/api/items/${item.id}/versions/${version.id}/restore`);
       close();
       toast("Restored. The newer version is still in the list.");

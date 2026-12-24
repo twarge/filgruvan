@@ -171,6 +171,102 @@ import Testing
         #expect(try await bobs.modify(renamed, from: done.item, .filename).item.name == file.name)
     }
 
+    /// As the system hands it over where someone may only view the original.
+    private func viewed(_ item: Item) -> Item {
+        var item = item
+        item.role = .viewer
+        return item
+    }
+
+    @Test func aCopyOfWhatMayOnlyBeViewedIsTheirs() async throws {
+        let (folder, _) = try await folder(.viewer), own = try await tops(bobs)[0].id
+        let (name, form) = ("\(UUID().uuidString)", try await anns.create(Live.item("Form.txt", in: folder.id), Data("form".utf8)).item)
+        #expect(!FileItem(try await bobs.see(form.id)).fileSystemFlags.contains(.userWritable))
+        let copy = try await bobs.create(viewed(Live.item("\(name).txt", in: own)), Data("form".utf8)).item
+        #expect(FileItem(copy).fileSystemFlags.contains(.userWritable))
+        // They can still lock it themselves.
+        let locked = try await bobs.modify(viewed(copy), from: copy, .fileSystemFlags).item
+        #expect(locked.role == .editor && !FileItem(locked).fileSystemFlags.contains(.userWritable))
+
+        // A document with files in it, which are read-only too.
+        let text = try await anns.create(Live.item("Text.rtfd", in: folder.id, .package), at: Live.package(large: 10)).item
+        let (place, seen) = try await bobs.fetchFile(text.id)
+        #expect(seen.role == .viewer && access(place.appending(path: "TXT.rtf").path, W_OK) != 0)
+        #expect(access(place.appending(path: "Contents").path, W_OK) == 0)
+        let made = try await bobs.create(viewed(Live.item("\(name).rtfd", in: own, .package)), at: place)
+        #expect(made.fetch, "to be written anew")
+        let mine = try await bobs.fetchFile(made.item.id, reusing: place).0
+        #expect(access(mine.appending(path: "TXT.rtf").path, W_OK) == 0 && !Package.isClosed(mine))
+        #expect(access(mine.appending(path: "Contents/locked").path, W_OK) != 0, "as its owner has it")
+    }
+
+    @Test func aPackageOpensWithTheRole() async throws {
+        let (folder, sharing) = try await folder(.viewer)
+        let text = try await anns.create(Live.item("Text.rtfd", in: folder.id, .package), at: Live.package(large: 10)).item
+        let (place, old) = try await bobs.fetchFile(text.id)
+        await sharing.set(person, .editor)
+        let now = try await bobs.see(text.id)
+        #expect(FileItem(old).itemVersion.contentVersion != FileItem(now).itemVersion.contentVersion)
+        // Saved before this Mac fetched it again.
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: place.appending(path: "TXT.rtf").path)
+        try Data("his".utf8).write(to: place.appending(path: "TXT.rtf"))
+        let done = try await bobs.modify(now, from: old, .contents, at: place)
+        #expect(done.fetch && done.item.id == text.id && done.item.contentRev > text.contentRev)
+        let open = try await bobs.fetchFile(text.id, reusing: place).0
+        #expect(try Data(contentsOf: open.appending(path: "TXT.rtf")) == Data("his".utf8) && !Package.isClosed(open))
+    }
+
+    @Test func bobHearsWhatWentToRecovered() async throws {
+        let (folder, sharing) = try await folder(.editor), conflicts = Conflicts(folder: .temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: conflicts.folder!) }
+        let place = Live.driver(bob, conflicts), inner = try await bobs.create(Live.item("in", in: folder.id, .folder)).item
+        let file = try await bobs.create(Live.item("\(UUID().uuidString).txt", in: inner.id), Data("x".utf8)).item
+        let text = try await bobs.create(Live.item("\(UUID().uuidString).rtfd", in: inner.id, .package), at: Live.package(large: 10)).item
+        await sharing.set(person, .viewer)
+        // This Mac may have heard of it already, or not.
+        for (now, version) in [(viewed(file), file), (file, file)] {
+            #expect(try await place.modify(now, from: version, [.contents, .fileSystemFlags], Data("mine".utf8)).fetch)
+            let told = conflicts.take(for: bob.id)
+            #expect(told.map(\.recovered) == [.init(viewed: folder.name)], "the shared folder, not the one in it")
+            let kept = try await bobs.see(#require(told.first).item)
+            try await isRecovered(kept, "mine")
+            #expect(FileItem(kept).fileSystemFlags.contains(.userWritable))
+        }
+        _ = try await place.modify(viewed(text), from: text, .contents, at: Live.package(large: 11))
+        _ = try await place.create(Live.item("\(UUID().uuidString)", in: folder.id), Data("new".utf8))
+        #expect(conflicts.take(for: bob.id).map(\.recovered) == [.init(viewed: folder.name), .init(viewed: folder.name)])
+        // Only a name: that is put back, and there is nothing to tell.
+        var renamed = file
+        renamed.name = "other.txt"
+        _ = try await place.modify(renamed, from: file, .filename)
+        #expect(conflicts.take(for: bob.id).isEmpty)
+
+        await sharing.set(person, nil)
+        _ = try await place.modify(file, from: file, .contents, Data("late".utf8))
+        let top = Live.item(folder.name, in: NSFileProviderItemIdentifier.rootContainer.rawValue, .folder)
+        _ = try await place.create(top, options: .deletionConflicted)
+        #expect(conflicts.take(for: bob.id).map(\.recovered) == [.init(), .init()])
+    }
+
+    @Test func whoMayOnlyViewSeesNoPast() async throws {
+        let (folder, sharing) = try await folder(.editor)
+        let file = try await bobs.create(Live.item("a.txt", in: folder.id), Data("old".utf8)).item
+        _ = try await anns.modify(file, from: file, .contents, Data("new".utf8))
+        let gone = try await bobs.create(Live.item("b.txt", in: folder.id), Data("x".utf8)).item
+        var binned = gone
+        binned.trashed = 1
+        _ = try await bobs.modify(binned, from: gone, .parentItemIdentifier)
+        #expect(try await bobs.list(.trashContainer).contains { $0.id == gone.id })
+        let since = try await cursor(bob)
+        await sharing.set(person, .viewer)
+        let news = try await ChangeEnumerator(bob.server).changes(since: since)
+        #expect(news.deleted.contains(gone.id), "it leaves his Trash")
+        #expect(news.changed.contains { $0.id == file.id && $0.past == false })
+        #expect(try await !bobs.list(.trashContainer).contains { $0.id == gone.id })
+        await #expect(throws: Problem.self) { _ = try await bob.server.moments(folder.id) }
+        #expect(try await bobs.fetch(file.id).0 == Data("new".utf8))
+    }
+
     @Test func aSharedFolderStaysWhereItIs() async throws {
         // In a folder that Bob can see but not change, with one in it that he can.
         let (outer, _) = try await folder(.viewer)

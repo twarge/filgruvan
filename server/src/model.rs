@@ -97,6 +97,10 @@ pub struct Item {
     pub modified: i64,
     pub trashed: Option<i64>,
     pub role: Role,
+    /// Whether this person also sees what it was before, and what was deleted
+    /// from it. Only said if not.
+    #[serde(skip_serializing_if = "is_yes")]
+    pub past: bool,
     /// Other people can see it.
     pub shared: bool,
     /// A folder that is itself shared. At the top, its kind is `Space`.
@@ -171,8 +175,28 @@ struct Seen {
     /// They may change things here, but only through a share: not theirs to pass on.
     #[serde(default)]
     received: bool,
+    /// They also see what was there before: earlier versions, and what is in
+    /// the trash. Left out if so, as it always was in older cursors.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    past: bool,
     #[serde(default)]
     root: Root,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(yes: &bool) -> bool {
+    *yes
+}
+
+/// The setting `viewers_see_past`, as the database has it while the server runs.
+const PAST: &str = "viewers_see_past";
+
+/// Notes what the server is set to. Macs hear of a change as of one of a role.
+pub fn let_viewers_see_past(db: &Connection, yes: bool) -> Result<()> {
+    Ok(crate::db::set_meta(db, PAST, if yes { "yes" } else { "no" })?)
 }
 
 /// How the folder at the top of a zone shows. All of it is unset for a space.
@@ -257,6 +281,7 @@ impl Access {
         if let Some(own) = &own {
             granted.insert(own.clone(), Role::Editor);
         }
+        let past = meta(db, PAST)?.is_some_and(|text| text == "yes");
         let mut access = Self {
             zones: View::new(),
             tops: BTreeMap::new(),
@@ -277,7 +302,7 @@ impl Access {
             }
             for zone in line.into_iter().rev() {
                 done.insert(zone.id.clone());
-                access.look_at(db, zone, granted.get(&zone.id).copied(), own.as_ref())?;
+                access.look_at(db, zone, granted.get(&zone.id).copied(), own.as_ref(), past)?;
             }
         }
         access.name_apart(db, &zones)?;
@@ -301,7 +326,9 @@ impl Access {
     }
 
     /// Adds a zone if it can be seen. The one above it has had its turn.
-    fn look_at(&mut self, db: &Connection, zone: &Zone, granted: Option<Role>, own: Option<&String>) -> Result<()> {
+    fn look_at(
+        &mut self, db: &Connection, zone: &Zone, granted: Option<Role>, own: Option<&String>, past: bool,
+    ) -> Result<()> {
         let above = zone.above.as_ref().and_then(|above| self.zones.get(above)).map(|seen| seen.role);
         let Some(role) = granted.max(above) else { return Ok(()) };
         let is_space = zone.above.is_none();
@@ -316,6 +343,7 @@ impl Access {
             role,
             shared: own != Some(&zone.id),
             received: role > through_space.unwrap_or(Role::Viewer),
+            past: past || role == Role::Editor,
             root: Root { top, fixed: !is_space && above != Some(Role::Editor), name: None, owner },
         };
         self.zones.insert(zone.id.clone(), seen);
@@ -407,8 +435,9 @@ impl Access {
             created: row.get("created_at")?,
             modified: row.get("modified_at")?,
             trashed,
-            hidden: trashed.is_some() && (quietly || seen.shared && by.as_ref() != Some(&self.user.id)),
+            hidden: trashed.is_some() && (quietly || !seen.past || seen.shared && by.as_ref() != Some(&self.user.id)),
             role: seen.role,
+            past: seen.past,
             shared: seen.shared,
             is_share,
             owner: root.owner,
@@ -443,10 +472,30 @@ fn shown(access: &Access, row: &Row) -> rusqlite::Result<Option<Item>> {
 /// One item this person can see. Anything else doesn't exist, as far as the
 /// answer tells.
 pub fn item(db: &Connection, access: &Access, id: &str) -> Result<Item> {
+    let item = known(db, access, id)?;
+    if !item.past && is_gone(db, id)? {
+        access.kept_from.replace(Some(item.id));
+        return Err(Error::NotFound);
+    }
+    Ok(item)
+}
+
+/// The same, also if it is in a trash that they may not look into.
+fn known(db: &Connection, access: &Access, id: &str) -> Result<Item> {
     db.prepare_cached(&format!("{ITEM} WHERE n.id = ?1"))?.query_row([id], |r| access.item(r))?.ok_or_else(|| {
         access.kept_from.replace(Some(id.to_owned()));
         Error::NotFound
     })
+}
+
+/// One of which they may also see what it was before.
+fn with_past(db: &Connection, access: &Access, id: &str) -> Result<Item> {
+    let item = item(db, access, id)?;
+    if !item.past {
+        access.kept_from.replace(Some(item.id));
+        return Err(Error::Forbidden("You can view what is here now, but not earlier versions."));
+    }
+    Ok(item)
 }
 
 fn editable(db: &Connection, access: &Access, id: &str) -> Result<Item> {
@@ -564,7 +613,9 @@ fn deleted_since(db: &Connection, access: &Access, since: i64) -> Result<Vec<Ite
          ORDER BY n.trashed_at DESC"
     ))?;
     let rows = query.query_map((access.ids(), since, &access.user.id), |r| access.item(r))?;
-    Ok(rows.filter_map(|i| i.transpose()).collect::<rusqlite::Result<_>>()?)
+    // What they may only view by now is no longer theirs to put back.
+    let rows = rows.filter_map(|i| i.transpose()).filter(|i| i.as_ref().map_or(true, |i| i.past));
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 pub fn deletions(db: &Connection, access: &Access, since: i64) -> Result<Deletions> {
@@ -611,7 +662,7 @@ pub fn all_trash(db: &Connection, access: &Access) -> Result<Vec<Trashed>> {
          ORDER BY i.trashed_at DESC"
     ))?;
     let rows = query.query_map([access.ids()], |r| {
-        let Some(item) = access.item(r)? else { return Ok(None) };
+        let Some(item) = access.item(r)?.filter(|item| item.past) else { return Ok(None) };
         let mine = !item.shared || r.get::<_, Option<String>>("trashed_by")?.as_ref() == Some(&access.user.id);
         Ok(Some(Trashed { mine: mine && item.role == Role::Editor, by: r.get("by_name")?, item }))
     })?;
@@ -820,7 +871,7 @@ pub fn in_gone_folder(db: &Connection, access: &Access, item: &Item) -> Result<b
         return Ok(false);
     }
     match path(db, access, &item.id)?.iter().rev().find(|step| step.trashed) {
-        Some(folder) => Ok(self::item(db, access, &folder.id)?.hidden),
+        Some(folder) => Ok(known(db, access, &folder.id)?.hidden),
         None => Ok(false),
     }
 }
@@ -844,12 +895,17 @@ fn changes_of_view(
         "{ITEM} WHERE n.zone IN (SELECT value FROM json_each(?1)) AND n.seq > ?2 ORDER BY n.seq LIMIT ?3"
     ))?;
     let rows = query.query_map((differing, progress, limit as i64), |r| {
-        Ok((r.get::<_, i64>("seq")?, shown(access, r)?))
+        Ok((r.get::<_, i64>("seq")?, access.item(r)?))
     })?;
-    let (mut changed, mut seen, mut last) = (vec![], 0, progress);
+    let (mut changed, mut deleted, mut seen, mut last) = (vec![], vec![], 0, progress);
     for row in rows {
         let (seq, item) = row?;
         (seen, last) = (seen + 1, seq);
+        // It may have been in their own trash, which they can't use any more.
+        if let Some(item) = item.as_ref().filter(|item| item.trashed.is_some() && !item.past) {
+            deleted.extend(gone_with(db, &item.id)?);
+        }
+        let item = item.filter(|item| !item.hidden);
         if let Some(item) = item
             && !in_gone_folder(db, access, &item)?
         {
@@ -858,7 +914,8 @@ fn changes_of_view(
     }
     if seen == limit {
         let cursor = format!("{stamp}-{since}-{}-{last}", access.stamp);
-        return Ok(Changes { changed, deleted: vec![], cursor, more: true });
+        once(&mut deleted);
+        return Ok(Changes { changed, deleted, cursor, more: true });
     }
     // What is in a new one gets listed when someone opens it. One that isn't at
     // the top is found in the same way.
@@ -873,7 +930,7 @@ fn changes_of_view(
         // With the folders it is in, which may be new as well.
         for step in path(db, access, id)? {
             if !changed.iter().any(|item| item.id == step.id)
-                && let Some(item) = Some(item(db, access, &step.id)?).filter(|item| !item.hidden)
+                && let Some(item) = Some(known(db, access, &step.id)?).filter(|item| !item.hidden)
                 && !in_gone_folder(db, access, &item)?
             {
                 changed.push(item);
@@ -881,7 +938,6 @@ fn changes_of_view(
         }
     }
     // A lost one goes with all that was in it, whether or not it still exists.
-    let mut deleted: Vec<String> = vec![];
     let mut query = db.prepare_cached(
         "SELECT node FROM tombstones t WHERE zone = ?1 AND seq > ?2 AND NOT EXISTS (
              SELECT 1 FROM nodes n WHERE n.id = t.node AND n.zone IN (SELECT value FROM json_each(?3)))
@@ -1905,7 +1961,7 @@ pub struct Version {
 }
 
 pub fn versions(db: &Connection, access: &Access, id: &str) -> Result<Vec<Version>> {
-    item(db, access, id)?;
+    with_past(db, access, id)?;
     let mut query = db.prepare_cached(
         "SELECT v.id, v.size, v.created_at, coalesce(u.name, f.name), v.id = n.version, v.line FROM versions v
          JOIN nodes n ON n.id = v.node LEFT JOIN users u ON u.id = v.created_by LEFT JOIN former f ON f.id = v.created_by
@@ -1938,6 +1994,9 @@ pub fn restore_version(
 }
 
 /// The size of one of the objects in a package, or of a file's resource fork.
+/// Those of earlier versions too, so that a download can finish though someone
+/// saves meanwhile. Only a manifest names them, which `contents` keeps from
+/// those who may not see the past.
 pub fn part(db: &Connection, access: &Access, id: &str, object: &str) -> Result<u64> {
     item(db, access, id)?;
     let query = "SELECT o.size FROM uses u JOIN objects o ON o.id = u.object WHERE u.node = ?1 AND u.object = ?2 LIMIT 1";
@@ -1958,6 +2017,12 @@ pub fn contents(db: &Connection, access: &Access, id: &str, version: Option<&str
     let item = item(db, access, id)?;
     if !matches!(item.kind, Kind::File | Kind::Package) {
         return Err(Error::Invalid("Only a file has contents.".into()));
+    }
+    if !item.past && version.is_some() {
+        let current = db.query_row("SELECT version FROM nodes WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0))?;
+        if current.as_deref() != version {
+            with_past(db, access, id)?;
+        }
     }
     let (object, size) = db.query_row(
         "SELECT o.id, o.size FROM nodes n JOIN versions v ON v.node = n.id AND v.id = coalesce(?2, n.version)
@@ -2166,6 +2231,93 @@ mod tests {
         // Nor can a move carry something of his into it, or hers out to him.
         let shared = w.file(&w.team, "plan");
         assert!(matches!(w.bob(|db, a| update(db, a, &shared.id, &into(&w.own))), Err(Error::NotFound)));
+    }
+
+    #[test]
+    fn viewers_see_what_is_there_now() {
+        let w = World::new();
+        let set = |sql: &str| _ = w.db.run_blocking(|tx| Ok(tx.execute(sql, ())?)).unwrap();
+        let let_them = |yes: bool| w.db.run_blocking(|tx| let_viewers_see_past(tx, yes)).unwrap();
+        fn no<T>(answer: Result<T>) -> bool {
+            matches!(answer, Err(Error::Forbidden(_)))
+        }
+        fn gone<T>(answer: Result<T>) -> bool {
+            matches!(answer, Err(Error::NotFound))
+        }
+        let (folder, file) = (w.folder(&w.team, "d"), w.file(&w.team, "plan"));
+        let (inside, anns, bobs) = (w.file(&folder.id, "in"), w.file(&w.team, "anns"), w.file(&w.team, "bobs"));
+        let file = w.put(&w.ann, 11, over(&file, file.content_rev)).unwrap().item;
+        let [now, old] = &w.ann(|db, a| versions(db, a, &file.id)).unwrap()[..] else { panic!() };
+        w.ann(|db, a| update(db, a, &anns.id, &trashed(true))).unwrap();
+        w.ann(|db, a| update(db, a, &folder.id, &trashed(true))).unwrap();
+        w.bob(|db, a| update(db, a, &bobs.id, &trashed(true))).unwrap();
+        assert_eq!(w.bob(all_trash).unwrap().len(), 3);
+        let editor = w.bob(cursor).unwrap();
+
+        set("UPDATE grants SET role = 'viewer'");
+        assert!(!w.bob(|db, a| item(db, a, &file.id)).unwrap().past && w.ann(|db, a| item(db, a, &w.own)).unwrap().past);
+        assert!(no(w.bob(|db, a| versions(db, a, &file.id))));
+        assert!(no(w.bob(|db, a| timeline::timeline(db, a, &file.id, None, 9, true))));
+        assert!(no(w.bob(|db, a| history::moments(db, a, &file.id))) && no(w.bob(|db, a| history::moments(db, a, &w.team))));
+        assert!(no(w.bob(|db, a| history::moment(db, a, &w.team, crate::db::now()))));
+        assert!(no(w.bob(|db, a| contents(db, a, &file.id, Some(&old.id)))) && no(w.bob(|db, a| picture(db, a, &file.id, Some(&old.id)))));
+        // The one of now can be asked for by name, too.
+        for version in [None, Some(&*now.id)] {
+            assert_eq!(w.bob(|db, a| contents(db, a, &file.id, version)).unwrap().2, 11);
+        }
+        // Nothing of the trash, not even by its ID, and nothing in it.
+        assert!(w.bob(all_trash).unwrap().is_empty() && w.bob(trash).unwrap().is_empty());
+        for id in [&anns.id, &bobs.id, &folder.id, &inside.id] {
+            assert!(gone(w.bob(|db, a| item(db, a, id))));
+        }
+        assert!(gone(w.bob(|db, a| contents(db, a, &inside.id, None))) && gone(w.bob(|db, a| children(db, a, &folder.id, None, 9))));
+        assert_eq!(w.bob(|db, a| deletions(db, a, 0)).unwrap().files, 0);
+        assert_eq!(w.bob(|db, a| undo_deletions(db, a, 0, None)).unwrap(), 0);
+        // His Mac takes what he threw away out of its Trash, and gets it back.
+        for limit in [1, 2, 100] {
+            let (changed, deleted) = follow(&w, &w.bob, editor.clone(), limit);
+            assert!(deleted.contains(&bobs.id) && changed.contains(&file.id) && !changed.contains(&bobs.id));
+        }
+        let viewer = w.bob(cursor).unwrap();
+        set("UPDATE grants SET role = 'editor'");
+        assert!(follow(&w, &w.bob, viewer.clone(), 100).0.contains(&bobs.id));
+        assert_eq!(w.bob(trash).unwrap().len(), 1);
+
+        // The setting changes it for all who view, and their Macs hear of it.
+        set("UPDATE grants SET role = 'viewer'");
+        let_them(true);
+        assert!(follow(&w, &w.bob, viewer, 100).0.contains(&file.id));
+        assert!(w.bob(|db, a| item(db, a, &file.id)).unwrap().past);
+        assert_eq!(w.bob(|db, a| versions(db, a, &file.id)).unwrap().len(), 2);
+        assert_eq!(w.bob(all_trash).unwrap().len(), 3);
+        assert!(!w.bob(|db, a| history::moments(db, a, &w.team)).unwrap().is_empty());
+        let_them(false);
+        assert!(no(w.bob(|db, a| versions(db, a, &file.id))));
+    }
+
+    #[test]
+    fn who_views_a_folder_sees_the_past_of_one_inside_that_they_change() {
+        let w = World::new();
+        let (outer, was_mine) = (w.folder(&w.own, "outer"), w.file(&w.team, "moved"));
+        let inner = w.folder(&outer.id, "inner");
+        let bob = |role| (sharing::Principal { kind: "user".into(), principal: "bob".into() }, Some(role));
+        for (folder, (to, role)) in [(&outer, bob(Role::Viewer)), (&inner, bob(Role::Editor))] {
+            w.ann(|db, a| sharing::share(db, a, &folder.id, &to, role)).unwrap();
+        }
+        let gone = w.file(&inner.id, "x");
+        w.ann(|db, a| update(db, a, &gone.id, &trashed(true))).unwrap();
+        assert_eq!(w.bob(all_trash).unwrap().len(), 1);
+        assert!(w.bob(|db, a| history::moments(db, a, &inner.id)).is_ok());
+        assert!(matches!(w.bob(|db, a| history::moments(db, a, &outer.id)), Err(Error::Forbidden(_))));
+        // The past of a folder he changes, with something that is now where he
+        // may only view: he isn't told that it was deleted there.
+        let then = crate::db::now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        w.ann(|db, a| update(db, a, &was_mine.id, &into(&outer.id))).unwrap();
+        let listed = || w.bob(|db, a| history::moment(db, a, &w.team, then)).unwrap().items.len();
+        assert_eq!(listed(), 1);
+        w.ann(|db, a| update(db, a, &was_mine.id, &trashed(true))).unwrap();
+        assert_eq!(listed(), 0);
     }
 
     #[test]

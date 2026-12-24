@@ -68,6 +68,29 @@ async fn what_was_never_sent_stays() {
     assert!(!place.join("My Files/Done").exists() && !place.join(".filer").exists());
 }
 
+/// Folders that he may only view are read-only, but not for this.
+#[tokio::test(flavor = "multi_thread")]
+async fn viewed_folders_go_too() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new().await;
+    let ann = world.elsewhere("Ann").await;
+    ann.folder("Shared").await;
+    ann.folder("Shared/in").await;
+    ann.write("Shared/in/a", "hers").await;
+    let folder = ann.at("Shared").await.id;
+    let mut b = world.computer("Bob").await;
+    b.sync_well().await;
+    common::share(&ann, &folder, Some("viewer")).await;
+    b.sync_well().await;
+    let inner = b.home.path().join("Filer/Shared/in");
+    assert!(fs::write(inner.join("new"), "x").is_err());
+    fs::set_permissions(&inner, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(inner.join("new"), "his").unwrap();
+    let place = leave(b.engine.as_mut().unwrap()).await.unwrap().unwrap();
+    assert_eq!(texts(&place).into_iter().map(|(_, text)| text).collect::<Vec<_>>(), ["his"]);
+    fs::remove_dir_all(&place).unwrap();
+}
+
 /// Stopped anywhere, it goes on the next time, and never takes too much.
 #[tokio::test(flavor = "multi_thread")]
 async fn stopped_while_leaving() {

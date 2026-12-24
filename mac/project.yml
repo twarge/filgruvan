@@ -182,11 +182,12 @@ targets:
           NSExtensionFileProviderActions:
             - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.history
               NSExtensionFileProviderActionName: Browse History…
-              NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO).@count == 1
+              # Not where this person only sees what is there now.
+              NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.userInfo.past != "no").@count == 1
             - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.timeline
               NSExtensionFileProviderActionName: Timeline of Changes…
               # One file or package.
-              NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.typeIdentifier != "public.folder" AND $item.typeIdentifier != "public.symlink").@count == 1
+              NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.typeIdentifier != "public.folder" AND $item.typeIdentifier != "public.symlink" AND $item.userInfo.past != "no").@count == 1
             - NSExtensionFileProviderActionIdentifier: com.twarge.filgruvan.share
               NSExtensionFileProviderActionName: Share with…
               # Also where it isn't known, as of a folder that came before the app or the server could share.

@@ -87,7 +87,7 @@ A share is ended, someone leaves a group, or is taken off the server. Then:
 
 1. The server refuses them at once. There is nothing to wait for on the Mac.
 2. Their Mac hears that everything in the folder is gone, the contents first, and removes it. If they can still see parts of it in another way, those stay.
-3. **Changes that weren't sent yet are kept.** The Mac puts them in *Recovered* in *My Files* when it finds that their place is gone, or that they may no longer change it. Files that are new go there within a folder of the shared folder's name. This holds for any folder that is gone, shared or not.
+3. **Changes that weren't sent yet are kept.** The Mac puts them in *Recovered* in *My Files* when it finds that their place is gone, or that they may no longer change it. A notice says so, and which shared folder it was. On Linux, `filer status` does. What is in *Recovered* can be changed, also if the original could only be viewed. Files that are new go there within a folder of the shared folder's name. This holds for any folder that is gone, shared or not.
 
 Someone who left a group in Pocket ID is noticed within the hour, as with shared spaces. Someone removed from Filgruvan altogether has no session, so their Mac removes nothing until it signs out; it can't get anything new.
 
@@ -128,7 +128,9 @@ SCIM is the better one to add later. An API key isn't worth its risk.
 | | |
 |---|---|
 | Storage limit | Counts for the space the folder lives in, whoever adds to it |
-| History and versions | Whoever sees something sees its past too, also from before it was shared. What isn't in the share now is left out |
+| History and versions | Whoever may change something sees its past too, also from before it was shared. What isn't in the share now is left out |
+| The past, for viewers | **[choice]** They see what is there now: no earlier versions, no history, no timeline, and nothing that was deleted. With `viewers_see_past = true` in `filgruvan.toml` they see the same past as those who may change it. It counts for the whole server |
+| What may only be viewed | Files and folders are read-only on the disk, so most programs are refused at once. The folders inside a package aren't. It is their own computer, so they can still change that, or save before it hears of a new role. Then it goes to *Recovered*. A copy belongs to who made it, and isn't read-only |
 | Timeline of a file | All changes of its contents, and who made them, also from before it was shared. Renames, moves and trips to the Trash only if they happened in a place that this person can see now, and folders only by names they can see. Nothing says that something was left out. With `full_timelines = true` in `filgruvan.toml`, all of these show, with the file's old names, but still no names of folders they can't see |
 | Search | Finds what is in shared folders, and the shared folders themselves |
 | Conflict copies | Beside the original, with the name of who saved, as in shared spaces |
@@ -142,13 +144,13 @@ What someone sees can change without any item changing. The server keeps for eac
 | Difference | What is sent |
 |---|---|
 | A new zone | Its shared folder, and if it was shared just now, also what is in it, without files. Otherwise the rest is listed when someone opens it |
-| Another role in a zone | All of it once more, without files |
+| Another role in a zone, or another `viewers_see_past` | All of it once more, without files. Packages are fetched again after a change of role, as the files in them become read-only or writable |
 | Only the shared folder's own place or shown name | Only that folder |
 | A lost zone | All that was in it as deleted, the contents before their folders, except what is visible in another way |
 
 ## Older versions of the app
 
-A shared folder at the top is sent to Macs as a space, which every version knows. An older app shows it, and syncs it. It can't rename it and has no *Share with…*. When access ends, changed files that weren't sent stay on that Mac with an error, instead of going to *Recovered*. What macOS does there with new files that weren't sent hasn't been tried.
+A shared folder at the top is sent to Macs as a space, which every version knows. An older app shows it, and syncs it. It can't rename it and has no *Share with…*. When access ends, changed files that weren't sent stay on that Mac with an error, instead of going to *Recovered*. One from before `viewers_see_past` still offers the history to viewers, and then shows that the server refuses. What macOS does there with new files that weren't sent hasn't been tried.
 
 The new app with an older server works as before. *Share with…* then says that the server needs to be updated.
 

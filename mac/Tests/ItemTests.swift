@@ -58,8 +58,8 @@ private func item(_ change: (inout Item) -> Void = { _ in }) -> Item {
         let plist = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../Support/Files-Info.plist")
         let info = try #require(NSDictionary(contentsOf: plist)?["NSExtension"] as? [String: Any])
         let actions = try #require(info["NSExtensionFileProviderActions"] as? [[String: String]])
-        let rule = try #require(actions.first { $0["NSExtensionFileProviderActionName"] == "Share with…" }?["NSExtensionFileProviderActionActivationRule"])
-        func isOffered(_ items: FileItem...) -> Bool {
+        func isOffered(_ items: FileItem..., as name: String = "Share with…") -> Bool {
+            let rule = actions.first { $0["NSExtensionFileProviderActionName"] == name }!["NSExtensionFileProviderActionActivationRule"]!
             let seen = items.map { item in
                 ["isTrashed": item.item.trashed != nil, "typeIdentifier": item.contentType.identifier, "userInfo": item.userInfo ?? [:]] as [String: Any]
             }
@@ -69,6 +69,13 @@ private func item(_ change: (inout Item) -> Void = { _ in }) -> Item {
         #expect(isOffered(mine) && isOffered(FileItem(item { $0.kind = .folder })), "also if it isn't known")
         #expect(!isOffered(shared) && !isOffered(mine, mine) && !isOffered(FileItem(item())))
         #expect(!isOffered(FileItem(item { ($0.kind, $0.canShare, $0.trashed) = (.folder, true, 1) })))
+        // The past, unless the server says that it isn't theirs to see.
+        for (name, kind) in [("Browse History…", Item.Kind.folder), ("Timeline of Changes…", .file)] {
+            #expect(isOffered(FileItem(item { $0.kind = kind }), as: name))
+            #expect(!isOffered(FileItem(item { ($0.kind, $0.role, $0.past) = (kind, .viewer, false) }), as: name))
+        }
+        let viewed = FileItem(item { ($0.role, $0.past) = (.viewer, false) }), before = FileItem(item { $0.role = .viewer })
+        #expect(viewed.itemVersion.metadataVersion != before.itemVersion.metadataVersion && viewed.itemVersion.contentVersion == before.itemVersion.contentVersion)
     }
 
     /// The warnings in Info.plist, by what they would say for each move.
@@ -142,6 +149,34 @@ private func item(_ change: (inout Item) -> Void = { _ in }) -> Item {
         let info = try #require(NSDictionary(contentsOf: plist)?["NSExtension"] as? [String: Any])
         let known = try #require(info["NSFileProviderDecorations"] as? [[String: String]]).compactMap { $0["Identifier"]?.split(separator: ".").last }
         #expect(known.contains { mine.decorations?.first?.rawValue.hasSuffix(".\($0)") == true })
+    }
+
+    /// The files in it are read-only on the disk, so it is fetched again when
+    /// this person may change it.
+    @Test func aPackageIsAnotherOneForWhoMayOnlyView() {
+        let mine = FileItem(item { $0.kind = .package }).itemVersion, viewed = FileItem(item { ($0.kind, $0.role) = (.package, .viewer) }).itemVersion
+        #expect(mine.contentVersion != viewed.contentVersion && FileItem.revision(of: viewed) == 3 && FileItem.revision(of: mine) == 3)
+        #expect(FileItem(item()).itemVersion.contentVersion == FileItem(item { $0.role = .viewer }).itemVersion.contentVersion)
+    }
+
+    @Test func closingAPackage() throws {
+        let package = try Live.package(large: 10), before = try Package.list(package).entries
+        let copy = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { for place in [package, copy] { try? FileManager.default.removeItem(at: place) } }
+        #expect(!Package.isClosed(package))
+        try Package.close(package)
+        try FileManager.default.copyItem(at: package, to: copy)
+        for place in [package, copy] {
+            #expect(Package.isClosed(place) && access(place.appending(path: "TXT.rtf").path, W_OK) != 0)
+            // To the server it is as it was: only what its owner locked is locked.
+            let after = try Package.list(place).entries
+            #expect(after.map { Attributes($0.attributes).readOnly } == before.map { Attributes($0.attributes).readOnly })
+            #expect(after.map(\.executable) == before.map(\.executable) && Package.isSame(after, before))
+            #expect(after.allSatisfy { Attributes($0.attributes).extended?["com.twarge.filgruvan.viewed"] == nil })
+        }
+        #expect(before.contains { Attributes($0.attributes).readOnly == true })
+        // The system has to be able to replace it.
+        try FileManager.default.removeItem(at: package)
     }
 
     @Test func renamingDoesNotDownloadAgain() {

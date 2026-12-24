@@ -120,7 +120,7 @@ fn name_of(db: &Connection, access: &Access, id: Option<&String>) -> Result<Opti
 pub fn timeline(
     db: &Connection, access: &Access, id: &str, before: Option<i64>, limit: usize, full: bool,
 ) -> Result<Timeline> {
-    if !matches!(item(db, access, id)?.kind, Kind::File | Kind::Package) {
+    if !matches!(with_past(db, access, id)?.kind, Kind::File | Kind::Package) {
         return Err(Error::Invalid("Only a file has a timeline.".into()));
     }
     let mut versions = versions(db, access, id)?;
@@ -349,8 +349,11 @@ mod tests {
         change(&w, &w.ann, &inside, named("y"));
         let ask = |file: &Item| w.bob(|db, a| timeline(db, a, &file.id, None, 9, false));
         assert!(not_found(ask(&file)) && not_found(ask(&inside)));
-        // Shared later, to view: with what happened in it before, as with versions.
+        // Shared later, to view: with what happened in it before, as with
+        // versions, if the server lets those who only view see that.
         share(&w, &plans, Some(Role::Viewer));
+        assert!(matches!(ask(&inside), Err(Error::Forbidden(_))));
+        w.db.run_blocking(|tx| let_viewers_see_past(tx, true)).unwrap();
         assert_eq!(told(&w, &w.bob, &inside), ["Ann made", "Ann renamed x"]);
         assert!(not_found(ask(&file)));
         // Moved there: nothing of what it was called where he can't see.

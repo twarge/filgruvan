@@ -320,6 +320,14 @@ fn show(data: &[u8]) -> String {
     if data.len() > 200 { format!("{} bytes {}", data.len(), filer::crypto::hash_of(data)) } else { String::from_utf8_lossy(data).into_owned() }
 }
 
+/// Shares a folder of Ann's with Bob, or ends that.
+pub async fn share(ann: &Elsewhere, folder: &str, role: Option<&str>) {
+    let people: serde_json::Value = ann.server.get("/api/people", &[("q", "Bob")]).await.unwrap();
+    let mut to = people[0].clone();
+    to["role"] = serde_json::json!(role);
+    ann.server.call::<serde_json::Value>(hyper::Method::PUT, &format!("/api/items/{folder}/sharing"), &to).await.unwrap();
+}
+
 pub fn quick() -> Settings {
     Settings {
         quiet: Duration::from_millis(30),
@@ -401,7 +409,7 @@ impl Computer {
                 Some(again) if begun.elapsed() < Duration::from_secs(20) => tokio::time::sleep(again).await,
                 Some(_) => panic!("never done: {done:?}\n{:#?}\n{}", self.tree(), self.dump()),
                 None => {
-                    assert_eq!(kept, 0, "something is left aside");
+                    assert_eq!(kept, 0, "something is left aside: {done:?} {:?}", fs::read_dir(self.home.path().join("Filer/.filer/aside")).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>());
                     return done;
                 }
             }

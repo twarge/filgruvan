@@ -152,6 +152,7 @@ async fn serve(mut account: Account, lock: Lock, news: Arc<Notify>) {
                         left: 0,
                         held: outcome.held,
                         problems: outcome.problems.clone(),
+                        recovered: outcome.recovered.clone(),
                         synced: if is_done { Some(seconds()) } else { status.synced },
                         is_unwatched,
                     };

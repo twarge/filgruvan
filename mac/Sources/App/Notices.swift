@@ -4,7 +4,7 @@ import UserNotifications
 /// told can show on a locked screen, so no file is ever named, only a folder
 /// that is shared with them.
 struct Notice: Equatable, Sendable {
-    enum Kind: String, Sendable { case shared, stuck, conflict, ended, deletions, folders }
+    enum Kind: String, Sendable { case shared, stuck, conflict, recovered, ended, deletions, folders }
 
     let kind: Kind
     /// The account that it is about.
@@ -19,7 +19,8 @@ struct Notice: Equatable, Sendable {
     let body: String
 
     /// A new one with the same takes the place of the last.
-    var id: String { [kind.rawValue, server, item].compactMap(\.self).joined(separator: "/") }
+    /// Of what was recovered one is enough, as all of it is in one place.
+    var id: String { [kind.rawValue, server, kind == .recovered ? nil : item].compactMap(\.self).joined(separator: "/") }
 
     static func shared(_ item: Item, on server: String) -> Notice {
         Notice(
@@ -37,6 +38,21 @@ struct Notice: Equatable, Sendable {
         Notice(
             kind: .conflict, server: server, item: copy, title: "There are two versions of a file",
             body: "Someone else saved it at the same time. Theirs kept the name, and yours is a copy beside it. Click to see it.")
+    }
+
+    /// `copies` are all that wasn't told of yet, one at least.
+    static func recovered(_ copies: [Conflicts.Copy]) -> Notice {
+        let last = copies.last!, folders = Set(copies.map(\.recovered?.viewed)), one = copies.count == 1
+        let title =
+            if folders.count == 1, let folder = last.recovered?.viewed {
+                "You can only view “\(folder)”"
+            } else {
+                one ? "A change couldn’t be saved in its folder" : "\(copies.count.formatted()) changes couldn’t be saved in their folders"
+            }
+        let why = folders == [nil] ? (one ? "The folder is gone, or isn’t shared with you any more. " : "The folders are gone, or aren’t shared with you any more. ") : ""
+        return Notice(
+            kind: .recovered, server: last.server, item: last.item, title: title,
+            body: why + "What you changed is in Recovered, in My Files. Click to see it.")
     }
 
     static func ended(_ server: String, isKept: Bool) -> Notice {
@@ -193,7 +209,10 @@ final class News {
 
     func lookForConflicts() async {
         guard notifier != nil else { return }
-        for copy in conflicts.take(for: account().id) { await tell(.conflict(copy.item, on: copy.server)) }
+        let copies = conflicts.take(for: account().id), recovered = copies.filter { $0.recovered != nil }
+        for copy in copies where copy.recovered == nil { await tell(.conflict(copy.item, on: copy.server)) }
+        // Of a folder that is gone, all that wasn't sent can come at once.
+        if !recovered.isEmpty { await tell(.recovered(recovered)) }
     }
 
     /// Tells once of what stays stuck for a while, until all of it is done.
