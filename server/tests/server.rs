@@ -1160,6 +1160,30 @@ async fn a_logo_of_ones_own() {
     assert_eq!((&log[0]["type"], &log[0]["summary"]), (&json!("remove_logo"), &json!("light")));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_names_its_drive() {
+    let w = World::new().await;
+    let (ann, bob) = (w.administrator("ann").await, w.mac("bob").await);
+    let name = async |who: &Person<'_>| who.get("/api/me").await.ok()["drive_name"].clone();
+    let usual = name(&bob).await;
+    assert!(usual.as_str().is_some_and(|usual| !usual.is_empty()));
+
+    let set = async |who: &Person<'_>, name: Value| who.call("PUT", "/api/admin/drive-name", json!({ "name": name })).await;
+    assert_eq!(set(&ann, json!(" Mine ")).await.ok(), json!({ "drive_name": "Mine" }));
+    assert_eq!(name(&bob).await, "Mine");
+    assert_eq!(set(&bob, json!("Bob’s")).await.status, 403);
+    for wrong in ["", "a/b", "a:b", "a\nb"] {
+        assert_eq!(set(&ann, json!(wrong)).await.status, 400, "{wrong}");
+    }
+    // The same again is no change.
+    set(&ann, json!("Mine")).await.ok();
+    assert_eq!(set(&ann, json!(null)).await.ok()["drive_name"], usual);
+    assert_eq!(name(&bob).await, usual);
+    let log = log(&ann, "type=name_drive").await;
+    let log: Vec<_> = log.iter().map(|e| (&e["details"]["was"], &e["details"]["name"])).collect();
+    assert_eq!(log, [(&usual, &json!("Mine")), (&json!("Mine"), &usual)]);
+}
+
 /// The paths of all routes in these files.
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nnot really";
 

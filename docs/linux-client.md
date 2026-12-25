@@ -120,7 +120,7 @@ filer sign-out                      takes the files off this computer
 ```
 
 - `~/Filer` holds *My Files*, the shared spaces and the shared folders, side by side as in Finder. They are ordinary files, so every program, `grep` and backup sees them.
-- Two servers get two folders: `~/Filer` and `~/Filer - Example`. They have nothing to do with each other.
+- Two servers get two folders: `~/Filer` and `~/Filer - Example`, with the name that the second server gives its drive. They have nothing to do with each other.
 - It runs as a systemd user service. Without systemd, `filer run` does the same in the foreground.
 
 ### Three records, compared

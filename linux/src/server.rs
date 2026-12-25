@@ -161,6 +161,12 @@ impl Server {
         own.map(str::to_owned).ok_or_else(|| Error::Stop("The server doesn’t say whose files these are.".into()))
     }
 
+    /// What the server calls the drive with its files, if it is new enough to say.
+    pub async fn drive_name(&self) -> Result<Option<String>> {
+        let me: Value = self.get("/api/me", &[]).await?;
+        Ok(me["drive_name"].as_str().map(str::to_owned))
+    }
+
     pub async fn tops(&self) -> Result<Page> {
         self.get("/api/spaces", &[]).await
     }
