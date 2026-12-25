@@ -2,16 +2,16 @@
 //! CryptoKit, Security and URLSession through `apple/CoreCrypto.swift`.
 //!
 //! TLS is rustls with corecrypto doing all of its arithmetic, limited to
-//! AES-GCM and the NIST curves. Network.framework would be the more native
-//! choice, but has no public way to refuse X25519, which is not approved for
-//! key agreement.
+//! AES-GCM, the NIST curves and the hybrid with ML-KEM. Network.framework would
+//! be the more native choice, but has no public way to refuse X25519 by itself,
+//! which is not approved for key agreement.
 
 use super::{NONCE, Refused, Status, TAG, Validation, WRAPPED};
 use rustls::{
     CipherSuite, NamedGroup, SignatureAlgorithm, SignatureScheme, SupportedCipherSuite, Tls13CipherSuite,
     crypto::{
-        ActiveKeyExchange, CipherSuiteCommon, CryptoProvider, GetRandomFailed, KeyProvider, SecureRandom, SharedSecret,
-        SupportedKxGroup, WebPkiSupportedAlgorithms,
+        ActiveKeyExchange, CipherSuiteCommon, CompletedKeyExchange, CryptoProvider, GetRandomFailed, KeyProvider,
+        SecureRandom, SharedSecret, SupportedKxGroup, WebPkiSupportedAlgorithms,
         cipher::{
             AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, MessageDecrypter, MessageEncrypter, Nonce,
             OutboundOpaqueMessage, OutboundPlainMessage, PrefixedPayload, Tls13AeadAlgorithm, UnsupportedOperationError,
@@ -53,6 +53,8 @@ unsafe extern "C" {
     fn fg_verify_es384(point: *const u8, message: *const u8, message_len: usize, sig: *const u8) -> c_int;
     fn fg_ecdh_new(bits: c_int, point: *mut u8) -> *mut c_void;
     fn fg_ecdh_agree(object: *mut c_void, peer: *const u8, peer_len: usize, secret: *mut u8) -> c_int;
+    fn fg_hybrid_exists() -> bool;
+    fn fg_hybrid_answer(peer: *const u8, peer_len: usize, share: *mut u8, secret: *mut u8) -> c_int;
     fn fg_signer_new(kind: c_int, der: *const u8, len: usize) -> *mut c_void;
     fn fg_signer_sign(object: *mut c_void, message: *const u8, len: usize, out: *mut u8, capacity: usize) -> isize;
     fn fg_object_free(object: *mut c_void);
@@ -466,6 +468,42 @@ impl ActiveKeyExchange for Agreement {
     }
 }
 
+/// X25519MLKEM768: what is recorded today stays secret from the quantum
+/// computers of later. It holds as long as one of its halves does. The server
+/// only ever answers with it, as the client makes ML-KEM's key.
+#[derive(Debug)]
+struct Hybrid;
+
+impl Hybrid {
+    /// ML-KEM's part comes first in all three, then that of X25519.
+    const ASKED: usize = 1184 + 32;
+    const ANSWER: usize = 1088 + 32;
+    const SECRET: usize = 32 + 32;
+
+    /// From macOS 26 on.
+    fn exists() -> bool {
+        unsafe { fg_hybrid_exists() }
+    }
+}
+
+impl SupportedKxGroup for Hybrid {
+    fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, rustls::Error> {
+        Err(rustls::Error::General("this server only answers".into()))
+    }
+    fn start_and_complete(&self, peer: &[u8]) -> Result<CompletedKeyExchange, rustls::Error> {
+        let (mut share, mut secret) = (vec![0; Self::ANSWER], Zeroizing::new([0; Self::SECRET]));
+        if peer.len() != Self::ASKED {
+            return Err(rustls::PeerMisbehaved::InvalidKeyShare.into());
+        }
+        ok(unsafe { fg_hybrid_answer(peer.as_ptr(), peer.len(), share.as_mut_ptr(), secret.as_mut_ptr()) })
+            .map_err(|_| rustls::PeerMisbehaved::InvalidKeyShare)?;
+        Ok(CompletedKeyExchange { group: self.name(), pub_key: share, secret: SharedSecret::from(&secret[..]) })
+    }
+    fn name(&self) -> NamedGroup {
+        NamedGroup::X25519MLKEM768
+    }
+}
+
 // MARK: - The certificate's key
 
 #[derive(Clone)]
@@ -547,12 +585,16 @@ static AES_128_GCM_SHA256: Tls13CipherSuite = Tls13CipherSuite {
 };
 
 fn provider() -> CryptoProvider {
+    let mut groups: Vec<&'static dyn SupportedKxGroup> = vec![&P256, &P384];
+    if Hybrid::exists() {
+        groups.insert(0, &Hybrid);
+    }
     CryptoProvider {
         cipher_suites: vec![
             SupportedCipherSuite::Tls13(&AES_256_GCM_SHA384),
             SupportedCipherSuite::Tls13(&AES_128_GCM_SHA256),
         ],
-        kx_groups: vec![&P256, &P384],
+        kx_groups: groups,
         // The server checks no certificates: clients sign in through the
         // identity provider, and requests to it go through URLSession.
         signature_verification_algorithms: WebPkiSupportedAlgorithms { all: &[], mapping: &[] },
@@ -641,5 +683,30 @@ mod der {
         let (_, body) = read(2, body)?;
         let (_, body) = read(0x30, body)?;
         read(4, body).map(|(key, _)| key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With an ordinary client, the server's tests do it.
+    #[test]
+    fn the_hybrid_takes_no_share_that_is_none() {
+        if !Hybrid::exists() {
+            return;
+        }
+        // Zeros are a key for ML-KEM, though nobody's, but a bad point of X25519.
+        let mut share = vec![0; Hybrid::ASKED];
+        assert!(Hybrid.start_and_complete(&share).is_err(), "a point that gives zeros");
+        share[1184] = 9;
+        let (one, two) = (Hybrid.start_and_complete(&share).unwrap(), Hybrid.start_and_complete(&share).unwrap());
+        assert_eq!((one.pub_key.len(), one.secret.secret_bytes().len()), (Hybrid::ANSWER, Hybrid::SECRET));
+        assert!(one.pub_key[..1088] != two.pub_key[..1088] && one.pub_key[1088..] != two.pub_key[1088..], "new each time");
+        assert!(one.secret.secret_bytes()[..32] != two.secret.secret_bytes()[..32]);
+        assert!(one.secret.secret_bytes()[32..] != two.secret.secret_bytes()[32..]);
+        assert!(Hybrid.start_and_complete(&share[1..]).is_err() && Hybrid.start_and_complete(&[]).is_err(), "too short");
+        share[..1152].fill(0xff);
+        assert!(Hybrid.start_and_complete(&share).is_err(), "numbers beyond ML-KEM's (FIPS 203, 7.2)");
     }
 }

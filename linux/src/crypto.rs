@@ -5,8 +5,9 @@
 use crate::error::{Error, Result};
 use hyper_util::rt::TokioIo;
 use openssl::{
+    error::ErrorStack,
     hash::{Hasher, MessageDigest},
-    ssl::{SslConnector, SslMethod, SslVersion},
+    ssl::{SslConnector, SslContextBuilder, SslMethod, SslVersion},
 };
 use std::{
     future::Future,
@@ -20,9 +21,24 @@ use tokio::{
     net::TcpStream,
 };
 
+unsafe extern "C" {
+    fn EVP_default_properties_is_fips_enabled(context: *mut std::ffi::c_void) -> std::ffi::c_int;
+}
+
 /// What the server accepts, and nothing else.
 const SUITES: &str = "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256";
-const GROUPS: &str = "P-256:P-384";
+/// What is recorded today stays secret from the quantum computers of later. It
+/// takes OpenSSL 3.5, here and on the server. The stars offer P-256 at once as
+/// well, so that a server without the hybrid needn't ask for it.
+const HYBRID: &str = "*X25519MLKEM768 / *P-256:P-384";
+const CURVES: &str = "P-256:P-384";
+
+/// The hybrid first where there is one. FIPS mode keeps to the curves that the
+/// certificates for Ubuntu name.
+fn choose_groups(tls: &mut SslContextBuilder) -> std::result::Result<(), ErrorStack> {
+    let is_fips = unsafe { EVP_default_properties_is_fips_enabled(std::ptr::null_mut()) } == 1;
+    if !is_fips && tls.set_groups_list(HYBRID).is_ok() { Ok(()) } else { tls.set_groups_list(CURVES) }
+}
 
 /// The length of the parts that a file is sent in, and hashed in.
 pub const PART: usize = 4 << 20;
@@ -85,8 +101,8 @@ impl Connector {
             let mut tls = SslConnector::builder(SslMethod::tls_client())?;
             tls.set_min_proto_version(Some(SslVersion::TLS1_3))?;
             tls.set_ciphersuites(SUITES)?;
-            tls.set_groups_list(GROUPS)?;
-            Ok::<_, openssl::error::ErrorStack>(tls.build())
+            choose_groups(&mut tls)?;
+            Ok::<_, ErrorStack>(tls.build())
         };
         let tls = encrypted.then(build).transpose().map_err(|e| Error::Stop(format!("OpenSSL can’t be used: {e}")))?;
         Ok(Self(tls))
@@ -173,5 +189,29 @@ mod tests {
             let parts: Vec<_> = data.chunks(PART).map(filgruvan::crypto::sha256).collect();
             assert_eq!(hash_of(&data), filgruvan::model::content_hash(parts.iter().map(|p| &p[..])), "{len}");
         }
+    }
+
+    /// Both at once, or a server without the hybrid would have to ask again.
+    #[tokio::test]
+    async fn it_offers_the_hybrid_and_a_curve() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("https://{}/", listener.local_addr().unwrap()).parse().unwrap();
+        let mut connector = Connector::new(true).unwrap();
+        let asked = tokio::spawn(async move { tower_service::Service::call(&mut connector, address).await.is_ok() });
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut start = [0; 5];
+        stream.read_exact(&mut start).await.unwrap();
+        let mut hello = vec![0; u16::from_be_bytes([start[3], start[4]]) as usize];
+        stream.read_exact(&mut hello).await.unwrap();
+        drop(stream);
+        assert!(!asked.await.unwrap());
+        // Each share is the group's number, its length and the share.
+        let has = |share: [u8; 4]| hello.windows(4).any(|w| w == share);
+        assert!(has([0x00, 0x17, 0x00, 0x41]), "P-256");
+        assert!(!has([0x00, 0x1d, 0x00, 0x20]), "never X25519 by itself");
+        let is_known = SslConnector::builder(SslMethod::tls_client()).unwrap().set_groups_list("X25519MLKEM768").is_ok();
+        let is_fips = unsafe { EVP_default_properties_is_fips_enabled(std::ptr::null_mut()) } == 1;
+        assert_eq!(has([0x11, 0xec, 0x04, 0xc0]), is_known && !is_fips, "X25519MLKEM768");
     }
 }
