@@ -67,6 +67,8 @@ Search as you type, by name and by what PDF, Word and text documents say.
 
 Administrators manage people, groups, shared spaces and signed-in devices, and check storage and backups. They have to show their passkey again first. The activity list records who did what, from where and when. Other programs can read it through [an API](https://github.com/twarge/filgruvan/blob/main/docs/audit.md).
 
+Claude and other agents can search and read files for you over MCP, if an administrator allows it. You sign in as always and pick the folders they may read. See [how to connect one](https://github.com/twarge/filgruvan/blob/main/docs/guide.md#let-an-agent-read-for-you).
+
 ## iPad and iPhone
 
 Your files are a location in the Files app, so other apps can open and save them there. Sharing and history are on the web.

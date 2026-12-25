@@ -13,7 +13,14 @@ An agent such as Claude can search, read and download files here for the person 
 
 ## Switching them on
 
-Under **Agents**, administrators choose:
+1. Open **Agents** on the web, and use your passkey.
+2. Bar the labels that agents must not read, such as `CUI`. None is barred at first, so do this before the next step.
+3. Switch on **People can let agents, such as Claude, read their files**.
+4. Allow the shared spaces that agents may read. All are closed at first.
+5. For Claude's apps, see that your firewall lets [Anthropic's addresses](https://platform.claude.com/docs/en/api/ip-addresses) in on port 443.
+6. Give people the address `https://<server>/mcp` and [the steps to connect](guide.md#let-an-agent-read-for-you).
+
+These are all the choices:
 
 | | At first |
 |---|---|
@@ -34,8 +41,7 @@ If [risky actions need a passkey](operations.md#administration), whatever lets a
 
 ## Connecting one
 
-- **Claude**: add a custom connector with the address `https://<server>/mcp`.
-- **Claude Code**: `claude mcp add --transport http filgruvan https://<server>/mcp`, then `claude mcp login filgruvan`.
+The handbook has [the steps](guide.md#let-an-agent-read-for-you) for Claude's apps and for Claude Code, and what to do if it doesn't work. Any other agent that speaks MCP needs only the address `https://<server>/mcp`, once an administrator has added it to the list.
 
 Pocket ID opens, and then a page that names the agent and asks what it may read: folders that you pick, or everything you can see. To choose other folders later, connect it again.
 

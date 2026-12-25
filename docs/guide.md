@@ -68,7 +68,68 @@ For something that isn't for everyone, choose **Label…** in Finder or on the w
 
 ### Let an agent read for you
 
-If your administrator allows it, Claude or another agent can search, read and download your files. Give it the address `https://<server>/mcp`, sign in, and pick the folders it needs rather than everything. What it reads goes to the company that runs it. A file can hold text that tries to give the agent orders, so leave out folders that strangers can add to, and be careful with agents that can also send or publish things. End it under **Your devices**. See [agents](agents.md).
+Claude or another agent can search, read and download your files, if your administrator allows it. It can't change, share or delete anything. You sign in with Pocket ID as always, so there is no key or extra password.
+
+**Before you start:** what an agent reads goes to the company that runs it. A file can also hold text that tries to give the agent orders. So pick only the folders it needs, leave out those that strangers can add to, and be careful with agents that can also send or publish things.
+
+You need the files address with `/mcp` after it, for example `https://files.example.com/mcp`.
+
+#### Claude on the web, computer or phone
+
+Do this once in a browser. The connection then works in all of Claude's apps where you use the same account.
+
+1. In Claude, open [Customize → Connectors](https://claude.ai/customize/connectors) and choose **Add**, then **Add custom connector**.
+2. Enter the address with `/mcp` and choose **Continue**. Enter a name if there is none, such as *Filgruvan*. Leave the sign-in settings as Claude found them, with no client ID or secret, and choose **Add**.
+3. Choose **Connect**, and sign in with Pocket ID.
+4. Go on with [what it may read](#choose-what-it-may-read).
+5. In a chat, choose **+**, then **Connectors**, and switch it on. Try *What is at the top of my Filgruvan files?*
+
+On a Team or Enterprise plan, an Owner first adds the address for everyone, under **Organization settings → Connectors**. Each member then starts at step 3, from [their connectors](https://claude.ai/customize/connectors/yours). A Free plan allows one custom connector.
+
+#### Claude Code
+
+1. Add the server, with your own address. `--scope user` makes it available in all your projects, not only in the folder you are in.
+
+   ```sh
+   claude mcp add --transport http --scope user filgruvan https://files.example.com/mcp
+   ```
+
+2. Sign in. Your browser opens.
+
+   ```sh
+   claude mcp login filgruvan
+   ```
+
+3. Go on with [what it may read](#choose-what-it-may-read).
+4. Check it. `filgruvan` should say *Connected*.
+
+   ```sh
+   claude mcp list
+   ```
+
+#### Choose what it may read
+
+After Pocket ID, a Filgruvan page asks *Let Claude read your files?*
+
+1. Check the name of the agent. Go on only if you started this yourself just now.
+2. Choose **Only folders that I pick** and tick them, or **Everything I can see**. Open a folder in the list to pick one inside it.
+3. Choose **Allow**. You are sent back to the agent.
+
+To choose other folders later, disconnect the agent and connect it again.
+
+#### If it doesn't connect
+
+| What you see | What to do |
+|---|---|
+| *Agents are switched off on this server* | An administrator switches them on under **Agents** |
+| *This agent isn't one that people can connect here* | An administrator adds it under **Agents**. See [how](agents.md#switching-them-on) |
+| *Your Pocket ID account isn't in a group that may use Filgruvan* | An administrator adds you to the group |
+| *This took too long, or was answered already* | Start again from the agent. The page waits for ten minutes |
+| Claude can't reach the server, but your browser can | Claude's apps connect from Anthropic's cloud. An administrator checks that agents are on, and that the [firewall lets them in](agents.md#switching-them-on) on port 443 |
+| A folder isn't in the list | Shared spaces are closed to agents until an administrator allows each. A label such as `CUI` can be kept from them too |
+| It worked before, and now asks you to connect again | It wasn't used for 30 days, or someone ended it. Connect it again |
+
+**To end it**, open the menu with your name on the web, then **Your devices**, and choose **Disconnect** beside the agent. Its access ends at once. Removing it only in the agent leaves it in that list until it has been unused for 30 days. [Agents](agents.md) has all that they can do and see.
 
 ### Resolve competing edits
 

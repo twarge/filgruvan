@@ -82,7 +82,8 @@ MCP. They can't change, share or delete anything.
   agent.
 - **To end it**, open *Your devices*. It also ends after 30 days without use.
 
-[How agents work](agents.md) has the details, and what they can't see.
+[The steps to connect one](guide.md#let-an-agent-read-for-you) are in the
+handbook. [How agents work](agents.md) has the details, and what they can't see.
 
 ## Keeping folders downloaded
 
