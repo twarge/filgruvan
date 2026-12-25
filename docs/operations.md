@@ -76,6 +76,8 @@ A provider other than Pocket ID has to support `prompt=login` and say when someo
 
 **Public links.** They are off until you switch them on under **Public links**, where you can also demand a password or an end, and turn off any link. Visitors then reach the server without signing in, so it has to be reachable for them. Restoring a backup switches them off: look through the list before switching them on again, as links that were turned off since the backup are in it. Each also rests until its maker has signed in again. Behind a reverse proxy all visitors count as one. See [public links](public-links.md).
 
+**Labels.** Under **Labels** you choose what people can label files with, such as `CUI`, see what has a label, and can take one off. Public links never show what has one. See [labels](labels.md).
+
 **Auditing.** Members of `audit_group`, if it is set, can read all activity without being administrators. Programs read it with a key. Have one on another machine store it, if whoever runs this server must not be able to change the record. See [the audit log](audit.md).
 
 **Policy changes.** Restart after editing TOML. The activity then has the old and new settings. The server loads renewed certificates automatically. With `sync_kept_folders = false`, each Mac manages downloads separately. Existing shared choices remain stored. With `desktop_and_documents = "off"`, new enrollment is unavailable and existing enrollments continue. Enabling `full_timelines` can disclose earlier names to current readers. Review that choice with owners. So can `viewers_see_past`, which shows viewers earlier versions and deleted files. A server from before a setting refuses to start with it, so take the line out before going back to an older one.

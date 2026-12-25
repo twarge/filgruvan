@@ -50,6 +50,7 @@ The same people who may [share](sharing.md#who-may-share):
 | Something in a folder shared with you, to view or to edit | Nobody but its owner's side. Whoever only views something can't publish it |
 | All of *My Files*, or a whole shared space | Nobody |
 | A symbolic link | Nobody |
+| Anything with a [label](labels.md), such as CUI | Nobody |
 
 Only its maker can change a link. Others who may share the item see it, and can turn it off. There can be 50 links to one item.
 
@@ -68,17 +69,18 @@ The server looks at each request whether the maker may still share the item. So 
 | The maker is removed here | Ends |
 | The item is deleted for good | Ends |
 | Its day is over | Stops. The maker can give it another end for 30 days, then it is forgotten |
+| It gets a [label](labels.md) such as CUI, or a folder above it does | Rests. It works again if the label goes |
 | Public links are switched off | All stop. They go on when it is switched on |
 | A backup is restored | All stop, as links that were turned off since would be back. An administrator looks at the list and switches them on. Each rests until its maker has signed in again |
 
-What is put into a folder with a link is public from then on. The folder says *Public link* above its contents.
+What is put into a folder with a link is public from then on, unless it has a label. The folder says *Public link* above its contents.
 
 New rules, such as a password for each link, hold for new links and for changes. What was there before stays as it is.
 
 ## What a visitor sees
 
 - Name, kind, size and date of what is in the item **now**, and the contents. Folders can be browsed and downloaded as a zip, and packages come as a zip.
-- Not: older versions, what is in the trash, timelines, search, names of folders above, names or addresses of people, symbolic links.
+- Not: older versions, what is in the trash, timelines, search, names of folders above, names or addresses of people, symbolic links, anything with a [label](labels.md).
 - Pictures, PDFs, text, sound and film show in the page. For everything else there is only a download.
 - Someone who is signed in sees the same as everyone else.
 

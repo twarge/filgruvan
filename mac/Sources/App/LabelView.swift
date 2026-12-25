@@ -71,6 +71,9 @@ private struct LabelChoice: View {
     private func words(for item: Item) -> String {
         if item.role == .viewer { return "You can view this, but not change it." }
         if labelling.isFixed { return "Only those who decide with whom this is shared can take its label away." }
+        if labelling.choice == nil, item.label != nil {
+            return "\(item.kind.isFolder ? "It goes from everything in the folder too. " : "")Public links can show it again."
+        }
         let all = item.kind.isFolder ? "It counts for everything in the folder, also what is added later. " : ""
         return "\(all)A label shows that something isn’t for everyone. Public links never show what has one."
     }

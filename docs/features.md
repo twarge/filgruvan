@@ -54,6 +54,20 @@ later, but not change it.
 [How public links work](public-links.md) has the details, and what
 visitors can't see.
 
+## Labels, such as CUI
+
+Right-click a file or folder in Finder and choose *Label…*, or do so in its
+menu on the web. An oval on the icon and the name beside it show the label to
+everyone who can see the item.
+
+- **A folder labels everything in it**, and what is moved out keeps the label.
+- **Public links never show** what has one.
+- **Taking it away** is up to those who may share the item, and administrators.
+  They also choose which labels there are.
+
+[Labels](labels.md) has the rules, and what they don't do: the document itself
+still needs its own marking.
+
 ## Keeping folders downloaded
 
 Right-click a folder or file in Finder and choose *Keep Downloaded*. It gets a

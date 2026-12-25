@@ -1478,6 +1478,10 @@ async fn each_route_asks_who_may() {
         ("PATCH", "/api/items/{id}", plans.clone(), patch(json!({ "name": "Budget" })), CHANGE),
         ("PATCH", "/api/items/{id}", plans.clone(), patch(json!({ "trashed": true })), OWN),
         ("PATCH", "/api/items/{id}", private.clone(), patch(json!({ "name": "x" })), [404; 4]),
+        // Whoever may change it can label it. Taking that away is for its owner.
+        ("PUT", "/api/items/{id}/label", plans.clone(), json!({ "label": "CUI" }), CHANGE),
+        ("PUT", "/api/items/{id}/label", plans.clone(), json!({ "label": null }), OWN),
+        ("PUT", "/api/items/{id}/label", private.clone(), json!({ "label": "CUI" }), [404; 4]),
         ("DELETE", "/api/items/{id}", plans.clone(), none(), OWN),
         ("PUT", "/api/items/{id}/sharing", plans.clone(), to_dan, OWN),
         ("PUT", "/api/items/{id}/sharing", private.clone(), json!({ "kind": "user", "principal": id_of("Eve"), "role": "editor" }), [404; 4]),
@@ -1553,7 +1557,7 @@ async fn each_route_asks_who_may() {
     covered.extend(["/api/uploads/{id}", "/api/uploads/{id}/parts/{part}", "/api/uploads/{id}/finish"].map(str::to_owned));
 
     // Lists only have what one may see.
-    for path in ["/api/spaces", "/api/trash", "/api/trash?all=true", "/api/search?q=secret", "/api/search?q=budget", "/api/search/text?q=second&lines=true", "/api/changes?since=", "/api/deletions?since=0", "/api/keeps"] {
+    for path in ["/api/spaces", "/api/trash", "/api/trash?all=true", "/api/search?q=secret", "/api/search?q=budget", "/api/search/text?q=second&lines=true", "/api/changes?since=", "/api/deletions?since=0", "/api/keeps", "/api/labelled"] {
         for who in [&admin, &outsider] {
             let answer = who.get(path).await;
             let text = String::from_utf8_lossy(&answer.body).to_lowercase();
@@ -1581,7 +1585,8 @@ async fn each_route_asks_who_may() {
     // `the_audit_log_is_for_auditors` those of the log.
     covered.extend(["/api/events", "/api/{*unknown}"].map(str::to_owned));
     let all = [include_str!("../src/api/mod.rs"), include_str!("../src/api/files.rs"), include_str!("../src/api/sharing.rs"),
-        include_str!("../src/api/keeping.rs"), include_str!("../src/api/logo.rs"), include_str!("../src/api/texts.rs"), include_str!("../src/api/links.rs")];
+        include_str!("../src/api/keeping.rs"), include_str!("../src/api/logo.rs"), include_str!("../src/api/texts.rs"), include_str!("../src/api/links.rs"),
+        include_str!("../src/api/labels.rs")];
     let all = routes(&all).into_iter().filter(|route| !route.starts_with("/api/admin/") && !route.starts_with("/api/public/") && route != "/s/{token}").collect::<std::collections::BTreeSet<_>>();
     assert_eq!(all.difference(&covered).collect::<Vec<_>>(), Vec::<&String>::new(), "routes without a check here");
 }
@@ -1637,7 +1642,7 @@ async fn only_administrators_manage() {
     let folder = bob.call("POST", "/api/folders", json!({ "parent": own, "name": "Plans" })).await.ok()["id"].as_str().unwrap().to_owned();
     let all = routes(&[
         include_str!("../src/api/admin.rs"), include_str!("../src/api/caches.rs"),
-        include_str!("../src/api/logo.rs"), include_str!("../src/api/scim.rs"),
+        include_str!("../src/api/logo.rs"), include_str!("../src/api/scim.rs"), include_str!("../src/api/labels.rs"),
     ]);
     for route in all.into_iter().filter(|route| route.starts_with("/api/admin/")) {
         let path = route.replace("{theme}", "light").replace("{id}", &folder).replace("{folder}", &folder) + "?kind=user&principal=x";
@@ -2470,8 +2475,11 @@ async fn risky_actions_can_each_need_a_passkey() {
     let folder = bob.call("POST", "/api/folders", json!({ "parent": own, "name": "Plans" })).await.ok()["id"].as_str().unwrap().to_owned();
     bob.call("PUT", &format!("/api/items/{folder}/sharing"), json!({ "kind": "local", "principal": group, "role": "viewer" })).await.ok();
 
+    bob.call("PUT", &format!("/api/items/{folder}/label"), json!({ "label": "CUI" })).await.ok();
+
     let members = json!([{ "kind": "user", "principal": bobs, "role": "editor" }]);
     let actions = [
+        ("DELETE", format!("/api/admin/labels/{folder}"), json!({}), format!("unlabel:{folder}")),
         ("PUT", format!("/api/admin/spaces/{space}/members"), members.clone(), format!("share_space:{space}")),
         ("POST", "/api/admin/spaces".into(), json!({ "name": "New", "members": members }), "create_space".into()),
         ("PUT", format!("/api/admin/groups/{group}"), json!({ "name": "Us", "members": [bobs] }), format!("change_group:{group}")),
@@ -2509,6 +2517,55 @@ async fn risky_actions_can_each_need_a_passkey() {
     ann.call("PUT", "/api/admin/public-links/rules", rules(false, false, None)).await.ok();
     let confirmed = log(&ann, "type=open_administration&limit=1000").await;
     assert!(confirmed.iter().any(|e| e["details"]["confirms"] == format!("delete_user:{bobs}")), "{confirmed:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_label_keeps_things_out_of_public_links() {
+    let w = World::new().await;
+    let (ann, bob) = (w.administrator("ann").await, w.mac("bob").await);
+    ann.call("PUT", "/api/admin/public-links/rules", rules(true, false, None)).await.ok();
+    let own = bob.space("My Files").await;
+    let folder = bob.call("POST", "/api/folders", json!({ "parent": own, "name": "Plans" })).await.ok()["id"].as_str().unwrap().to_owned();
+    let (open, secret) = (bob.put(&folder, "open.txt", b"open").await, bob.put(&folder, "drawing.txt", b"drawing").await);
+    let made = bob.call("POST", &format!("/api/items/{folder}/public-links"), json!({ "label": "" })).await.ok();
+    let token = made["address"].as_str().unwrap().rsplit('/').next().unwrap().to_owned();
+    let visit = async |path: &str| send("GET", &format!("{}/api/public/{token}{path}", w.base), &[], "").await;
+    let label = async |id: &str, label: Value| bob.call("PUT", &format!("/api/items/{id}/label"), json!({ "label": label })).await;
+
+    let zip = format!("/items/{folder}/zip");
+    assert!(String::from_utf8_lossy(&visit("").await.body).contains("drawing.txt"));
+    assert!(String::from_utf8_lossy(&visit(&zip).await.body).contains("drawing.txt"));
+    assert_eq!(label(&secret, json!("Secret")).await.status, 400, "there is no such label");
+    assert_eq!(label(&secret, json!("CUI")).await.ok()["label"], "CUI");
+    for path in ["", &zip] {
+        let seen = visit(path).await;
+        let text = String::from_utf8_lossy(&seen.body);
+        assert!(seen.status == 200 && text.contains("open.txt") && !text.contains("drawing"), "{path}: {text}");
+    }
+    assert_eq!(visit(&format!("/items/{secret}/content")).await.status, 404);
+    visit(&format!("/items/{open}/content")).await;
+    let refused = bob.call("POST", &format!("/api/items/{secret}/public-links"), json!({ "label": "" })).await;
+    assert_ne!(refused.status, 200);
+
+    // On the folder, it stops the link, until it goes.
+    label(&folder, json!("CUI")).await.ok();
+    for path in ["", &zip, &format!("/items/{open}/content")] {
+        assert_eq!(visit(path).await.status, 404, "{path}");
+    }
+    assert_eq!(label(&open, json!(null)).await.status, 400, "it counts for all in the folder");
+    let found = bob.get("/api/labelled").await.ok();
+    assert_eq!((found.as_array().unwrap().len(), &found[0]["name"]), (1, &json!("Plans")));
+    let all = ann.get("/api/admin/labels").await.ok();
+    assert_eq!((&all["labels"], &all["items"][0]["id"], &all["items"][0]["owner"]), (&json!(["CUI"]), &json!(folder), &json!("Bob")));
+    ann.call("DELETE", &format!("/api/admin/labels/{folder}"), json!({})).await.ok();
+    assert!(String::from_utf8_lossy(&visit("").await.body).contains("drawing.txt"));
+
+    ann.call("PUT", "/api/admin/labels", json!({ "labels": ["CUI", "Board only"] })).await.ok();
+    assert_eq!(bob.get("/api/me").await.ok()["labels"], json!(["CUI", "Board only"]));
+    label(&open, json!("Board only")).await.ok();
+    let events = log(&ann, "type=label&limit=100").await;
+    let ann_took = events.iter().find(|e| e["details"]["label"].is_null()).unwrap();
+    assert_eq!((events.len(), &ann_took["details"]["was"]), (4, &json!("CUI")), "{events:?}");
 }
 
 /// Keys and links go on by themselves, so they must not outlive a dismissal.

@@ -64,6 +64,8 @@ Names and contents are shared. A rename by an editor affects everyone. Check Fin
 
 For someone without an account, choose **Public links…** on the web, if your administrator allows it. Copy the address when it is made, as it can't be shown again, and send a password another way. Whatever you add to the folder later is public too. See [public links](public-links.md).
 
+For something that isn't for everyone, choose **Label…** in Finder or on the web, such as `CUI`. It counts for everything in a folder, and public links never show it. The document itself still needs its own marking. See [labels](labels.md).
+
 ### Resolve competing edits
 
 When two different saves start from the same version, the first accepted save normally keeps the name. The server places the competing save beside it as a separate file. Other readers of the folder may see both.

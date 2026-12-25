@@ -577,6 +577,32 @@ import UniformTypeIdentifiers
         #expect(try await server.deletions(since: since + 3_600_000).files == 0)
     }
 
+    @Test func aLabelStaysWithWhatHasIt() async throws {
+        let top = try await folder()
+        let folder = try await driver.create(Live.item("Drawings", in: top, .folder)).item
+        let made = try await driver.create(Live.item("a.txt", in: folder.id), Data("x".utf8)).item
+        #expect(made.label == nil)
+        #expect(try await server.label(folder.id, "CUI").label == "CUI")
+        let file = try await driver.see(made.id)
+        #expect(file.label == "CUI" && FileItem(file).itemVersion.metadataVersion != FileItem(made).itemVersion.metadataVersion)
+        #expect(try await driver.create(Live.item("new.txt", in: folder.id), Data("y".utf8)).item.label == "CUI")
+        var moved = file
+        moved.parent = top
+        #expect(try await driver.modify(moved, from: file, .parentItemIdentifier).item.label == "CUI")
+        // Finder copies the attribute, which says it to the server.
+        var copy = Live.item("a copy.txt", in: top)
+        copy.label = "CUI"
+        #expect(try await driver.create(copy, Data("x".utf8)).item.label == "CUI")
+        // Over something without one, it brings its own.
+        let plain = try await driver.create(Live.item("b.txt", in: top), Data("b".utf8)).item
+        var over = plain
+        over.label = "CUI"
+        #expect(try await driver.modify(over, from: plain, .contents, Data("x".utf8)).item.label == "CUI")
+        // One that was taken away elsewhere doesn't come back with a save.
+        #expect(try await server.label(file.id, nil).label == nil)
+        #expect(try await driver.modify(moved, from: moved, .contents, Data("z".utf8)).item.label == nil)
+    }
+
     /// A new folder for each test, in the personal space.
     private func folder() async throws -> String {
         let space = try #require(try await driver.list(.rootContainer).first).id
