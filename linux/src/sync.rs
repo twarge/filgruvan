@@ -231,6 +231,11 @@ impl View {
     }
 }
 
+/// Whether this is a folder in My Files, `mine`, that nobody else sees.
+fn is_private_folder(item: &Item, mine: &str) -> bool {
+    item.kind == Kind::Folder && item.parent.as_deref() == Some(mine) && item.trashed.is_none() && !item.shared && !item.is_share
+}
+
 /// Whether the server has the name that something has here.
 fn is_served_as(synced: &Synced) -> bool {
     synced.served.is_empty()
@@ -554,7 +559,7 @@ impl Engine {
         }
         for number in 1..=1000 {
             let name = if number == 1 { "Recovered".to_owned() } else { format!("Recovered {number}") };
-            let path = root.join(&name);
+            let mut path = root.join(&name);
             // The name alone doesn't tell us who can see the folder. Check
             // both the current server item and its identity on this disk.
             if let Some(look) = self.work.disk.look(&path)? {
@@ -567,7 +572,7 @@ impl Engine {
                     Err(e) if e.is("not_found") => continue,
                     answer => answer?,
                 };
-                if item.parent.as_ref() != Some(&mine.id) || item.trashed.is_some() || item.shared || item.is_share {
+                if !is_private_folder(&item, &mine.id) {
                     continue;
                 }
                 if !self.work.disk.look(&path)?.is_some_and(|look| known.is_same_one(&look)) {
@@ -575,13 +580,26 @@ impl Engine {
                 }
             } else {
                 let item = match self.work.server.make_folder(&mine.id, &name, crate::disk::now() / 1_000_000).await {
-                    Err(e) if e.is("name_taken") => continue,
+                    // Another device may have made it just now. One that was
+                    // here before is moving or being deleted.
+                    Err(Error::Refused(r)) if r.code == "name_taken" => match r.item {
+                        Some(there) if is_private_folder(&there, &mine.id) && !self.work.records().synced.contains_key(&there.id) => *there,
+                        _ => continue,
+                    },
                     answer => answer?,
                 };
+                // The server may have it in capitals, say.
+                let name = names::local(&item.name, &item.id).to_string_lossy().into_owned();
+                path = root.join(&name);
+                if self.work.disk.look(&path)?.is_some() {
+                    continue;
+                }
                 let look = self.work.disk.make_folder(&path)?;
                 let synced = Synced::new(&item, &name, &look);
                 let mut records = self.work.records();
-                records.learn(vec![item], &[], &[], None)?;
+                let is_known = records.items.get(&item.id).is_some_and(|known| known.trashed.is_none());
+                let unlisted = if is_known { vec![] } else { vec![item.id.clone()] };
+                records.learn(vec![item], &[], &unlisted, None)?;
                 records.note(synced)?;
             }
             return Ok(path);
@@ -1204,8 +1222,11 @@ impl Engine {
             // A nested grant may survive the loss of its parent. Leave its
             // ancestors in place until follow_move has moved it out, or we
             // would recover the entire live subtree and forget its identity.
+            // What someone moved in here is not waited for: `follow_move`
+            // leaves that to `send_move`, which waits for this folder.
             let failed = node.shut.is_some() || node.children.iter().any(|child| {
-                unsure.contains(child) || view.seen.nodes[*child].id.as_ref().is_some_and(|id| view.alive.contains(id))
+                let living = view.seen.nodes[*child].id.as_ref().and_then(|id| view.item(id));
+                unsure.contains(child) || living.is_some_and(|item| item.parent.is_none() || !view.is_moved(*child))
             });
             if failed {
                 unsure.insert(at);

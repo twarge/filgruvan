@@ -409,6 +409,63 @@ async fn recovery_skips_shared_folders_and_files() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn recovery_uses_the_private_folder_of_another_device() {
+    let world = World::new().await;
+    let ann = world.elsewhere("Ann").await;
+    let bob = world.elsewhere("Bob").await;
+    let mut b = world.computer("Bob").await;
+    ann.folder("Shared").await;
+    grant(&ann, "Shared", "Bob", Some("editor")).await;
+    b.sync_well().await;
+    fs::write(b.home.path().join("Filer/Shared/new"), "from here").unwrap();
+    grant(&ann, "Shared", "Bob", None).await;
+    // His Mac recovered something first, in other letters and with this name.
+    for path in ["recovered", "recovered/Shared"] {
+        bob.folder(path).await;
+    }
+    bob.write("recovered/Shared/new", "from the Mac").await;
+    b.sync_well().await;
+    assert_eq!(b.tree(), bob.tree().await);
+    // Not every disk tells capitals apart, so the names are compared.
+    assert!(!b.tree().contains_key("Recovered") && !b.has("Recovered 2"));
+    let mut texts: Vec<_> = b.tree().into_iter().filter(|(path, _)| path.contains("/new")).map(|(_, text)| text).collect();
+    texts.sort();
+    assert_eq!(texts, ["from here", "from the Mac"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_moved_into_a_lost_folder_does_not_hold_it() {
+    let world = World::new().await;
+    let ann = world.elsewhere("Ann").await;
+    let bob = world.elsewhere("Bob").await;
+    let mut b = world.computer("Bob").await;
+    for path in ["Shared", "Shared/Inner"] {
+        ann.folder(path).await;
+        grant(&ann, path, "Bob", Some("editor")).await;
+    }
+    ann.write("Shared/Inner/file", "hers").await;
+    bob.folder("Old").await;
+    bob.write("one", "his first").await;
+    bob.write("two", "his second").await;
+    b.sync_well().await;
+    // Not sent yet when one folder is shared no more and the other is deleted.
+    let root = b.home.path().join("Filer");
+    fs::rename(b.at("one"), root.join("Shared/one")).unwrap();
+    fs::write(root.join("Shared/new"), "unsent").unwrap();
+    b.mv("two", "Old/two");
+    b.write("Old/new", "unsent too");
+    grant(&ann, "Shared", "Bob", None).await;
+    bob.remove("Old").await;
+    b.sync_well().await;
+    assert!(!root.join("Shared").exists());
+    assert_eq!(fs::read(root.join("Inner/file")).unwrap(), b"hers");
+    assert_eq!((b.read("Recovered/Shared/one"), b.read("Recovered/Shared/new")), ("his first".into(), "unsent".into()));
+    assert!(!b.has("Recovered/Shared/Inner"));
+    assert_eq!((b.read("Old/two"), b.read("Old/new")), ("his second".into(), "unsent too".into()));
+    assert_eq!(b.tree(), bob.tree().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn packages_change_as_a_whole() {
     let world = World::new().await;
     let there = world.elsewhere("Ann").await;
