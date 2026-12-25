@@ -3,7 +3,8 @@ SHELL := /bin/bash
 # Filgruvan
 #
 #   make             build the server and the Mac app (Release)
-#   make test        run every test, of the server and of the Mac app
+#   make test        run server and client tests
+#   make test-web    test sharing in headless Chrome or Chromium
 #   make test-live   run the driver's tests against a development server
 #   make dev         run a server to try things on, with a stand-in for Pocket ID
 #   make server      build the server alone, on a Mac or on Linux
@@ -15,7 +16,7 @@ SHELL := /bin/bash
 
 XCODE := xcodebuild -project mac/Filgruvan.xcodeproj -scheme Filgruvan
 
-.PHONY: all server linux app test test-server test-linux test-app test-live dev project clean
+.PHONY: all server linux app test test-server test-linux test-app test-live test-web dev project clean
 
 all: server app
 
@@ -39,6 +40,9 @@ test-server:
 
 test-linux:
 	cd linux && cargo test
+
+test-web:
+	python3 scripts/test-web.py
 
 test-app:
 	set -o pipefail; $(XCODE) test 2>&1 | grep -E "^\*\*|error:|✘|Test run"

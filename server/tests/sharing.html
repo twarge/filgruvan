@@ -1,0 +1,82 @@
+<!doctype html>
+<link rel="icon" href="/assets/icon.svg">
+<title>Sharing regression tests</title>
+<body>
+<script type="module">
+// Run the production modules in a browser with deterministic network timing.
+const assert = (ok, message) => { if (!ok) throw Error(message); };
+const wait = async (condition) => {
+  for (let i = 0; i < 100; i++) {
+    if (condition()) return;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  throw Error("Timed out waiting for " + condition);
+};
+try {
+  history.replaceState(null, "", "/files/home");
+  let events, release, shared = false;
+  const grants = [];
+  const home = { id: "home", kind: "space", role: "editor", name: "Home", path: [] };
+  const other = { ...home, id: "plans", name: "Plans", shared: true, is_share: true };
+  const sharing = { can_share: true, home: { owner: "me", name: "Me" }, grants: [], inherited: [] };
+  window.EventSource = class extends EventTarget { constructor() { super(); events = this; } };
+  window.fetch = async (url, opts) => {
+    if (url === "/api/me") return Response.json({ user: { name: "Me" }, logo: {}, public_links: { on: false }, labels: [] });
+    if (url === "/api/spaces") return Response.json({ items: shared ? [home, other] : [home] });
+    if (url === "/api/items/home") return Response.json(home);
+    if (url === "/api/items/plans") return shared ? Response.json(other) : Response.json({ message: "Gone" }, { status: 404 });
+    if (url.includes("/children?")) return Response.json({ items: [] });
+    if (url.endsWith("/sharing")) {
+      if (opts.method === "PUT") grants.push(JSON.parse(opts.body).principal);
+      return Response.json(sharing);
+    }
+    if (url.startsWith("/api/people?")) {
+      const name = new URL(url, location.href).searchParams.get("q");
+      if (name === "Bob") await new Promise(resolve => { release = resolve; });
+      return Response.json([{ kind: "user", principal: name, name }]);
+    }
+    throw Error("Unexpected request " + url);
+  };
+  const app = await import("/assets/app.js");
+  const { share } = await import("/assets/share.js");
+  assert(events, document.body.innerText);
+  const plans = () => document.querySelector('nav.side a[href="/files/plans"]');
+  events.dispatchEvent(new Event("ready"));
+  await wait(() => document.querySelector("h1"));
+  // The welcome event must also reconcile a reconnect during a dialog.
+  const dialog = document.createElement("dialog");
+  document.body.append(dialog);
+  dialog.showModal();
+  shared = true;
+  events.dispatchEvent(new Event("ready"));
+  await wait(() => app.state.spaces.length === 2);
+  assert(!plans(), "redrew the page during a dialog");
+  dialog.remove();
+  await wait(plans);
+  await app.go("/files/plans");
+  assert(document.querySelector("h1").textContent === "Plans", "share did not open");
+  shared = false;
+  events.dispatchEvent(new Event("ready"));
+  await wait(() => !plans() && document.querySelector("h1")?.textContent === "Home");
+
+  share(home);
+  await wait(() => document.querySelector("dialog input"));
+  const field = document.querySelector("dialog input");
+  const type = value => { field.value = value; field.dispatchEvent(new Event("input")); };
+  const enter = () => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  type("Ann");
+  await wait(() => document.querySelector(".found button"));
+  const stale = document.querySelector(".found button");
+  type("Bob");
+  enter();
+  stale.click();
+  assert(!grants.length, "shared with the previous result");
+  release();
+  await wait(() => document.querySelector(".found button")?.textContent.includes("Bob"));
+  enter();
+  assert(grants.join() === "Bob", "wrong grant");
+  document.body.textContent = "PASS sharing and reconnect";
+} catch (error) {
+  document.body.textContent = "FAIL " + error.stack;
+}
+</script>

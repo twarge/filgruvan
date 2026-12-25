@@ -337,14 +337,22 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
 
     /// The folder in My Files for what can't be sent where it belongs: that is
     /// gone, or this person may no longer change it. None without My Files.
-    private func recovered(_ server: Server) async throws -> String? {
+    /// Never put unsent changes in a folder that someone else can see.
+    func recovered(_ server: Server, named base: String = "Recovered") async throws -> String? {
         guard let own = try await FolderEnumerator.spaces(server).first(where: { !$0.shared && $0.isShare != true }) else { return nil }
-        let folder = NewFolder(parent: own.id, name: "Recovered", created: nil, modified: nil, attributes: nil, label: nil)
-        do {
-            return try await server.call("POST", "/api/folders", body: folder, as: Item.self).id
-        } catch let problem as Problem where problem.code == "name_taken" {
-            return problem.item.flatMap { $0.kind.isFolder ? $0.id : nil }
+        for number in 1...1000 {
+            let name = number == 1 ? base : "\(base) \(number)"
+            let folder = NewFolder(parent: own.id, name: name, created: nil, modified: nil, attributes: nil, label: nil)
+            let item: Item
+            do {
+                item = try await server.call("POST", "/api/folders", body: folder, as: Item.self)
+            } catch let problem as Problem where problem.code == "name_taken" {
+                guard let existing = problem.item else { throw problem }
+                item = existing
+            }
+            if item.kind == .folder, item.parent == own.id, !item.shared, item.isShare != true { return item.id }
         }
+        throw NSFileProviderError(.cannotSynchronize)
     }
 
     /// The system deletes from the disk what is said not to exist, also if it

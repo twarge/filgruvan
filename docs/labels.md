@@ -33,6 +33,7 @@ Finder shows one sign on an icon, so on a labelled item that is kept downloaded,
 
 - **It doesn't mark the document itself.** For CUI, [32 CFR 2002.20](https://www.ecfr.gov/current/title-32/subtitle-B/chapter-XX/part-2002/subpart-B/section-2002.20) asks for a banner marking in the document. Filer never changes what is in a file.
 - **It stays behind when a file leaves Filer** by email, a USB stick or a download from the web. A copy that Finder makes carries it in the extended attribute `com.twarge.filgruvan.label`, which only Filer reads.
+- **The Linux client doesn't know labels yet.** A copy made there, or a change that goes to *Recovered*, has the label of its folder only.
 - **It is no proof of compliance.** Whether a server may hold CUI at all depends on much more, see [encryption](encryption.md) for that part of it.
 - After an older backup is restored, labels are as they were then. Public links are off after that in any case.
 

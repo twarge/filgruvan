@@ -50,17 +50,23 @@ function editor(item, path, sharing, close) {
   const found = h("div", { className: "found", hidden: true });
   const look = async () => {
     const mine = ++asked, text = field.value.trim();
+    // Enter must never choose a result left from an earlier query.
+    found.replaceChildren();
+    found.hidden = true;
     const all = text ? await attempt(() => api("GET", `/api/people?q=${encodeURIComponent(text)}`)) : [];
     if (mine !== asked || !all) return;
     const has = (p) => p.principal === sharing.home.owner || sharing.grants.some((g) => g.kind === p.kind && g.principal === p.principal);
     const left = all.filter((p) => !has(p));
     found.hidden = !text;
-    found.replaceChildren(...left.map((p) => h("button", { type: "button", onclick: () => { field.value = ""; look(); field.focus(); set(p, role); } },
+    found.replaceChildren(...left.map((p) => h("button", { type: "button", onclick: () => {
+      if (mine !== asked || field.value.trim() !== text) return;
+      field.value = ""; look(); field.focus(); set(p, role);
+    } },
       face(p.kind), h("span", { className: "grow cut" }, p.name, " ", h("span", { className: "soft" }, p.detail || sort(p.kind))))),
       ...(left.length ? [] : [h("p", { className: "soft" }, all.length ? "Already has access." : "Nobody found. People can be chosen once they have signed in.")]));
   };
   const field = h("input", { type: "text", className: "grow", placeholder: "Name, email address or group", "aria-label": "Share with", autofocus: true, autocomplete: "off", oninput: look,
-    onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); found.querySelector("button")?.click(); } } });
+    onkeydown: (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); found.querySelector("button")?.click(); } } });
   return h("div", { className: "body" }, h("h2", {}, `Share “${item.name}”`),
     h("div", {}, h("div", { className: "row" }, field, roles(role, "What they can do", (value) => { role = value; })), found),
     list, h("p", { className: "soft" }, "This covers everything in the folder. Whoever can edit can also rename it, but not move, delete or share it."),

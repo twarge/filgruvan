@@ -485,11 +485,9 @@ async fn what_may_only_be_viewed() {
     let ann = world.elsewhere("Ann").await;
     ann.folder("Shared").await;
     ann.write("Shared/a", "hers").await;
-    let folder = ann.at("Shared").await.id;
-    let share = |role| share(&ann, &folder, role);
     let mut b = world.computer("Bob").await;
     b.sync_well().await;
-    share(Some("viewer")).await;
+    grant(&ann, "Shared", "Bob", Some("viewer")).await;
     b.sync_well().await;
     let at = |b: &Computer, path: &str| b.home.path().join("Filer/Shared").join(path);
     assert_eq!(fs::read(at(&b, "a")).unwrap(), b"hers");
@@ -522,7 +520,7 @@ async fn what_may_only_be_viewed() {
     b.sync_well().await;
     assert_eq!((fs::read(at(&b, "a")).unwrap(), b.read("mine")), (b"hers".to_vec(), "hers".to_owned()));
     assert!(can_write(b.at("mine")) && !can_write(at(&b, "a")), "a copy is his");
-    share(Some("editor")).await;
+    grant(&ann, "Shared", "Bob", Some("editor")).await;
     b.sync_well().await;
     fs::write(at(&b, "a"), "both").unwrap();
     fs::write(at(&b, "b"), "new").unwrap();
@@ -530,12 +528,132 @@ async fn what_may_only_be_viewed() {
     assert_eq!(ann.read(&ann.at("Shared/a").await).await, b"both");
     // Shared no more. What he had not sent stays with him.
     fs::write(at(&b, "b"), "unsent").unwrap();
-    share(None).await;
+    grant(&ann, "Shared", "Bob", None).await;
     let done = b.sync().await;
     assert!(done.problems.is_empty() && told(&done)[0].1.starts_with("Its folder is gone"));
     assert!(!b.home.path().join("Filer/Shared").exists());
     assert_eq!(b.read("Recovered/Shared/b"), "unsent");
     assert!(!b.has("Recovered/Shared/a"));
+}
+
+async fn grant(owner: &Elsewhere, path: &str, who: &str, role: Option<&str>) {
+    let folder = owner.at(path).await.id;
+    let people: serde_json::Value = owner.server.get("/api/people", &[("q", who)]).await.unwrap();
+    let mut to = people[0].clone();
+    to["role"] = serde_json::json!(role);
+    owner.server.call::<serde_json::Value>(hyper::Method::PUT, &format!("/api/items/{folder}/sharing"), &to).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retained_share_moves_out_before_its_parent_is_removed() {
+    let world = World::new().await;
+    let ann = world.elsewhere("Ann").await;
+    let mut bob = world.computer("Bob").await;
+    ann.folder("Outer").await;
+    ann.folder("Outer/Inner").await;
+    ann.write("Outer/Inner/file", "original").await;
+    for path in ["Outer", "Outer/Inner"] {
+        grant(&ann, path, "Bob", Some("editor")).await;
+        bob.sync_well().await;
+    }
+    let root = bob.home.path().join("Filer");
+    let file = root.join("Outer/Inner/file");
+    // With no local edits the same file moves out and back without a copy.
+    grant(&ann, "Outer", "Bob", None).await;
+    bob.sync_well().await;
+    assert_eq!(fs::read(root.join("Inner/file")).unwrap(), b"original");
+    assert!(!bob.has("Recovered") && !root.join("Outer").exists());
+    grant(&ann, "Outer", "Bob", Some("editor")).await;
+    bob.sync_well().await;
+    assert!(file.exists() && !root.join("Inner").exists());
+
+    // Only the new file in the lost parent should need recovery.
+    fs::write(&file, "unsent").unwrap();
+    fs::write(root.join("Outer/new"), "local").unwrap();
+    grant(&ann, "Outer", "Bob", None).await;
+    bob.sync_well().await;
+    assert!(!root.join("Outer").exists());
+    assert!(!bob.has("Recovered/Outer/Inner"));
+    assert_eq!(bob.read("Recovered/Outer/new"), "local");
+    assert_eq!(fs::read(root.join("Inner/file")).unwrap(), b"unsent");
+    assert_eq!(ann.read(&ann.at("Outer/Inner/file").await).await, b"unsent");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recovery_skips_shared_folders_and_files() {
+    let world = World::new().await;
+    let ann = world.elsewhere("Ann").await;
+    let bob = world.elsewhere("Bob").await;
+    let mut b = world.computer("Bob").await;
+    bob.folder("Recovered").await;
+    bob.write("Recovered 2", "occupied").await;
+    grant(&bob, "Recovered", "Ann", Some("viewer")).await;
+    ann.folder("Shared").await;
+    grant(&ann, "Shared", "Bob", Some("editor")).await;
+    b.sync_well().await;
+    fs::write(b.home.path().join("Filer/Shared/new"), "local").unwrap();
+    grant(&ann, "Shared", "Bob", None).await;
+    b.sync_well().await;
+    assert!(bob.find("Recovered/Shared").await.is_none());
+    assert_eq!(b.read("Recovered 3/Shared/new"), "local");
+    assert!(!bob.at("Recovered 3").await.shared);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recovery_uses_the_private_folder_of_another_device() {
+    let world = World::new().await;
+    let ann = world.elsewhere("Ann").await;
+    let bob = world.elsewhere("Bob").await;
+    let mut b = world.computer("Bob").await;
+    ann.folder("Shared").await;
+    grant(&ann, "Shared", "Bob", Some("editor")).await;
+    b.sync_well().await;
+    fs::write(b.home.path().join("Filer/Shared/new"), "from here").unwrap();
+    grant(&ann, "Shared", "Bob", None).await;
+    // His Mac recovered something first, in other letters and with this name.
+    for path in ["recovered", "recovered/Shared"] {
+        bob.folder(path).await;
+    }
+    bob.write("recovered/Shared/new", "from the Mac").await;
+    b.sync_well().await;
+    assert_eq!(b.tree(), bob.tree().await);
+    // Not every disk tells capitals apart, so the names are compared.
+    assert!(!b.tree().contains_key("Recovered") && !b.has("Recovered 2"));
+    let mut texts: Vec<_> = b.tree().into_iter().filter(|(path, _)| path.contains("/new")).map(|(_, text)| text).collect();
+    texts.sort();
+    assert_eq!(texts, ["from here", "from the Mac"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_moved_into_a_lost_folder_does_not_hold_it() {
+    let world = World::new().await;
+    let ann = world.elsewhere("Ann").await;
+    let bob = world.elsewhere("Bob").await;
+    let mut b = world.computer("Bob").await;
+    for path in ["Shared", "Shared/Inner"] {
+        ann.folder(path).await;
+        grant(&ann, path, "Bob", Some("editor")).await;
+    }
+    ann.write("Shared/Inner/file", "hers").await;
+    bob.folder("Old").await;
+    bob.write("one", "his first").await;
+    bob.write("two", "his second").await;
+    b.sync_well().await;
+    // Not sent yet when one folder is shared no more and the other is deleted.
+    let root = b.home.path().join("Filer");
+    fs::rename(b.at("one"), root.join("Shared/one")).unwrap();
+    fs::write(root.join("Shared/new"), "unsent").unwrap();
+    b.mv("two", "Old/two");
+    b.write("Old/new", "unsent too");
+    grant(&ann, "Shared", "Bob", None).await;
+    bob.remove("Old").await;
+    b.sync_well().await;
+    assert!(!root.join("Shared").exists());
+    assert_eq!(fs::read(root.join("Inner/file")).unwrap(), b"hers");
+    assert_eq!((b.read("Recovered/Shared/one"), b.read("Recovered/Shared/new")), ("his first".into(), "unsent".into()));
+    assert!(!b.has("Recovered/Shared/Inner"));
+    assert_eq!((b.read("Old/two"), b.read("Old/new")), ("his second".into(), "unsent too".into()));
+    assert_eq!(b.tree(), bob.tree().await);
 }
 
 #[tokio::test(flavor = "multi_thread")]

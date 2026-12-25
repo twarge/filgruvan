@@ -602,6 +602,47 @@ mod tests {
     }
 
     #[test]
+    fn a_role_reversal_between_pages_repairs_already_delivered_items() {
+        for (start, temporary) in [(Role::Editor, Role::Viewer), (Role::Viewer, Role::Editor)] {
+            let w = World::new();
+            let folder = w.folder(&w.own, "Reports");
+            let file = w.file(&folder.id, "Notes");
+            w.share(&folder, "bob", start);
+            let since = w.bob(cursor).unwrap();
+            w.share(&folder, "bob", temporary);
+            let first = w.bob(|db, a| changes(db, a, &since, 1)).unwrap();
+            assert!(first.more);
+            assert_eq!(first.changed[0].role, temporary);
+            w.share(&folder, "bob", start);
+            // A client upgrading mid-comparison still holds the old
+            // server's unmarked starting stamp and the target/progress.
+            let (_, progress) = first.cursor.split_once('-').unwrap();
+            let legacy = format!("{}-{progress}", since.split_once('-').unwrap().0);
+            let (changed, deleted) = follow(&w, &w.bob, legacy, 1);
+            assert!(changed.contains(&first.changed[0].id) && deleted.is_empty());
+
+            let mut since = first.cursor;
+            let mut repaired = vec![];
+            // Two item pages, the end of the comparison and the regular feed.
+            for _ in 0..4 {
+                let page = w.bob(|db, a| changes(db, a, &since, 1)).unwrap();
+                assert!(page.deleted.is_empty());
+                for item in page.changed {
+                    assert!(item.id == folder.id || item.id == file.id);
+                    assert_eq!(item.role, start);
+                    repaired.push(item.id);
+                }
+                since = page.cursor;
+                if !page.more {
+                    break;
+                }
+            }
+            assert_eq!(since, w.bob(cursor).unwrap());
+            assert!(repaired.contains(&first.changed[0].id));
+        }
+    }
+
+    #[test]
     fn a_mac_hears_what_comes_and_goes() {
         for limit in [1, 3, 100] {
             let w = World::new();
