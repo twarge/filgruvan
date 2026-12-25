@@ -125,6 +125,7 @@ events! {
     "server" {
         SetLogo "set_logo" "Another logo"
         RemoveLogo "remove_logo" "The logo was removed"
+        NameDrive "name_drive" "An administrator chose what computers call the drive with these files"
         AddCache "add_cache" "An office has a new cache for large files"
         ChangeCache "change_cache" "A cache has another address, certificate or office"
         RemoveCache "remove_cache" "A cache may not get files any more"

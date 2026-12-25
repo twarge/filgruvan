@@ -22,6 +22,8 @@ final class Servers {
     private(set) var toFollow: (server: String?, item: String, turn: Int)?
     /// A window that a notification asked for.
     private(set) var toOpen: (window: String, turn: Int)?
+    /// The servers that this person's other devices know.
+    let elsewhere: Elsewhere
     private let finder: any Finder
     private let store: any AccountStore
     private let notifier: (any Notifier)?
@@ -32,10 +34,10 @@ final class Servers {
     /// Without a `notifier`, nothing is told.
     init(
         finder: any Finder = SystemFinder(), store: any AccountStore = Keychain(), notifier: (any Notifier)? = nil,
-        settings: UserDefaults = .standard, conflicts: Conflicts = Conflicts()
+        settings: UserDefaults = .standard, conflicts: Conflicts = Conflicts(), elsewhere: Elsewhere = Elsewhere(nil)
     ) {
         (self.finder, self.store) = (finder, store)
-        (self.notifier, self.settings, self.conflicts) = (notifier, settings, conflicts)
+        (self.notifier, self.settings, self.conflicts, self.elsewhere) = (notifier, settings, conflicts, elsewhere)
         load()
         Task { [weak self] in
             for await _ in NotificationCenter.default.notifications(named: .fileProviderDomainDidChange).map({ _ in () }) {
@@ -74,6 +76,7 @@ final class Servers {
             problem = nil
             insert(new)
             new.forEach { $0.start() }
+            for sync in new { elsewhere.add(sync.account, isNew: false) }
         } catch {
             Self.log.error("The accounts couldn't be read: \(error)")
             problem = "The keychain can’t be read"
@@ -85,7 +88,11 @@ final class Servers {
     }
 
     private func sync(_ account: Account) -> Sync {
-        Sync(account, finder: finder, store: store, notifier: notifier, settings: settings, conflicts: conflicts)
+        let sync = Sync(account, finder: finder, store: store, notifier: notifier, settings: settings, conflicts: conflicts)
+        sync.takeName = { [weak self, weak sync] in
+            if let self, let sync { try await self.name(sync, as: $0) }
+        }
+        return sync
     }
 
     /// While the app is out of sight on an iPhone. It isn't signed out.
@@ -118,8 +125,13 @@ final class Servers {
             if let known = all.first(where: { $0.account.isSame(as: new) }) {
                 let wasGone = known.state == .ended
                 try await known.renew(new)
+                elsewhere.add(new, isNew: true)
                 return wasGone
             }
+            // Better now than to rename the place a moment later. If it doesn't
+            // answer, that is what happens.
+            var new = new
+            new.given = try? await within(5) { [new] in try await new.server.driveName() }
             let places = try await finder.places()
             // What the server ended and nothing is left of makes way for the
             // same person, who would look like someone else beside it.
@@ -129,6 +141,7 @@ final class Servers {
             try await sync.begin()
             all.removeAll { old.contains($0.id) }
             insert([sync])
+            elsewhere.add(account, isNew: true)
             return true
         } catch {
             // Nobody has this session's token now.
@@ -144,19 +157,21 @@ final class Servers {
 
     // MARK: Names in Finder
 
-    /// Refuses a name that can't be used, and says why.
-    func rename(_ sync: Sync, to text: String) async throws {
+    /// Administrators say what the server's drive is called, for everyone.
+    private func name(_ sync: Sync, as given: String) async throws {
+        let others = all.filter { $0 !== sync }
         let places = try await finder.places().filter { $0.id != sync.id }
-        try await sync.rename(Account.chosenName(text, besides: names(besides: sync) + places.map(\.name)))
+        let name = sync.account.name(
+            as: given, besides: others.map(\.account.name) + places.map(\.name), sharing: others.contains { $0.account.origin == sync.account.origin })
+        try await sync.rename(name, as: given)
         insert([])
     }
 
-    /// The name that a place has if no one chooses another.
-    func ownName(of sync: Sync) -> String {
-        sync.account.ownName(besides: names(besides: sync), sharing: all.contains { $0 !== sync && $0.account.origin == sync.account.origin })
+    /// Those already here join the list too.
+    func shareAddresses(_ isOn: Bool) {
+        elsewhere.isOn = isOn
+        for sync in all { elsewhere.add(sync.account, isNew: false) }
     }
-
-    private func names(besides sync: Sync) -> [String] { all.filter { $0 !== sync }.map(\.account.name) }
 
     // MARK: All together
 
@@ -268,7 +283,12 @@ extension Account {
         let old = places.first {
             $0.id == user.id && ($0.owner.map { $0 == ownPlace } ?? ($0.name == name)) && !accounts.map(\.id).contains($0.id)
         }
-        if let there = old ?? places.first(where: { $0.id == ownPlace }) { return at(there.id, named: there.name) }
+        if let there = old ?? places.first(where: { $0.id == ownPlace }) {
+            // It has the name it had, and gets the server's once connected.
+            var known = at(there.id, named: there.name)
+            known.given = nil
+            return known
+        }
         return at(ownPlace, named: ownName(
             besides: accounts.map(\.name) + places.map(\.name), sharing: accounts.contains { $0.origin == origin }))
     }

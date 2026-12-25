@@ -52,6 +52,8 @@ struct HomeView: View {
                     if sync.state == .disabled { Text("In the Files app, tap Browse, then Filer, and turn it on. iOS asks this once.") }
                 }
             }
+            Section { ElsewhereRows { adding = Address(id: $0) } }
+            Section { ElsewhereToggle() }
             Section {
                 NoticesRow()
             } footer: {
@@ -196,6 +198,13 @@ private struct SignInView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .disabled(signIn.isBusy || signIn.text.isEmpty)
+            if !isMore {
+                ElsewhereRows {
+                    signIn.text = $0
+                    start()
+                }
+                .multilineTextAlignment(.leading)
+            }
         }
         .multilineTextAlignment(.center)
         .padding(24)

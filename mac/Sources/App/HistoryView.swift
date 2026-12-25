@@ -267,7 +267,11 @@ private struct Timeline: View {
                 .padding(.vertical, 8)
             }
             .defaultScrollAnchor(.bottom)
-            .onChange(of: history.at) { withAnimation { reader.scrollTo(history.stops[history.index], anchor: .center) } }
+            .onChange(of: history.at) {
+                // Where nothing ever happened, there is no stop.
+                guard history.stops.indices.contains(history.index) else { return }
+                withAnimation { reader.scrollTo(history.stops[history.index], anchor: .center) }
+            }
         }
         .frame(width: 150)
     }

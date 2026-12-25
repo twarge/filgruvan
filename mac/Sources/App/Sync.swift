@@ -81,6 +81,16 @@ final class Sync: Identifiable {
     @ObservationIgnored private var news: News!
     private static let log = Logger(subsystem: "com.twarge.filgruvan", category: "sync")
 
+    /// Gives the place the server's name for it. Only `Servers` knows which
+    /// other names there are.
+    @ObservationIgnored var takeName: ((String) async throws -> Void)?
+    /// What the server calls its drive, and when it was asked.
+    @ObservationIgnored private var wanted: (name: String?, at: Date)?
+    /// A name that the place couldn't get. It is tried again with the next
+    /// connection, as macOS may crash over it.
+    @ObservationIgnored private var refused: String?
+    @ObservationIgnored private var isNaming = false
+
     nonisolated let id: String
 
     init(
@@ -131,7 +141,8 @@ final class Sync: Identifiable {
     func renew(_ new: Account) async throws {
         // If the server is just ending the old session, that comes first.
         await stop()
-        let new = new.at(account.place, named: account.title)
+        var new = new.at(account.place, named: account.title)
+        new.given = account.given
         do {
             try store.save(new)
             if isGone { try await place.add() }
@@ -150,11 +161,17 @@ final class Sync: Identifiable {
     /// 28 tries on macOS 27.2, once with nothing going on. It serves every such
     /// drive on this Mac, and starts again by itself within a second. The folder
     /// may have the new name then, but not the place. Asking again puts that right.
-    func rename(_ name: String) async throws {
+    func rename(_ name: String, as given: String) async throws {
         guard state != .ended else { return }
+        if name == account.name, account.title != nil {
+            var new = account
+            new.given = given
+            try store.save(new)
+            return account = new
+        }
         // Their paths would change with the name, and macOS may crash over it.
-        if holdsFolders { throw Account.BadName(errorDescription: "This drive holds your Desktop and Documents. Turn that off to rename it.") }
-        let renamed = finder.place(for: account.at(account.place, named: name))
+        if holdsFolders { throw Account.BadName(errorDescription: "This drive holds Desktop and Documents.") }
+        let (renamed, takesFolders) = (finder.place(for: account.at(account.place, named: name)), account.takesFolders)
         do {
             do {
                 try await renamed.add()
@@ -167,14 +184,17 @@ final class Sync: Identifiable {
         }
         // The server may have ended the session meanwhile, or someone renewed it.
         guard state != .ended else { return }
-        let new = account.at(account.place, named: name)
+        var new = account.at(account.place, named: name)
+        new.given = given
         do {
             try store.save(new)
         } catch {
             try? await place.add()
             throw error
         }
-        (account, place) = (new, renamed)
+        (account, place) = (new, finder.place(for: new))
+        // The same the other way round.
+        if new.takesFolders != takesFolders { try? await place.add() }
     }
 
     func signOut(mayLose: Bool = false) async throws {
@@ -256,7 +276,7 @@ final class Sync: Identifiable {
         guard state != .ended else { return }
         guard isEnabled else { return state = .disabled }
         if state != .connected {
-            (state, isPendingKnown) = (.connected, false)
+            (state, isPendingKnown, wanted, refused) = (.connected, false, nil, nil)
             // What waited for the server can be tried again at once.
             await place.retry()
             #if os(macOS)
@@ -277,11 +297,36 @@ final class Sync: Identifiable {
         #if os(macOS)
         keeping.lookSoon(account.server)
         #endif
+        await askForName()
         await lookAtPending()
         await news.lookForShares()
         #if os(macOS)
         await lookAtFolders()
         #endif
+    }
+
+    // MARK: The drive's name
+
+    /// With each connection, and now and then while there are changes.
+    private func askForName() async {
+        if let wanted, wanted.at.timeIntervalSinceNow > -600 { return }
+        do { wanted = (try await account.server.driveName(), .now) } catch { Self.log.info("The server didn't say its drive's name: \(error)") }
+    }
+
+    /// Takes the server's name when nothing is on its way, as macOS breaks off
+    /// a download over it. What waits here stays.
+    private func followName() async {
+        guard let name = wanted?.name, name != account.given, name != refused, !isNaming, state == .connected, !holdsFolders,
+            uploads?.fraction == nil, downloads?.fraction == nil
+        else { return }
+        isNaming = true
+        defer { isNaming = false }
+        do {
+            try await takeName?(name)
+        } catch {
+            refused = name
+            Self.log.error("The drive couldn't get the server's name: \(error)")
+        }
     }
 
     #if os(macOS)
@@ -316,9 +361,10 @@ final class Sync: Identifiable {
         let place = finder.place(for: new)
         try await place.add()
         guard state != .ended else { return }
-        // It may have another name by now.
         account.takesFolders = takes
         self.place = finder.place(for: account)
+        // It may have got another name meanwhile, which this took back.
+        if account.name != new.name { try await self.place.add() }
     }
 
     /// Only ever after someone asked for it. macOS then asks them as well.
@@ -434,6 +480,7 @@ final class Sync: Identifiable {
             (pendingProblem, isPendingKnown) = (nil, true)
             news.look(at: pending.count(where: \.isStuck)) { [weak self] in self?.pending.count(where: \.isStuck) ?? 0 }
             await news.lookForConflicts()
+            await followName()
         } catch {
             guard state != .ended else { return }
             (pendingProblem, isPendingKnown) = (error.localizedDescription, false)

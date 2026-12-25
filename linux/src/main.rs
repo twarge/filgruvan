@@ -103,9 +103,10 @@ async fn start(text: &str, folder: Option<PathBuf>, by_code: bool) -> Result<()>
         }
         return stop(format!("{} is in sync with it already, for {}.", known.folder.display(), known.person));
     }
-    let folder = match folder {
+    let is_chosen = folder.is_some();
+    let mut folder = match folder {
         Some(folder) => std::path::absolute(folder)?,
-        None => account::free_folder(&address, &others)?,
+        None => account::free_folder(&address, None, &others)?,
     };
     let is_within = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
     if let Some(other) = others.iter().find(|other| other.ended.is_none() && is_within(&other.folder, &folder)) {
@@ -116,6 +117,11 @@ async fn start(text: &str, folder: Option<PathBuf>, by_code: bool) -> Result<()>
         return stop(format!("There is no Filgruvan server at {address}"));
     }
     let (token, person) = sign_in::sign_in(server, by_code).await?;
+    if !is_chosen {
+        // Only now does the server say its name. Without it, the address does.
+        let name = server::Server::new(address.clone(), Some(token.clone()))?.drive_name().await.ok().flatten();
+        folder = account::free_folder(&address, name.as_deref(), &others)?;
+    }
     let account = sign_in::add(&address, &folder, &person, &token)?;
     println!("Signed in as {person}. Your files are on their way to {}.", account.folder.display());
     if run::wake() || systemctl(&["enable", "--now", "filer.service"]) {

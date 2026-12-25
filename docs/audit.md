@@ -187,6 +187,7 @@ instead, from the time of the last entry you have, and note that some may be mis
 | `delete_space` | `spaces` | Deleted with all that was in it | `items` |
 | `set_logo` | `server` | Another logo | |
 | `remove_logo` | `server` | The logo was removed | |
+| `name_drive` | `server` | An administrator chose what computers call the drive with these files | `was`, `name` |
 | `add_cache` | `server` | An office has [a new cache](office-cache.md). By whoever got the link for it | `cache`, `address`, `offices` |
 | `change_cache` | `server` | The cache has another address, certificate or office | `cache`, `address`, `offices` |
 | `remove_cache` | `server` | It may not get files any more | `cache` |
@@ -253,6 +254,7 @@ forgotten. Any of them can also lead to `access_refused`.
 | `/scim/v2/Groups`, `/scim/v2/Groups/{id}` | `push_group`, `change_user`, `session_ended`. Looking isn't, nor saying the same again |
 | `/scim/v2/{*unknown}` | Not |
 | `/api/admin/logo/{theme}` | `set_logo`, `remove_logo` |
+| `/api/admin/drive-name` | `name_drive` |
 | `/api/admin/caches`, `/api/admin/caches/{id}`, `/api/caches/join` | `add_cache`, `remove_cache`. Making a link isn't |
 | `/api/caches/here` | `change_cache`. That a cache is still there isn't |
 | `/cache/{code}`, `/cache/{code}/program` | Not |

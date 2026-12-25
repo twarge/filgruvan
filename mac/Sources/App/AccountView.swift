@@ -63,6 +63,13 @@ private struct SignInView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .disabled(signIn.isBusy || signIn.text.isEmpty)
+            if !isMore, !isOver {
+                ElsewhereRows {
+                    signIn.text = $0
+                    start()
+                }
+                .multilineTextAlignment(.leading)
+            }
             if isMore { Button("Cancel", role: .cancel) { done(nil) }.keyboardShortcut(.cancelAction) }
         }
         .multilineTextAlignment(.center)
@@ -85,7 +92,6 @@ private struct AccountsView: View {
     @State private var login = LoginItem()
     @State private var hasSilentWarnings = !Warnings().silent.isEmpty
     @State private var leaving: Sync?
-    @State private var renaming: Sync?
     @State private var problem: String?
 
     var body: some View {
@@ -95,10 +101,7 @@ private struct AccountsView: View {
                     LabeledContent("Name", value: sync.account.user.name)
                     LabeledContent("Email", value: sync.account.user.email)
                     LabeledContent("Server") { Link(sync.account.address.host() ?? "", destination: sync.account.address) }
-                    LabeledContent("Name in Finder") {
-                        Text(sync.account.name)
-                        Button("Rename…") { renaming = sync }
-                    }
+                    LabeledContent("Name in Finder", value: sync.account.name)
                     LabeledContent("Status", value: sync.words)
                     if sync.state == .disabled { EnableHint().environment(sync) }
                     FoldersRow(sync: sync)
@@ -108,7 +111,7 @@ private struct AccountsView: View {
             } else {
                 ForEach(servers.all) { sync in
                     Section {
-                        AccountRow(sync: sync, signIn: signIn) { renaming = sync } leave: { leave(sync) }
+                        AccountRow(sync: sync, signIn: signIn) { leave(sync) }
                         if sync.state == .disabled { EnableHint().environment(sync) }
                         FoldersRow(sync: sync)
                         KeepingRow(sync: sync)
@@ -116,6 +119,7 @@ private struct AccountsView: View {
                     if sync.keeping.needsChoice { KeptSection(sync: sync, title: "Kept Downloaded from \(sync.account.name)") }
                 }
             }
+            Section { ElsewhereRows(signIn: signIn) }
             Section {
                 Toggle("Open at login", isOn: Binding(get: { login.isOn }, set: login.set))
                 Text(login.problem ?? "Changes made elsewhere reach this Mac while Filer is open.")
@@ -123,6 +127,7 @@ private struct AccountsView: View {
                     .foregroundStyle(.secondary)
             }
             Section { NoticesRow() }
+            Section { ElsewhereToggle() }
             if hasSilentWarnings {
                 Section {
                     LabeledContent("Finder’s warnings") {
@@ -146,7 +151,6 @@ private struct AccountsView: View {
             }
         }
         .formStyle(.grouped)
-        .sheet(item: $renaming) { RenameView(sync: $0, text: $0.account.name) }
         .confirmationDialog(
             servers.all.count == 1 ? "Sign out of Filer?" : "Sign out of \(leaving?.account.fullName ?? "")?",
             isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), presenting: leaving
@@ -178,7 +182,6 @@ private struct AccountsView: View {
 private struct AccountRow: View {
     let sync: Sync
     let signIn: (String) -> Void
-    let rename: () -> Void
     let leave: () -> Void
 
     var body: some View {
@@ -196,10 +199,7 @@ private struct AccountRow: View {
                 Button("Sign In…") { signIn(sync.account.typed) }
                 Button("Remove", action: leave)
             } else {
-                VStack(alignment: .trailing) {
-                    Button("Rename…", action: rename)
-                    Button("Sign Out…", action: leave)
-                }
+                Button("Sign Out…", action: leave)
             }
         }
     }
@@ -250,51 +250,5 @@ struct KeepingRow: View {
         if !isOffered { return "On this server, each Mac has its own. “Keep Downloaded” in Finder is for this Mac only." }
         if keeping.isSynced { return "What you keep downloaded on one is downloaded on all." }
         return "“Keep Downloaded” in Finder is for this Mac only."
-    }
-}
-
-/// Changes the name of a server's drive in Finder.
-struct RenameView: View {
-    let sync: Sync
-    @State var text: String
-    @Environment(Servers.self) private var servers
-    @Environment(\.dismiss) private var dismiss
-    @State private var problem: String?
-    @State private var isBusy = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Name in Finder").font(.headline)
-            TextField("Name", text: $text).textFieldStyle(.roundedBorder).labelsHidden().onSubmit(rename)
-            Text("Finder puts “Filer” in front of it, and shows only that while there is one server. The drive’s folder on this Mac is renamed too. Apps and scripts that remember its path may have to be shown the new one.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if let problem { Text(problem).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
-            HStack {
-                Button("Use Default") { text = servers.ownName(of: sync) }
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Rename", action: rename).keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(20)
-        .frame(width: 360)
-        .disabled(isBusy)
-        .interactiveDismissDisabled(isBusy)
-    }
-
-    private func rename() {
-        guard !isBusy else { return }
-        (problem, isBusy) = (nil, true)
-        Task {
-            defer { isBusy = false }
-            do {
-                try await servers.rename(sync, to: text)
-                dismiss()
-            } catch {
-                problem = error.localizedDescription
-            }
-        }
     }
 }

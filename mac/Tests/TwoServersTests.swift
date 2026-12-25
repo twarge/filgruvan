@@ -85,7 +85,10 @@ final class Wire: Sendable {
         try await servers.use(by(two, second))
         let (a, b) = (try #require(servers.all.first { $0.id == first.user.id }), try #require(servers.all.first { $0.id != first.user.id }))
         try await until("both are connected") { a.state == .connected && b.state == .connected }
-        #expect(store.contents.withLock { $0.entries[Keychain.old] } == old && finder.count("remove", a.id) == 0)
+        // Both servers give their drive the same name, and only one can have it.
+        try await until("both have the server's name") { a.account.given == "localhost" && b.account.given == "localhost" }
+        #expect(a.account.name == "localhost" && b.account.name == "localhost port \(two.address.port!)")
+        #expect(store.entry(Keychain.old)?.token == first.token && finder.count("remove", a.id) == 0)
         return (servers, a, b)
     }
 
@@ -197,12 +200,50 @@ final class Wire: Sendable {
         await end(servers)
     }
 
+    /// Someone names the second server's drive on the web.
+    @Test func anAdministratorNamesTheDrive() async throws {
+        struct New: Encodable { let name: String? }
+        let (servers, a, b) = try await both()
+        let administrator = try await Browser(second.server, as: "ann berg")
+        func name(_ name: String?) async throws {
+            try await administrator.call("PUT", "/api/admin/drive-name", JSONEncoder().encode(New(name: name)))
+            two.cut() // It asks each time it connects.
+            two.mend()
+        }
+        do {
+            let upload = Progress(totalUnitCount: 100)
+            upload.completedUnitCount = 40
+            finder.transfers[b.id] = upload
+            await b.stop()
+            b.start()
+            try await until("it sends something") { b.state == .connected && b.uploads?.fraction != nil }
+            let adds = finder.count("add", b.id)
+            try await name("Work")
+            try await Task.sleep(for: .seconds(3))
+            #expect(finder.count("add", b.id) == adds && b.account.given == "localhost", "macOS would break off what is on its way")
+
+            upload.completedUnitCount = 100
+            try await until("that is sent") { b.uploads?.fraction == nil }
+            await b.lookAtPending() // As when macOS says that nothing waits.
+            finder.transfers[b.id] = nil
+            try await until("it has the name") { b.account.name == "Work" }
+            #expect(finder.known.first { $0.id == b.id }?.name == "Work" && store.entry(b.id)?.title == "Work")
+            #expect(a.account.name == "localhost" && finder.count("remove", b.id) == 0)
+        } catch {
+            try? await name(nil)
+            throw error
+        }
+        try await name(nil)
+        try await until("it goes by the address again") { b.account.given == "localhost" }
+        await end(servers)
+    }
+
     @Test func twoPeopleOnOneServer() async throws {
         let (servers, a, b) = try await both()
         let bob = try #require(Live.other("OTHER"))
         #expect(try await servers.use(by(two, bob)))
         let c = try #require(servers.all.first { $0.account.user.id == bob.user.id })
-        #expect(c.account.name == b.account.name + " (Bob Lind)")
+        #expect(c.account.name == "localhost (Bob Lind)", "what the server calls it, and whose it is")
         try await until("all are connected") { servers.all.allSatisfy { $0.state == .connected } }
         let made = try await file("mine", "Ann's", on: driver(b))
         await #expect(throws: NSFileProviderError(.noSuchItem)) { try await driver(c).fetch(made.id) }
@@ -225,7 +266,7 @@ final class Wire: Sendable {
         try await a.keepFolders(true)
         #expect(a.holdsFolders && !b.holdsFolders && finder.count("take \(folder)", a.id) == 1)
         // Its folders' paths would change.
-        await #expect(throws: Account.BadName.self) { try await servers.rename(a, to: "Other") }
+        await #expect(throws: Account.BadName.self) { try await a.takeName?("Other") }
 
         try await a.keepFolders(false)
         #expect(!a.holdsFolders && finder.count("give", a.id) == 1)

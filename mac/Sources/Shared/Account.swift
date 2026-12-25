@@ -19,13 +19,15 @@ struct Account: Codable, Sendable, Equatable {
     /// has to keep doing so, as another name would be another, empty place.
     var place: String?
     /// The place's name in Finder. It stays, whatever is added later, until
-    /// someone changes it.
+    /// the server has another.
     var title: String?
+    /// What the server called its drive when the place got that name.
+    var given: String?
     /// Whether macOS may offer the place for Desktop and Documents. None until
     /// the server said so. macOS remembers it, so it isn't kept here.
     var takesFolders: Bool?
 
-    private enum CodingKeys: String, CodingKey { case address, token, user, place, title }
+    private enum CodingKeys: String, CodingKey { case address, token, user, place, title, given }
 
     var id: String { place ?? user.id }
     var name: String { title ?? address.host() ?? "Filer" }
@@ -47,7 +49,9 @@ struct Account: Codable, Sendable, Equatable {
     // MARK: Telling them apart
 
     /// The server's address in one spelling.
-    var origin: String {
+    var origin: String { Self.origin(of: address) }
+
+    static func origin(of address: URL) -> String {
         let scheme = address.scheme?.lowercased() ?? "https"
         let host = (address.host() ?? "").lowercased()
         return "\(scheme)://\(host):\(address.port ?? (scheme == "http" ? 80 : 443))"
@@ -74,6 +78,7 @@ struct Account: Codable, Sendable, Equatable {
 
     // MARK: Names in Finder
 
+    /// Why a place can't have a name now.
     struct BadName: LocalizedError { let errorDescription: String? }
 
     private static let longest = 60
@@ -95,13 +100,25 @@ struct Account: Codable, Sendable, Equatable {
 
     /// What people would call the server: "Twinleaf" for files.twinleaf.com.
     /// None if the address has no such word, as with a number or localhost.
+    /// Newer servers say it themselves.
     private var brand: String? {
+        if let given = given.map(Self.clean), !given.isEmpty { return given }
         var words = (address.host() ?? "").lowercased().split(separator: ".")
         guard words.count > 1, let end = words.popLast(), end.contains(where: \.isLetter), !end.contains(":") else { return nil }
         // As in example.co.uk.
         if end.count == 2, words.count > 1, words.last!.count <= 3 { words.removeLast() }
         guard let word = words.last, word.count > 2, !word.hasPrefix("xn--") else { return nil }
         return Self.clean(word.prefix(1).uppercased() + word.dropFirst())
+    }
+
+    /// The name for the place now that the server calls its drive that. The
+    /// one it has stays if it says so already, also with a person's name.
+    func name(as given: String, besides taken: [String], sharing: Bool) -> String {
+        var new = self
+        new.given = given
+        let plain = Self.clean(given)
+        if [plain, "\(plain) (\(Self.clean(user.name)))"].contains(name), Self.isFree(name, besides: taken) { return name }
+        return new.ownName(besides: taken, sharing: sharing)
     }
 
     /// A name for the place that no other has. With someone else from the same
@@ -112,16 +129,5 @@ struct Account: Codable, Sendable, Equatable {
         let names = sharing && !personal.isEmpty ? personal : plain + personal.suffix(1)
         if let name = names.first(where: { Self.isFree($0, besides: taken) }) { return name }
         return (2...).lazy.map { "\(names.last!) \($0)" }.first { Self.isFree($0, besides: taken) }!
-    }
-
-    /// The name that someone typed, or what is wrong with it.
-    static func chosenName(_ text: String, besides taken: [String]) throws -> String {
-        let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if name.isEmpty { throw BadName(errorDescription: "Enter a name.") }
-        if name.contains(where: isForbidden) { throw BadName(errorDescription: "A name can’t contain “/”, “:” or line breaks.") }
-        // A folder's name also has a limit in bytes, which emoji can reach first.
-        if name.count > longest || name.utf8.count > 240 { throw BadName(errorDescription: "That name is too long. It can have up to \(longest) characters.") }
-        if !isFree(name, besides: taken) { throw BadName(errorDescription: "Another drive already has that name. Capital letters and spaces don’t make it different.") }
-        return name
     }
 }

@@ -73,11 +73,13 @@ targets:
           NSAllowsLocalNetworking: true
     entitlements:
       path: Support/App.entitlements
-      properties: &entitlements
+      properties:
         com.apple.security.app-sandbox: true
         com.apple.security.network.client: true
         com.apple.security.application-groups: [$(TeamIdentifierPrefix)com.twarge.filgruvan]
         keychain-access-groups: [$(AppIdentifierPrefix)com.twarge.filgruvan]
+        # For the addresses of servers, and nothing else. See `Elsewhere`.
+        com.apple.developer.ubiquity-kvstore-identifier: $(TeamIdentifierPrefix)com.twarge.filgruvan
   Files:
     type: app-extension
     platform: macOS
@@ -243,17 +245,23 @@ targets:
               NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO AND $item.userInfo.keep != "no" AND $item.typeIdentifier != "public.symlink" AND ($item.isDownloaded == YES OR $item.resolvedUserInfo."kept.inherited" == "yes")).@count > 0
     entitlements:
       path: Support/Files.entitlements
-      properties: *entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.security.application-groups: [$(TeamIdentifierPrefix)com.twarge.filgruvan]
+        keychain-access-groups: [$(AppIdentifierPrefix)com.twarge.filgruvan]
   # The same app for iPhone and iPad. It has the same identifiers, so that the
   # App Store takes the two for one app.
   Phone:
+    # The name of its file. Without this, Xcode corrects the scheme each time.
+    productName: Filgruvan
     type: application
     platform: iOS
     sources:
       - Sources/Phone
       - Sources/Shared
       - path: Sources/App
-        includes: [Here.swift, SignIn.swift, NoticesRow.swift, Servers.swift, Sync.swift, Place.swift, Pending.swift, DriveStatus.swift, DriveIcon.swift, Unsent.swift, Notices.swift, Deletions.swift, Finding.swift, Actions.swift, ScreenshotMode.swift]
+        includes: [Here.swift, SignIn.swift, NoticesRow.swift, Servers.swift, Sync.swift, Place.swift, Pending.swift, DriveStatus.swift, DriveIcon.swift, Unsent.swift, Notices.swift, Deletions.swift, Finding.swift, Actions.swift, Elsewhere.swift, ScreenshotMode.swift]
       - Support/Assets.xcassets
       - Support/AppIcon.icon
       - Support/PrivacyInfo.xcprivacy
@@ -284,9 +292,11 @@ targets:
         NSAppTransportSecurity: *ats
     entitlements:
       path: Support/Phone.entitlements
-      properties: &phone
+      properties:
         com.apple.security.application-groups: [group.com.twarge.filgruvan]
         keychain-access-groups: [$(AppIdentifierPrefix)com.twarge.filgruvan]
+        # For the addresses of servers, and nothing else. See `Elsewhere`.
+        com.apple.developer.ubiquity-kvstore-identifier: $(TeamIdentifierPrefix)com.twarge.filgruvan
   PhoneFiles:
     type: app-extension
     platform: iOS
@@ -319,7 +329,9 @@ targets:
               NSExtensionFileProviderActionActivationRule: SUBQUERY(fileproviderItems, $item, $item.isTrashed == NO).@count == 1
     entitlements:
       path: Support/PhoneFiles.entitlements
-      properties: *phone
+      properties:
+        com.apple.security.application-groups: [group.com.twarge.filgruvan]
+        keychain-access-groups: [$(AppIdentifierPrefix)com.twarge.filgruvan]
   Tests:
     type: bundle.unit-test
     platform: macOS

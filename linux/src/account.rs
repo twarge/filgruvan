@@ -173,8 +173,8 @@ impl Account {
 }
 
 /// Where the files of a new account go: `~/Filer`, or for a second one
-/// `~/Filer - Example`.
-pub fn free_folder(address: &Url, others: &[Account]) -> Result<PathBuf> {
+/// `~/Filer - Example`, with the name that the server has for its drive.
+pub fn free_folder(address: &Url, name: Option<&str>, others: &[Account]) -> Result<PathBuf> {
     let home = home()?;
     let is_free = |path: &Path| !others.iter().any(|other| other.folder == path && other.ended.is_none());
     let first = home.join("Filer");
@@ -182,7 +182,9 @@ pub fn free_folder(address: &Url, others: &[Account]) -> Result<PathBuf> {
         return Ok(first);
     }
     let host = address.host_str().unwrap_or_default();
-    let named = home.join(format!("Filer - {}", title(host)));
+    let usual = title(host);
+    let name = name.filter(|name| !name.is_empty() && !name.contains(['/', '\0'])).unwrap_or(&usual);
+    let named = home.join(format!("Filer - {name}"));
     Ok(if is_free(&named) { named } else { home.join(format!("Filer - {host}")) })
 }
 
@@ -202,7 +204,7 @@ mod tests {
     #[test]
     fn a_second_account_gets_its_own_folder() {
         let address = |host: &str| Url::parse(&format!("https://{host}")).unwrap();
-        let first = free_folder(&address("files.example.com"), &[]).unwrap();
+        let first = free_folder(&address("files.example.com"), Some("Work"), &[]).unwrap();
         assert!(first.ends_with("Filer"));
         let account = |folder: PathBuf| Account {
             address: address("files.example.com"),
@@ -212,9 +214,12 @@ mod tests {
             ended: None,
             kept: PathBuf::new(),
         };
-        let second = free_folder(&address("files.example.org"), &[account(first.clone())]).unwrap();
+        let second = free_folder(&address("files.example.org"), None, &[account(first.clone())]).unwrap();
         assert!(second.ends_with("Filer - Example"));
-        assert!(free_folder(&address("files.example.net"), &[account(first), account(second)]).unwrap().ends_with("Filer - files.example.net"));
+        for (name, folder) in [("Work", "Filer - Work"), ("../x", "Filer - Example"), ("", "Filer - Example")] {
+            assert!(free_folder(&address("files.example.org"), Some(name), &[account(first.clone())]).unwrap().ends_with(folder));
+        }
+        assert!(free_folder(&address("files.example.net"), Some("Example"), &[account(first), account(second)]).unwrap().ends_with("Filer - files.example.net"));
         assert_eq!((title("localhost"), title("10.0.0.1")), ("Localhost".into(), "10.0.0.1".into()));
     }
 }

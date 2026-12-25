@@ -42,6 +42,22 @@ function logo(theme) {
       logo[theme] && button("Remove", () => change(() => api("DELETE", `/api/admin/logo/${theme}`)), { "aria-label": `Remove the ${theme} logo` })));
 }
 
+/** Resolves to a name, null for the usual one, or undefined if cancelled. */
+const askDriveName = () => dialog((close) => {
+  const field = h("input", { type: "text", maxLength: 60, value: state.me.drive_name, autofocus: true });
+  return h("form", { onsubmit: (e) => { e.preventDefault(); close(field.value.trim() || null); } },
+    h("h2", {}, "Name of the drive"), h("label", { className: "field" }, "Name", field),
+    h("p", { className: "soft" }, "Leave it empty for the name from the server’s address. The drive’s folder on each Mac is renamed too, so programs and scripts that remember its path may have to be shown the new one."),
+    h("div", { className: "buttons" }, button("Cancel", () => close()), h("button", { className: "button main" }, "Save")));
+});
+
+const nameDrive = async () => {
+  const name = await askDriveName();
+  if (name === undefined) return;
+  const now = await attempt(() => api("PUT", "/api/admin/drive-name", { name }));
+  if (now) Object.assign(state.me, now), render();
+};
+
 export async function overview() {
   const o = await api("GET", "/api/admin/overview");
   const { crypto, storage, sign_in, counts, texts } = o;
@@ -75,6 +91,10 @@ export async function overview() {
         h("dt", {}, "People"), h("dd", {}, "Group ", h("b", {}, sign_in.user_group)), h("dt", {}, "Administrators"), h("dd", {}, "Group ", h("b", {}, sign_in.admin_group)))),
     h("section", { className: "card" }, h("h2", {}, "Logo"), h("div", { className: "logos" }, logo("light"), logo("dark")),
       h("p", { className: "soft" }, "Takes the place of Filgruvan’s icon and name at the top left. PNG, SVG, JPEG or WebP, up to 1 MB. A wide one with a transparent background looks best.")),
+    h("section", { className: "card" }, h("h2", {}, "Drive"),
+      h("dl", {}, h("dt", {}, "Name"), h("dd", {}, state.me.drive_name)),
+      h("p", { className: "soft" }, `What people’s computers call the drive with these files, as in “Filer - ${state.me.drive_name}”. Finder shows only “Filer” while there is one server.`),
+      h("div", {}, button("Rename…", nameDrive))),
     h("section", { className: "card" }, h("h2", {}, "In use"),
       h("dl", {}, h("dt", {}, "People"), h("dd", { className: "num" }, counts.users.toLocaleString()), h("dt", {}, "Macs"), h("dd", { className: "num" }, counts.macs.toLocaleString()),
         h("dt", {}, "Files"), h("dd", { className: "num" }, counts.files.toLocaleString()),
@@ -343,7 +363,7 @@ const DONE = {
   add_user: "Is new here", change_user: "Changed in Pocket ID", delete_user: "Removed a person", create_group: "Made a group", change_group: "Changed a group", delete_group: "Deleted a group",
   push_person: "Told of a person", push_group: "Told of a group", name_group: "Named a group", set_up_scim: "Set up SCIM", end_scim: "Turned off SCIM",
   create_space: "Made a space", rename_space: "Renamed a space", set_quota: "Changed a limit", delete_space: "Deleted a space",
-  set_logo: "Changed the logo", remove_logo: "Removed a logo", add_cache: "Added a cache", change_cache: "A cache moved", remove_cache: "Removed a cache", set_labels: "Set the labels", set_public_links: "Set public links", set_agents: "Set what agents may", change_settings: "Changed settings", server_start: "Server started", server_stop: "Server stopped", back_up: "Backed up",
+  set_logo: "Changed the logo", remove_logo: "Removed a logo", name_drive: "Named the drive", add_cache: "Added a cache", change_cache: "A cache moved", remove_cache: "Removed a cache", set_labels: "Set the labels", set_public_links: "Set public links", set_agents: "Set what agents may", change_settings: "Changed settings", server_start: "Server started", server_stop: "Server stopped", back_up: "Backed up",
   restore_backup: "Restored a backup", rotate_key: "Replaced the master key", erase: "Erased from the NAS",
   read_log: "Read this log", create_key: "Made a key for it", delete_key: "Deleted a key for it",
 };

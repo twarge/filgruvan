@@ -4,6 +4,7 @@
 mod admin;
 mod agents;
 pub mod audit;
+mod drive;
 mod files;
 mod keeping;
 mod labels;
@@ -52,6 +53,7 @@ pub fn routes() -> Router<App> {
         .merge(mcp::routes())
         .merge(audit::routes())
         .merge(logo::routes())
+        .merge(drive::routes())
         .merge(nearby::routes())
         .merge(caches::routes())
         .merge(links::routes())
@@ -88,13 +90,14 @@ fn who(session: &Session) -> impl FnOnce(&Connection) -> Result<Access> + Send +
 
 async fn me(State(app): State<App>, session: Session, client: Client) -> Result<Json<Value>> {
     let user = session.user.id.clone();
-    let (own, logo, cache, links, labels): (String, _, _, _, _) = app
+    let url = app.config.public_url.clone();
+    let (own, logo, cache, links, labels, drive): (String, _, _, _, _, _) = app
         .db
         .run(move |tx| {
             // Everyone has one, for as long as they can sign in.
             let own = tx.query_row("SELECT id FROM spaces WHERE owner = ?1", [user], |r| r.get(0))?;
             let labels = model::labels::list(tx)?;
-            Ok((own, logo::tags(tx)?, caches::near(tx, &client.0)?, model::links::rules(tx)?, labels))
+            Ok((own, logo::tags(tx)?, caches::near(tx, &client.0)?, model::links::rules(tx)?, labels, drive::name(tx, &url)?))
         })
         .await?;
     Ok(Json(json!({
@@ -104,6 +107,7 @@ async fn me(State(app): State<App>, session: Session, client: Client) -> Result<
         "part_size": crate::store::CHUNK,
         "trash_days": app.config.retention.trash_days,
         "logo": logo,
+        "drive_name": drive,
         "public_links": links,
         "labels": labels,
         // How much longer administration stays open here, in milliseconds.

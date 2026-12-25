@@ -17,7 +17,7 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "01587B1040869230BD64E531"
-               BuildableName = "Phone.app"
+               BuildableName = "Filgruvan.app"
                BlueprintName = "Phone"
                ReferencedContainer = "container:Filgruvan.xcodeproj">
             </BuildableReference>
@@ -34,7 +34,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "01587B1040869230BD64E531"
-            BuildableName = "Phone.app"
+            BuildableName = "Filgruvan.app"
             BlueprintName = "Phone"
             ReferencedContainer = "container:Filgruvan.xcodeproj">
          </BuildableReference>
@@ -57,7 +57,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "01587B1040869230BD64E531"
-            BuildableName = "Phone.app"
+            BuildableName = "Filgruvan.app"
             BlueprintName = "Phone"
             ReferencedContainer = "container:Filgruvan.xcodeproj">
          </BuildableReference>
@@ -74,7 +74,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "01587B1040869230BD64E531"
-            BuildableName = "Phone.app"
+            BuildableName = "Filgruvan.app"
             BlueprintName = "Phone"
             ReferencedContainer = "container:Filgruvan.xcodeproj">
          </BuildableReference>

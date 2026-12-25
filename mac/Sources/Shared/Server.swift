@@ -86,6 +86,13 @@ struct Server: Sendable {
 
     struct Nothing: Codable, Sendable {}
 
+    /// What this server calls the drive with its files. None from one that is
+    /// too old to say.
+    func driveName() async throws -> String? {
+        struct Me: Decodable { let driveName: String? }
+        return try await call("GET", "/api/me", as: Me.self).driveName
+    }
+
     /// Puts a label on something and all that is in it, or takes it away.
     func label(_ id: String, _ label: String?) async throws -> Item {
         struct Wish: Encodable { let label: String? }
