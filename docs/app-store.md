@@ -31,7 +31,7 @@ store's name has to be free, and "Filer" probably isn't.
 
 ## Once: secrets
 
-`.github/workflows/mac.yml` signs and uploads the Mac app. It works like the
+`.github/workflows/app.yml` signs and uploads both apps. It works like the
 `appstore.yml` of Twarge's other apps and uses the same secrets. They belong to
 the twarge organization on GitHub, which shares them with this repository. Only
 if one is replaced, or in a fork, do they have to be made again:
@@ -46,42 +46,35 @@ if one is replaced, or in a fork, do they have to be made again:
 
 There is no certificate or profile for the store among them. With the API key,
 Xcode signs with a certificate that Apple keeps, and makes the profiles for the
-app and its extension.
+apps and their extensions.
 
-The workflow runs on the organization's `xcode-27` runners. Their runner group
-has to be open to this repository, in the organization's settings under Actions ›
-Runner groups.
+The workflow runs on the organization's `xcode-27` runners, which this repository
+may use.
 
 ## Each release
 
-**Mac**
-
-1. Choose a version above the last one in the store and push a tag with it:
+1. Choose a version above the last one in the store and push a tag with it. One
+   tag is for the Mac, iPhone and iPad together:
 
    ```bash
-   git tag mac-v1.0.0 && git push origin mac-v1.0.0
+   git tag app-v1.0.0 && git push origin app-v1.0.0
    ```
 
-   The version comes from the tag, not from `mac/project.yml`. The workflow tests
-   the app, archives it, signs it and uploads it to App Store Connect. The build
-   number comes from the workflow and always goes up. If something fails on the
-   way, run the failed jobs again.
-2. Once Apple has processed the build, choose it on the version's page in App
-   Store Connect and submit it for review. The workflow doesn't do that.
+   The version comes from the tag, not from `mac/project.yml`. The workflow runs
+   the tests, archives and signs the app for the Mac and then the one for iPhone
+   and iPad, and uploads each to App Store Connect. The build number comes from
+   the workflow and always goes up.
+2. If one of the two fails, run the failed jobs again. The other one stays as it is.
+3. Once Apple has processed the builds, choose each on its platform's version page
+   in App Store Connect and submit them for review. The workflow doesn't do that.
 
-Each change to `mac/` on `main` or in a pull request is tested and archived too,
-without signing. To try the signing as well, run *Mac app* by hand under Actions
-with *sign* ticked. That uploads nothing, but Xcode may register the identifiers
-and make profiles in the developer account.
+Each change to `mac/` on `main` or in a pull request is tested and archived for
+both too, without signing. To try the signing as well, run *Apps* by hand under
+Actions with *sign* ticked. That uploads nothing, but Xcode may register
+identifiers and make profiles in the developer account.
 
 Don't archive the real scheme on a Mac where the app is in use. Archiving
 registers the new copy with macOS, which may then prefer its extension.
-
-**iPhone and iPad**, by hand for now: set `MARKETING_VERSION` in
-`mac/project.yml`, run `make project`, archive the *Phone* scheme in Xcode and
-upload it. A workflow for them needs a second job like `store` with that scheme,
-`generic/platform=iOS` and `ASC_PLATFORM: IOS`, and what is
-[still needed](#still-needed) for iOS.
 
 ## Texts
 
@@ -168,7 +161,9 @@ legal advice.
 ## App Privacy
 
 **Data Not Collected.** Files and names go to the server the user chose, which
-Twarge doesn't run. No tracking.
+Twarge doesn't run. No tracking. `mac/Support/PrivacyInfo.xcprivacy` says the same, and why the app for
+iPhone and iPad uses its settings and the dates of files. Apple wants that from it,
+but not from the Mac app.
 
 Twarge's privacy policy says that its apps have no user accounts and never upload
 documents to anyone. That needs a sentence for Filgruvan, whose files go to the
@@ -185,16 +180,13 @@ and that there is no public place in the app.
 - **A server for the reviewers**, with sample files. Signing in takes a passkey,
   which they can't have. Find out whether a one-time code from Pocket ID is
   enough, and keep it valid for the length of a review.
-- **A privacy manifest** (`PrivacyInfo.xcprivacy`) in the app and the extension
-  for iOS. They use `UserDefaults`, their own (CA92.1) and the app group's
-  (1C8F.1), and look at the free disk space (E174.1).
 - **`ITSAppUsesNonExemptEncryption`** in the apps' Info.plists, once decided. Until
   then App Store Connect asks about each build.
 - **The identifiers and the app record** above.
-- **A link to the privacy policy** in the app. The guidelines
+- **A link to the privacy policy** in both apps. The guidelines
   [ask for one](https://developer.apple.com/app-store/review/guidelines/#5.1.1)
   there as well as in the store.
-- **A name that fits.** The store would say *Filgruvan* and the Mac *Filer*. The
+- **A name that fits.** The store would say *Filgruvan* and the device *Filer*. The
   guidelines want the two to be
   [similar](https://developer.apple.com/app-store/review/guidelines/#2.3.8).
   "Filgruvan Filer" in the store would answer that.

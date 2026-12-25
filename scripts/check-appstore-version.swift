@@ -168,7 +168,7 @@ for version in versions {
 if let latestClosed, !isHigher(targetVersion, than: latestClosed) {
     fail("""
     Version \(targetVersion) (\(platform)) is not higher than \(latestClosed), the latest approved App Store version — \
-    that train is closed for new builds. Tag a higher version (e.g. mac-v\(components(latestClosed).dropLast().map(String.init).joined(separator: ".")).\((components(latestClosed).last ?? 0) + 1)).
+    that train is closed for new builds. Tag a higher version (e.g. app-v\(components(latestClosed).dropLast().map(String.init).joined(separator: ".")).\((components(latestClosed).last ?? 0) + 1)).
     """)
 }
 

@@ -25,7 +25,7 @@ A tag releases one part, with the version in it:
 | --- | --- |
 | `server-v0.1.0` | Puts the server's packages on the releases page |
 | `linux-v0.1.0` | Puts the Linux client's packages on the releases page |
-| `mac-v0.1.0` | Uploads the Mac app to App Store Connect. [app-store.md](app-store.md#each-release) says what comes before and after |
+| `app-v0.1.0` | Uploads the app for Mac, iPhone and iPad to App Store Connect. [app-store.md](app-store.md#each-release) says what comes before and after |
 
 ## The web page and its pictures
 

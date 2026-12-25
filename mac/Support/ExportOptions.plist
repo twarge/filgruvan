@@ -4,7 +4,7 @@
 <dict>
 	<key>method</key>
 	<string>app-store-connect</string>
-	<!-- `.github/workflows/mac.yml` makes this "upload" for a release. -->
+	<!-- `.github/workflows/app.yml` makes this "upload" for a release. -->
 	<key>destination</key>
 	<string>export</string>
 	<!-- Xcode gets the certificate and the profiles for the store from Apple. -->
