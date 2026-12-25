@@ -17,6 +17,16 @@ To run a second development server, choose a separate data directory and
 two consecutive ports. From `server`, run
 `cargo run --example dev -- target/dev-second 8453` to use ports 8453 and 8454.
 
+## Releases
+
+A tag releases one part, with the version in it:
+
+| Tag | What it does |
+| --- | --- |
+| `server-v0.1.0` | Puts the server's packages on the releases page |
+| `linux-v0.1.0` | Puts the Linux client's packages on the releases page |
+| `app-v0.1.0` | Uploads the app for Mac, iPhone and iPad to App Store Connect. [app-store.md](app-store.md#each-release) says what comes before and after |
+
 ## The web page and its pictures
 
 [README.md](../README.md) is also Filgruvan's page on

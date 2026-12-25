@@ -29,12 +29,52 @@ In Certificates, Identifiers & Profiles, for team 257KW9ZJFP:
 The app is called *Filer* on the device. That is only its display name. The
 store's name has to be free, and "Filer" probably isn't.
 
+## Once: secrets
+
+`.github/workflows/app.yml` signs and uploads both apps. It works like the
+`appstore.yml` of Twarge's other apps and uses the same secrets. They belong to
+the twarge organization on GitHub, which shares them with this repository. Only
+if one is replaced, or in a fork, do they have to be made again:
+
+| Secret | What it is | Where it comes from |
+| --- | --- | --- |
+| `ASC_KEY_ID` | The API key's ID, 10 characters | App Store Connect › Users and Access › Integrations › App Store Connect API. The key needs the *Admin* role, or Apple doesn't let it sign |
+| `ASC_ISSUER_ID` | The issuer's ID, a UUID | The same page, above the keys |
+| `ASC_KEY_P8` | The text of `AuthKey_….p8`, not in base64 | Downloaded when the key is made, and only then |
+| `BUILD_CERTIFICATE_BASE64` | An *Apple Development* certificate of team 257KW9ZJFP with its private key, as a `.p12` in base64 | Keychain Access › My Certificates › Export, then `base64 -i FILE` |
+| `P12_PASSWORD` | The password of that `.p12` | Chosen when exporting it |
+
+There is no certificate or profile for the store among them. With the API key,
+Xcode signs with a certificate that Apple keeps, and makes the profiles for the
+apps and their extensions.
+
+The workflow runs on the organization's `xcode-27` runners, which this repository
+may use.
+
 ## Each release
 
-1. Set `MARKETING_VERSION` in `mac/project.yml` and run `xcodegen` in `mac`.
-2. In Xcode, archive the *Filgruvan* scheme for the Mac and the *Phone* scheme
-   for iOS, and upload both.
-3. Choose the builds on each platform's version page and submit them.
+1. Choose a version above the last one in the store and push a tag with it. One
+   tag is for the Mac, iPhone and iPad together:
+
+   ```bash
+   git tag app-v1.0.0 && git push origin app-v1.0.0
+   ```
+
+   The version comes from the tag, not from `mac/project.yml`. The workflow runs
+   the tests, archives and signs the app for the Mac and then the one for iPhone
+   and iPad, and uploads each to App Store Connect. The build number comes from
+   the workflow and always goes up.
+2. If one of the two fails, run the failed jobs again. The other one stays as it is.
+3. Once Apple has processed the builds, choose each on its platform's version page
+   in App Store Connect and submit them for review. The workflow doesn't do that.
+
+Each change to `mac/` on `main` or in a pull request is tested and archived for
+both too, without signing. To try the signing as well, run *Apps* by hand under
+Actions with *sign* ticked. That uploads nothing, but Xcode may register
+identifiers and make profiles in the developer account.
+
+Don't archive the real scheme on a Mac where the app is in use. Archiving
+registers the new copy with macOS, which may then prefer its extension.
 
 ## Texts
 
@@ -121,7 +161,9 @@ legal advice.
 ## App Privacy
 
 **Data Not Collected.** Files and names go to the server the user chose, which
-Twarge doesn't run. No tracking.
+Twarge doesn't run. No tracking. `mac/Support/PrivacyInfo.xcprivacy` says the same, and why the app for
+iPhone and iPad uses its settings and the dates of files. Apple wants that from it,
+but not from the Mac app.
 
 Twarge's privacy policy says that its apps have no user accounts and never upload
 documents to anyone. That needs a sentence for Filgruvan, whose files go to the
@@ -138,9 +180,13 @@ and that there is no public place in the app.
 - **A server for the reviewers**, with sample files. Signing in takes a passkey,
   which they can't have. Find out whether a one-time code from Pocket ID is
   enough, and keep it valid for the length of a review.
-- **A privacy manifest** (`PrivacyInfo.xcprivacy`) in the app and the extension
-  for iOS. They use `UserDefaults`, their own (CA92.1) and the app group's
-  (1C8F.1), and look at the free disk space (E174.1).
-- **`ITSAppUsesNonExemptEncryption`** in the apps' Info.plists, once decided.
+- **`ITSAppUsesNonExemptEncryption`** in the apps' Info.plists, once decided. Until
+  then App Store Connect asks about each build.
 - **The identifiers and the app record** above.
-- **A workflow that uploads**, like Wye's `appstore.yml`, or two archives by hand.
+- **A link to the privacy policy** in both apps. The guidelines
+  [ask for one](https://developer.apple.com/app-store/review/guidelines/#5.1.1)
+  there as well as in the store.
+- **A name that fits.** The store would say *Filgruvan* and the device *Filer*. The
+  guidelines want the two to be
+  [similar](https://developer.apple.com/app-store/review/guidelines/#2.3.8).
+  "Filgruvan Filer" in the store would answer that.

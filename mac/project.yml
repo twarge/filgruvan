@@ -256,6 +256,7 @@ targets:
         includes: [Here.swift, SignIn.swift, NoticesRow.swift, Servers.swift, Sync.swift, Place.swift, Pending.swift, DriveStatus.swift, DriveIcon.swift, Unsent.swift, Notices.swift, Deletions.swift, Finding.swift, Actions.swift, ScreenshotMode.swift]
       - Support/Assets.xcassets
       - Support/AppIcon.icon
+      - Support/PrivacyInfo.xcprivacy
     dependencies:
       - target: PhoneFiles
     settings:
@@ -289,7 +290,7 @@ targets:
   PhoneFiles:
     type: app-extension
     platform: iOS
-    sources: [Sources/Files, Sources/Shared]
+    sources: [Sources/Files, Sources/Shared, Support/PrivacyInfo.xcprivacy]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.twarge.filgruvan.files

@@ -1,0 +1,195 @@
+name: Apps
+
+# Tests the app for Mac, iPhone and iPad and archives it for each without signing. A tag such
+# as app-v0.1.0 also signs them and sends them to App Store Connect, where they are submitted
+# for review by hand. To try the signing without sending anything, run this by hand with "sign".
+#
+# Works like the appstore.yml of Twarge's other apps. docs/app-store.md has what it needs.
+on:
+  push:
+    branches: [main]
+    tags: ['app-v*']
+    paths: ['mac/**', 'scripts/check-appstore-version.swift', '.github/workflows/app.yml']
+  pull_request:
+    paths: ['mac/**', 'scripts/check-appstore-version.swift', '.github/workflows/app.yml']
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: Also sign them for the App Store, without sending it
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  # The store takes no build that isn't above the last. This goes up with each run and each
+  # time a run is repeated. It starts again if this file gets another name.
+  BUILD: ${{ github.run_number }}.${{ github.run_attempt }}
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Take the version from the tag, or else from the project
+        id: version
+        run: |
+          if [[ $GITHUB_REF == refs/tags/app-v* ]]; then
+              version=${GITHUB_REF_NAME#app-v}
+          else
+              version=$(sed -n 's/^ *MARKETING_VERSION: "\(.*\)"$/\1/p' mac/project.yml)
+          fi
+          [[ $version =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || { echo "::error::“$version” is no version for the App Store. Use a tag like app-v1.2.0"; exit 1; }
+          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+
+  # On a Mac. Most of what they test is also in the app for iPhone and iPad.
+  test:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version
+      - run: |
+          xcodebuild test -project mac/Filgruvan.xcodeproj -scheme Filgruvan \
+              -destination 'platform=macOS,arch=arm64' -derivedDataPath build/test CODE_SIGNING_ALLOWED=NO
+
+  archive:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: macOS, scheme: Filgruvan }
+          - { platform: iOS, scheme: Phone }
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Archive without signing
+        run: |
+          xcodebuild archive -quiet -project mac/Filgruvan.xcodeproj -scheme ${{ matrix.scheme }} -configuration Release \
+              -destination 'generic/platform=${{ matrix.platform }}' -derivedDataPath build/archive -archivePath build/Filgruvan.xcarchive \
+              MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" CODE_SIGNING_ALLOWED=NO
+      # The store refuses an extension whose numbers differ from the app's.
+      - name: Check the version of the app and its extension
+        run: |
+          app=build/Filgruvan.xcarchive/Products/Applications/Filgruvan.app
+          for bundle in "$app" "$app"/{,Contents/}PlugIns/*.appex; do
+              [ -d "$bundle" ] || continue
+              list=$(ls "$bundle"/{,Contents/}Info.plist 2>/dev/null || true)
+              found="$(plutil -extract CFBundleShortVersionString raw "$list") ($(plutil -extract CFBundleVersion raw "$list"))"
+              echo "$(basename "$bundle"): $found" | tee -a versions
+              [ "$found" = "$VERSION ($BUILD)" ]
+          done
+          [ "$(wc -l < versions)" -eq 2 ]
+
+  store:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/app-v') || inputs.sign
+    needs: [version, test, archive]
+    strategy:
+      fail-fast: false
+      # One after the other. Apple's signing sometimes fails for two at once.
+      max-parallel: 1
+      matrix:
+        include:
+          - { platform: macOS, scheme: Filgruvan, store: MAC_OS }
+          - { platform: iOS, scheme: Phone, store: IOS }
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      TEAM: 257KW9ZJFP
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Says what is wrong with a secret, never what is in it.
+      - name: Install the App Store Connect key
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          [ ${#ASC_KEY_ID} = 10 ] || { echo "::error::ASC_KEY_ID isn't 10 characters long"; exit 1; }
+          [ ${#ASC_ISSUER_ID} = 36 ] || { echo "::error::ASC_ISSUER_ID isn't a UUID of 36 characters"; exit 1; }
+          [[ $ASC_KEY_P8 == *'BEGIN PRIVATE KEY'* ]] || { echo "::error::ASC_KEY_P8 isn't the text of a .p8 file"; exit 1; }
+          (umask 077; printf '%s' "$ASC_KEY_P8" > "$RUNNER_TEMP/key.p8")
+      # Signs the archive. For the store it is signed again with a certificate that Apple
+      # keeps, and with profiles that Xcode makes, both by means of the key above.
+      - name: Install the development certificate
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+        run: |
+          [ -n "$BUILD_CERTIFICATE_BASE64" ] || { echo "::error::BUILD_CERTIFICATE_BASE64 is not set"; exit 1; }
+          [ -n "$P12_PASSWORD" ] || { echo "::error::P12_PASSWORD is not set"; exit 1; }
+          keychain=$RUNNER_TEMP/signing.keychain-db
+          password=$(uuidgen)
+          (umask 077; printf '%s' "$BUILD_CERTIFICATE_BASE64" | base64 --decode -o "$RUNNER_TEMP/certificate.p12")
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          # Its output names the person that the certificate is for.
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain"
+          security find-identity -v -p codesigning "$keychain" | grep 'Apple Development:' > /dev/null ||
+              { echo "::error::There is no valid Apple Development certificate in BUILD_CERTIFICATE_BASE64"; exit 1; }
+          security find-certificate -a -c 'Apple Development' -p "$keychain" | openssl x509 -noout -subject |
+              grep -E "OU *= *$TEAM([/,]|$)" > /dev/null || { echo "::error::The certificate isn't of team $TEAM"; exit 1; }
+      - name: Check that the store still takes this version
+        if: github.event_name == 'push'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_BUNDLE_ID: com.twarge.filgruvan
+          ASC_PLATFORM: ${{ matrix.store }}
+        run: ASC_KEY_PATH=$RUNNER_TEMP/key.p8 TARGET_VERSION=$VERSION swift scripts/check-appstore-version.swift
+      # Quiet, as this log is public and would name the certificate's owner.
+      - name: Archive
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          xcodebuild archive -quiet -project mac/Filgruvan.xcodeproj -scheme ${{ matrix.scheme }} -configuration Release \
+              -destination 'generic/platform=${{ matrix.platform }}' -derivedDataPath build/archive -archivePath build/Filgruvan.xcarchive \
+              MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" -allowProvisioningUpdates \
+              -authenticationKeyPath "$RUNNER_TEMP/key.p8" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+      # With the destination "upload" this also sends it. Only a new tag does that.
+      - name: Sign for the store${{ github.event_name == 'push' && ' and upload' || '' }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          cp mac/Support/ExportOptions.plist "$RUNNER_TEMP/options.plist"
+          [ "$GITHUB_EVENT_NAME" != push ] || plutil -replace destination -string upload "$RUNNER_TEMP/options.plist"
+          xcodebuild -exportArchive -archivePath build/Filgruvan.xcarchive -exportPath build/store \
+              -exportOptionsPlist "$RUNNER_TEMP/options.plist" -allowProvisioningUpdates \
+              -authenticationKeyPath "$RUNNER_TEMP/key.p8" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+          echo "Filgruvan $VERSION ($BUILD) for ${{ matrix.platform }}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove the key and the certificate
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/key.p8" "$RUNNER_TEMP/certificate.p12"
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
