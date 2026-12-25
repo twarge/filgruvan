@@ -1,6 +1,6 @@
 # Filgruvan
 
-Filgruvan keeps a team's files on a server of your own and shows them in Finder, the Files app, a Linux folder and the browser. It is free and open source.
+Filgruvan is a file sync system for macOS and Linux designed for teams. It consists of a server that runs on Linux, a macOS app that installs a FileProvider extension, and a Linux sync client. It's designed for groups that need careful control over their data, especially if they need to meet certain data protection requirements such as FIPS. It is free and open source.
 
 <picture>
   <img src="docs/screenshots/Filgruvan-macOS.avif" alt="Browsing a folder's history on macOS: the project as it was three changes ago, in front of its earlier states">
