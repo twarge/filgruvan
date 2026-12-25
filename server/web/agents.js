@@ -69,12 +69,12 @@ export async function manage() {
       rules.on && flip("The audit log also keeps the words that agents search for", rules.words, (field) => set({ words: field.checked }))),
     h("div", { className: "note" }, icon("alert"), h("div", {}, h("b", {}, "What an agent reads leaves this server. "),
       "It goes to the company that runs the agent and its AI, and nothing that protects files here protects it there, FIPS-validated encryption included. Allow only what your agreements let you send to them.")),
+    labels.length > 0 && part("Labels that agents can’t read", "A label by itself keeps nothing from agents. Tick one, and what has it, or is in a folder that has it, isn’t there for them.",
+      h("div", { className: "rules" }, labels.map((label) => flip(oval(label), rules.barred.includes(label), (field) => set({ barred: put(rules.barred, label, field.checked) }), "row")))),
     rules.on && [
       part("Shared spaces", "Agents can read only those that you allow here, and there only what their person may see. A new space starts closed to them.",
         spaces.length ? h("div", { className: "rules" }, spaces.map((space) => flip(space.name, rules.spaces.includes(space.id), (field) => set({ spaces: put(rules.spaces, space.id, field.checked) }), "row")))
           : h("p", { className: "soft" }, "There are no shared spaces.")),
-      labels.length > 0 && part("Labels that agents can’t read", "A label by itself keeps nothing from agents. Tick one, and what has it, or is in a folder that has it, isn’t there for them.",
-        h("div", { className: "rules" }, labels.map((label) => flip(oval(label), rules.barred.includes(label), (field) => set({ barred: put(rules.barred, label, field.checked) }), "row")))),
       part("What agents can do", "None of these changes anything. All but the last give an agent names and text. Downloading gives it whole files, by a link that works once and for two minutes.",
         h("div", { className: "rules" }, tools.map((tool) => flip(tool.title, !rules.without.includes(tool.name), (field) => set({ without: put(rules.without, tool.name, !field.checked) }), "row")))),
       part("Agents that people can connect", `Only these. ${count(connected, "connection")} at present, which are among the signed-in devices. To connect, people give the agent the address ${location.origin}/mcp.`,
