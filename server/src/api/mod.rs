@@ -2,11 +2,13 @@
 //! files' contents.
 
 mod admin;
+mod agents;
 pub mod audit;
 mod files;
 mod keeping;
 mod links;
 mod logo;
+mod mcp;
 pub mod caches;
 pub mod nearby;
 pub mod scim;
@@ -45,6 +47,8 @@ pub fn routes() -> Router<App> {
         .merge(sharing::routes())
         .merge(keeping::routes())
         .merge(admin::routes())
+        .merge(agents::routes())
+        .merge(mcp::routes())
         .merge(audit::routes())
         .merge(logo::routes())
         .merge(nearby::routes())
@@ -120,7 +124,9 @@ struct SessionRow {
 
 fn list_sessions(db: &Connection, user: Option<&str>) -> Result<Vec<SessionRow>> {
     let mut query = db.prepare_cached(
-        "SELECT s.id, u.id, u.name, s.kind, s.name, s.created_at, s.used_at FROM sessions s JOIN users u ON u.id = s.user
+        "SELECT s.id, u.id, u.name, s.kind, s.name, s.created_at, s.used_at
+         FROM (SELECT id, user, kind, name, created_at, used_at, expires_at FROM sessions
+             UNION ALL SELECT id, user, kind, name, created_at, used_at, expires_at FROM agents) s JOIN users u ON u.id = s.user
          WHERE s.expires_at > ?1 AND (?2 IS NULL OR u.id = ?2) ORDER BY s.used_at DESC",
     )?;
     let rows = query.query_map((db::now(), user), |r| {

@@ -419,6 +419,35 @@ CREATE TABLE IF NOT EXISTS before_restore ( -- devices that have to sign in agai
 ) WITHOUT ROWID;
 ";
 
+/// What someone connected to read for them, see `auth::agents`. The first
+/// columns are those of `sessions` and mean the same. Yet it is a table of its
+/// own, so that nothing that looks for a session can ever find an agent. Like
+/// the pictures, it needs no version of its own.
+const AGENTS: &str = "
+CREATE TABLE IF NOT EXISTS agents (
+    id TEXT PRIMARY KEY,
+    user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL DEFAULT 'agent' CHECK (kind = 'agent'),
+    name TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    used_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    provider_session TEXT,
+    refresh_token BLOB,                -- the identity provider's, sealed
+    checked_at INTEGER NOT NULL,
+    client TEXT NOT NULL,              -- one of `model::agents::Rules::clients`
+    folders TEXT,                      -- a JSON array of ids, or null for no limit
+    access BLOB NOT NULL UNIQUE,       -- SHA-256 of the token it reads with
+    access_until INTEGER NOT NULL,
+    renew BLOB NOT NULL UNIQUE,        -- and of the one it gets the next two with
+    spent BLOB,                        -- the one before that
+    spent_at INTEGER,
+    unused INTEGER NOT NULL            -- whether neither was used yet
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS agents_by_spent ON agents(spent) WHERE spent IS NOT NULL;
+CREATE INDEX IF NOT EXISTS agents_by_user ON agents(user);
+";
+
 /// All that a search by name reads, see `model::search`. Like the pictures, it
 /// needs no version of its own.
 const NAMES: &str = "
@@ -507,6 +536,7 @@ impl Db {
                 connection.execute_batch(LINKS)?;
                 connection.execute_batch(SCIM)?;
                 connection.execute_batch(OPENED)?;
+                connection.execute_batch(AGENTS)?;
                 connection.execute_batch(NAMES)?;
                 let tx = connection.transaction()?;
                 for column in AUDIT_COLUMNS {
@@ -596,10 +626,12 @@ pub fn restored(db: &Connection) -> rusqlite::Result<()> {
     db.execute("INSERT OR REPLACE INTO restores VALUES (?1, ?2)", (seq(db)?, &epoch))?;
     let entries = "INSERT OR REPLACE INTO audit_branches SELECT coalesce(max(id), 0), ?1 FROM audit";
     db.execute(entries, [epoch])?;
-    db.execute("DELETE FROM meta WHERE key = ?1", [crate::model::links::RULES])?;
+    for rules in [crate::model::links::RULES, crate::model::agents::RULES] {
+        db.execute("DELETE FROM meta WHERE key = ?1", [rules])?;
+    }
     db.execute("INSERT OR REPLACE INTO before_restore SELECT token, ?1 FROM sessions WHERE kind = 'device'", [now()])?;
     db.execute("INSERT OR REPLACE INTO refused SELECT id, ?1, 'restored' FROM users", [now()])?;
-    db.execute_batch("DELETE FROM sessions; DELETE FROM audit_keys; DELETE FROM caches; DELETE FROM scim;")?;
+    db.execute_batch("DELETE FROM sessions; DELETE FROM agents; DELETE FROM audit_keys; DELETE FROM caches; DELETE FROM scim;")?;
     db.execute("DELETE FROM views", ()).map(drop)
 }
 

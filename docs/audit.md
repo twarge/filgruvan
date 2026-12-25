@@ -92,7 +92,7 @@ type, is an error: otherwise an auditor would take what comes back for all there
 |---|---|
 | `id` | Never given to another entry, also not after a backup was restored |
 | `actor` | `user`, `program` with a key or Pocket ID over SCIM, `server` by itself or on a command at its machine, or `unknown` for someone who isn't signed in |
-| `from` | `via` is `web`, `device`, `key`, `scim`, `command`, or `link` for someone with a [public link](public-links.md). `session` is the one in the list of devices and opens nothing. `request` is the same for all that one request did |
+| `from` | `via` is `web`, `device`, `agent` for [an agent](agents.md) that reads for them, `key`, `scim`, `command`, or `link` for someone with a [public link](public-links.md). `session` is the one in the list of devices and opens nothing. `request` is the same for all that one request did |
 | `item` | As it was called and where it was right after the change. For deletions, right before |
 | `participants` | Those it was done to: `user`, `group` for one from Pocket ID, `local` for one made here |
 | `details` | Depends on the type. `was` is what it was before |
@@ -131,11 +131,12 @@ instead, from the time of the last entry you have, and note that some may be mis
 |---|---|---|---|
 | `sign_in` | `sign_ins` | Someone signed in, with a browser or a device | |
 | `open_administration` | `sign_ins` | An administrator or auditor showed their passkey and may administer for ten minutes, or do the one thing it `confirms` | `until`, `confirms` |
+| `connect_agent` | `sign_ins` | Someone let [an agent](agents.md) read for them | `agent`, `folders` if they picked some |
 | `sign_out` | `sign_ins` | Someone signed out | `session`, `client`, `via` |
 | `sign_in_refused` | `sign_ins` | Pocket ID knows them, but they are in no group that may use the server | `who` |
-| `sign_in_failed` | `sign_ins` | A sign-in didn't come to its end. The reason says how far it got | |
-| `end_session` | `sign_ins` | Someone signed out a device or browser from the list, or an administrator removed its owner | `session`, `client`, `via` |
-| `session_ended` | `sign_ins` | The server ended it: `expired`, `signed_out_of_provider`, `refused_by_provider`, `not_in_group`, `provider_answered_for_someone_else` | `session`, `client`, `via` |
+| `sign_in_failed` | `sign_ins` | A sign-in didn't come to its end. The reason says how far it got. For an agent also `unknown_token` and `code_of_another_agent` | |
+| `end_session` | `sign_ins` | Someone signed out a device, browser or agent from the list, or an administrator removed its owner, or took the agent off their list (`agent_removed`) | `session`, `client`, `via` |
+| `session_ended` | `sign_ins` | The server ended it: `expired`, `signed_out_of_provider`, `refused_by_provider`, `not_in_group`, `provider_answered_for_someone_else`, or `token_used_twice` for an agent | `session`, `client`, `via` |
 | `access_refused` | `access` | A request without a valid sign-in (`no_credential`, `not_signed_in`), for something the person may not do, or not without showing their passkey first (`forbidden`), or not see (`not_visible`), or a forged sign-out from the provider (`bad_logout_token`) | `asked` |
 | `upload` | `files` | A new file or package | `version`, `size` |
 | `save` | `files` | New contents | `version`, `size` |
@@ -148,8 +149,9 @@ instead, from the time of the last entry you have, and note that some may be mis
 | `move` | `files` | Another folder | `was_in`, `now_in`, `path_was`, and `other_access` if other people can see it there |
 | `change_details` | `files` | Dates, tags or whether it is a program | `changed` |
 | `add_picture` | `files` | A small picture for a file that had none | |
-| `download` | `files` | Someone was given the contents | `size`, `version`, `part`, `through` |
+| `download` | `files` | Someone was given the contents, or an agent the text of it, with `part` as `text` | `size`, `version`, `part`, `through` |
 | `preview` | `files` | The same, to show in the browser | `size`, `version`, `part` |
+| `agent_search` | `files` | An agent searched | `found` (how many), `shown` (the files it was shown a line of), and `words` if administrators want them |
 | `trash` | `files` | Into the trash | `items`, `at_once` if a device said to delete it |
 | `restore` | `files` | Out of the trash | |
 | `delete` | `files` | Deleted for good, by someone or because of `trash_days` | `items` |
@@ -188,6 +190,7 @@ instead, from the time of the last entry you have, and note that some may be mis
 | `change_cache` | `server` | The cache has another address, certificate or office | `cache`, `address`, `offices` |
 | `remove_cache` | `server` | It may not get files any more | `cache` |
 | `set_public_links` | `server` | An administrator switched public links on or off, or set what they need | `was`, `now` |
+| `set_agents` | `server` | An administrator switched [agents](agents.md) on or off, or set which there are and what they may read | `was`, `now` |
 | `change_settings` | `server` | The server started with other settings than the last time | Each with `was` and `now` |
 | `server_start` | `server` | The server started | `version`, `fips`, `settings` |
 | `server_stop` | `server` | It was stopped. Without this before the next start, it crashed or lost power | |
@@ -212,6 +215,10 @@ forgotten. Any of them can also lead to `access_refused`.
 | `/auth/device/token` | `sign_in` for a device, `sign_in_failed` |
 | `/auth/logout` | `sign_out` |
 | `/auth/backchannel-logout` | `session_ended` |
+| `/oauth/authorize`, `/oauth/consent`, `/oauth/consent/folders/{id}`, `/connect` | What they lead to |
+| `/oauth/token` | `connect_agent`, `sign_in_failed`, `session_ended` if a token or code turns up twice. New tokens each hour aren't |
+| `/mcp` | `download` once an hour for each agent and file, `agent_search`. Looking into folders isn't |
+| `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, `/.well-known/{*unknown}` | Not |
 | `/api/sessions/{id}` | `end_session` |
 | `/api/items/{id}` | Changes: `rename`, `move`, `trash`, `restore`, `delete`, `change_details`, `change_link`. Looking isn't |
 | `/api/items/{id}/content`, `/api/items/{id}/blocks`, `/api/items/{id}/nearby`, `/api/items/{id}/manifest`, `/api/items/{id}/parts/{object}`, `/api/items/{id}/fork` | `download`, `preview` |
@@ -246,6 +253,7 @@ forgotten. Any of them can also lead to `access_refused`.
 | `/api/caches/here` | `change_cache`. That a cache is still there isn't |
 | `/cache/{code}`, `/cache/{code}/program` | Not |
 | `/api/admin/public-links`, `/api/admin/public-links/{id}`, `/api/admin/public-links/rules` | `end_public_link`, `set_public_links`. Looking isn't |
+| `/api/admin/agents`, `/api/admin/agents/clients` | `set_agents`, `end_session`. Looking isn't |
 | `/api/admin/overview`, `/api/admin/users`, `/api/admin/shares`, `/api/admin/sessions` | Looking isn't |
 | `/api/audit/events`, `/api/audit/types` | `read_log` |
 | `/api/audit/keys`, `/api/audit/keys/{id}` | `create_key`, `delete_key` |
@@ -256,7 +264,7 @@ change nothing that is in the log.
 
 ### What isn't recorded
 
-- What people search for, the folders they look into, and a device asking what is
+- What people search for, the folders they or their agents look into, and a device asking what is
   new. That would be most of the log, and tells little: contents are recorded when
   they are fetched.
 - Small pictures. They show with every list of files.
@@ -267,7 +275,8 @@ change nothing that is in the log.
   is recorded, though they get the same answer.
 - Successful automatic backups.
 
-No entry has contents of files, tokens, cookies, keys, search words or whole addresses.
+No entry has contents of files, tokens, cookies, keys, what people search for or whole
+addresses. What agents search for is only there if an administrator chose so.
 Names are in it: of people, devices, items and folders, and email addresses.
 
 ## What can be relied on

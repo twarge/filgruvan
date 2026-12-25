@@ -6,6 +6,7 @@
 //! if Pocket ID no longer authorises the user. There is no password fallback.
 
 mod administration;
+pub mod agents;
 
 pub use administration::{SPOKEN_FOR, confirm, forget_old, vouched};
 
@@ -24,7 +25,7 @@ use axum::{
     extract::{FromRequestParts, OptionalFromRequestParts, Query, State},
     http::{HeaderMap, Method, StatusCode, header, request::Parts},
     response::{IntoResponse, Redirect, Response},
-    routing::{get, post},
+    routing::{any, get, post},
 };
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD as B64, prelude::BASE64_STANDARD};
 use rusqlite::{Connection, OptionalExtension};
@@ -60,6 +61,15 @@ pub fn routes() -> Router<App> {
         .route("/auth/admin", get(administration::open))
         .route("/auth/logout", post(logout))
         .route("/auth/backchannel-logout", post(backchannel_logout))
+        .route("/.well-known/oauth-protected-resource", get(agents::resource))
+        .route("/.well-known/oauth-protected-resource/mcp", get(agents::resource))
+        .route("/.well-known/oauth-authorization-server", get(agents::server))
+        .route("/.well-known/{*unknown}", any(async || Error::NotFound))
+        .route("/oauth/authorize", get(agents::authorize))
+        .route("/oauth/consent", get(agents::asked).post(agents::allow).delete(agents::decline))
+        .route("/oauth/consent/folders/{id}", get(agents::folders))
+        .route("/oauth/token", post(agents::token))
+        .route("/connect", get(agents::page))
 }
 
 // MARK: - The provider
@@ -71,6 +81,7 @@ pub struct Provider {
     known: Mutex<Option<(i64, Arc<Known>)>>,
     flows: Mutex<HashMap<String, (i64, Flow)>>,
     codes: Mutex<HashMap<[u8; 32], (i64, Pending)>>,
+    agents: agents::Waiting,
 }
 
 struct Known {
@@ -115,6 +126,8 @@ enum Purpose {
     Device { name: String, challenge: String, state: String, show: bool },
     /// Someone signed in, who opens administration in their browser.
     Administer(administration::Opening),
+    /// An agent that is to read for them.
+    Agent(agents::Asked),
 }
 
 /// A Mac's sign-in, done but not yet collected by the app.
@@ -125,6 +138,7 @@ struct Pending {
     user: User,
 }
 
+#[derive(Clone)]
 struct Grant {
     refresh_token: Option<String>,
     provider_session: Option<String>,
@@ -206,6 +220,7 @@ impl Provider {
             known: Mutex::default(),
             flows: Mutex::default(),
             codes: Mutex::default(),
+            agents: Default::default(),
         })
     }
 
@@ -247,7 +262,7 @@ impl Provider {
         let known = self.known(HOUR).await?;
         let (state, nonce, verifier) = (new_secret(), new_secret(), new_secret());
         let mut scope = "openid profile email groups".to_owned();
-        if matches!(purpose, Purpose::Device { .. }) {
+        if matches!(purpose, Purpose::Device { .. } | Purpose::Agent(_)) {
             // A Mac stays signed in after the browser signs out of Pocket ID.
             scope += " offline_access";
         }
@@ -513,8 +528,10 @@ async fn finish(
         return Err(Error::SignedOut);
     }
     let flow = recall(&app.provider.flows, &state).ok_or(Error::SignedOut)?;
-    if let Purpose::Administer(opening) = &flow.purpose {
-        *back = Some(opening.return_to.clone());
+    match &flow.purpose {
+        Purpose::Administer(opening) => *back = Some(opening.return_to.clone()),
+        Purpose::Agent(_) => *back = Some("/connect".into()),
+        _ => {}
     }
     *stage = "refused_by_provider";
     if let Some(error) = q.error {
@@ -574,6 +591,7 @@ async fn finish(
             administration::opened(app, opening, user, from, client.browser(headers)).await?;
             Ok(([(header::SET_COOKIE, clear)], Redirect::to(&return_to)).into_response())
         }
+        Purpose::Agent(asked) => Ok(agents::ask(app, asked, user, grant, address, clear)),
         Purpose::Device { name, challenge, show: true, .. } => {
             let code = short_code();
             let page = code_page(&name, &code);
@@ -676,19 +694,23 @@ async fn create_session(
     Ok(secret)
 }
 
-/// Ends the sessions that `which` names, with a line in the audit log for each.
+/// Ends the sessions and agents that `which` names, with a line in the audit
+/// log for each.
 pub fn end_sessions(
-    db: &Connection, by: &By, event: Event, why: Option<&str>, which: &str, values: impl rusqlite::Params,
+    db: &Connection, by: &By, event: Event, why: Option<&str>, which: &str, values: impl rusqlite::Params + Clone,
 ) -> Result<Vec<String>> {
-    let query = format!(
-        "DELETE FROM sessions WHERE {which}
-         RETURNING id, kind, name, user, (SELECT name FROM users WHERE id = user)"
-    );
-    let mut query = db.prepare_cached(&query)?;
-    let ended = query.query_map(values, |r| {
-        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, Option<String>>(4)?.unwrap_or_default()))
-    })?;
-    let ended: Vec<(String, String, String, String, String)> = ended.collect::<rusqlite::Result<_>>()?;
+    let mut ended: Vec<(String, String, String, String, String)> = vec![];
+    for table in ["sessions", "agents"] {
+        let query = format!(
+            "DELETE FROM {table} WHERE {which}
+             RETURNING id, kind, name, user, (SELECT name FROM users WHERE id = user)"
+        );
+        let mut query = db.prepare_cached(&query)?;
+        let rows = query.query_map(values.clone(), |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, Option<String>>(4)?.unwrap_or_default()))
+        })?;
+        ended.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
+    }
     let mut names = vec![];
     for (id, kind, name, user, user_name) in ended {
         let entry = Entry::new(event, by).about("user", &user, &user_name).saying(&name);
@@ -770,8 +792,9 @@ async fn backchannel_logout(State(app): State<App>, client: Client, Form(form): 
                 administration::refuse(tx, "signed_out_of_provider", "subject = ?1", [&token.sub])?;
             }
             let mut devices = tx.prepare(
-                "SELECT s.id FROM sessions s JOIN users u ON u.id = s.user
-                 WHERE s.kind = 'device' AND (s.provider_session = ?1 OR u.subject = ?2)",
+                "SELECT s.id FROM (SELECT id, user, provider_session FROM sessions WHERE kind = 'device'
+                     UNION ALL SELECT id, user, provider_session FROM agents) s JOIN users u ON u.id = s.user
+                 WHERE s.provider_session = ?1 OR u.subject = ?2",
             )?;
             let ids = devices.query_map((&token.sid, &token.sub), |r| r.get(0))?;
             Ok(ids.collect::<rusqlite::Result<Vec<String>>>()?)
@@ -794,7 +817,10 @@ async fn backchannel_logout(State(app): State<App>, client: Client, Form(form): 
 
 pub async fn recheck_due(app: &App) {
     let due = app.db.run(|tx| {
-        let mut due = tx.prepare("SELECT id FROM sessions WHERE refresh_token IS NOT NULL AND checked_at < ?1")?;
+        let mut due = tx.prepare(
+            "SELECT id FROM sessions WHERE refresh_token IS NOT NULL AND checked_at < ?1
+             UNION ALL SELECT id FROM agents WHERE refresh_token IS NOT NULL AND checked_at < ?1",
+        )?;
         let ids = due.query_map([now() - RECHECK], |r| r.get(0))?;
         Ok(ids.collect::<rusqlite::Result<Vec<String>>>()?)
     });
@@ -818,7 +844,8 @@ pub fn recheck_people(app: &App, subjects: Vec<String>) {
     tokio::spawn(async move {
         let devices = app.db.run(move |tx| {
             let mut query = tx.prepare(
-                "SELECT s.id FROM sessions s JOIN users u ON u.id = s.user
+                "SELECT s.id FROM (SELECT id, user, refresh_token FROM sessions UNION ALL SELECT id, user, refresh_token FROM agents) s
+                     JOIN users u ON u.id = s.user
                  WHERE s.refresh_token IS NOT NULL AND u.subject IN (SELECT value FROM json_each(?1))",
             )?;
             let ids = query.query_map([json!(subjects).to_string()], |r| r.get(0))?;
@@ -848,7 +875,10 @@ async fn recheck(app: &App, session: &str) {
 async fn try_recheck(app: &App, session: &str) -> Result<()> {
     let id = session.to_owned();
     let row = app.db.run(move |tx| {
-        let query = "SELECT s.refresh_token, u.subject, u.id, s.kind = 'device' FROM sessions s JOIN users u ON u.id = s.user WHERE s.id = ?1";
+        // An agent's grant is as lasting as a device's, and says as much when it ends.
+        let query = "SELECT s.refresh_token, u.subject, u.id, s.kind <> 'web'
+             FROM (SELECT id, user, kind, refresh_token FROM sessions UNION ALL SELECT id, user, kind, refresh_token FROM agents) s
+                 JOIN users u ON u.id = s.user WHERE s.id = ?1";
         Ok(tx.query_row(query, [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?)
     });
     let Some((Some(sealed), subject, user, is_device)): Option<(Option<Vec<u8>>, String, String, bool)> = row.await? else {
@@ -884,7 +914,14 @@ async fn try_recheck(app: &App, session: &str) -> Result<()> {
     // The old token is spent: keep the new one before anything can go wrong.
     if let Some(new) = &tokens.refresh_token {
         let (id, sealed) = (session.to_owned(), app.token_key.seal(session.as_bytes(), new.as_bytes()));
-        app.db.run(move |tx| Ok(tx.execute("UPDATE sessions SET refresh_token = ?2 WHERE id = ?1", (id, sealed))?)).await?;
+        app.db
+            .run(move |tx| {
+                for table in ["sessions", "agents"] {
+                    tx.execute(&format!("UPDATE {table} SET refresh_token = ?2 WHERE id = ?1"), (&id, &sealed))?;
+                }
+                Ok(())
+            })
+            .await?;
     }
     let known = app.provider.known(HOUR).await?;
     let claims: Claims = get_json(&known.metadata.userinfo_endpoint, Some(&tokens.access_token)).await?;
@@ -898,7 +935,9 @@ async fn try_recheck(app: &App, session: &str) -> Result<()> {
     app.db
         .run(move |tx| {
             save_user(tx, claims, is_admin, None)?;
-            tx.execute("UPDATE sessions SET checked_at = ?2 WHERE id = ?1", (id, now()))?;
+            for table in ["sessions", "agents"] {
+                tx.execute(&format!("UPDATE {table} SET checked_at = ?2 WHERE id = ?1"), (&id, now()))?;
+            }
             Ok(())
         })
         .await

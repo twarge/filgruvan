@@ -6,6 +6,7 @@ import { past } from "./past.js";
 import { hush, search, settle } from "./search.js";
 import * as admin from "./admin.js";
 import * as links from "./links.js";
+import * as agents from "./agents.js";
 
 export const state = { me: null, spaces: [] };
 
@@ -23,6 +24,7 @@ const PAGES = [
   [/^\/admin\/spaces$/, admin.spaces, true],
   [/^\/admin\/shares$/, admin.shares, true],
   [/^\/admin\/links$/, links.manage, true],
+  [/^\/admin\/agents$/, agents.manage, true],
   [/^\/admin\/groups$/, admin.groups, true],
   [/^\/admin\/devices$/, admin.devices, true],
   [/^\/admin\/caches$/, admin.caches, true],
@@ -92,7 +94,7 @@ function show(title, body, held = document.activeElement) {
     me.reads_audit && h("div", { className: "label" }, "Manage"),
     me.user.is_admin && [
       link("/admin", "gauge", "Overview"), link("/admin/people", "person", "People"), link("/admin/groups", "people", "Groups"),
-      link("/admin/spaces", "folder", "Shared spaces"), link("/admin/shares", "share", "Shared folders"), link("/admin/links", "globe", "Public links"), link("/admin/devices", "mac", "Signed-in devices"),
+      link("/admin/spaces", "folder", "Shared spaces"), link("/admin/shares", "share", "Shared folders"), link("/admin/links", "globe", "Public links"), link("/admin/agents", "agent", "Agents"), link("/admin/devices", "mac", "Signed-in devices"),
       link("/admin/caches", "cache", "Caches"),
     ],
     me.reads_audit && link("/admin/activity", "clock", "Activity"),

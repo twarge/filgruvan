@@ -27,6 +27,7 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 
+pub mod agents;
 pub mod history;
 pub mod keeping;
 pub mod links;

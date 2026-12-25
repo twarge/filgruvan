@@ -54,6 +54,21 @@ later, but not change it.
 [How public links work](public-links.md) has the details, and what
 visitors can't see.
 
+## Agents
+
+Claude and other agents can search and read files here for you, over MCP. They
+can't change, share or delete anything.
+
+- **They are off at first.** An administrator switches them on under *Agents*,
+  and chooses which agents there are and which shared spaces they may read.
+- **You pick the folders** when you connect one, or everything you can see. Add
+  `https://<server>/mcp` in the agent, and sign in with Pocket ID.
+- **What it reads leaves the server**, and goes to the company that runs the
+  agent.
+- **To end it**, open *Your devices*. It also ends after 30 days without use.
+
+[How agents work](agents.md) has the details, and what they can't see.
+
 ## Keeping folders downloaded
 
 Right-click a folder or file in Finder and choose *Keep Downloaded*. It gets a

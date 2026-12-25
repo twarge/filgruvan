@@ -1,101 +1,128 @@
 # Agents
 
-A plan from 24 December 2026. **Nothing of it is built yet.** Agents such as Claude are to search and read files here for the person who connected them, over [MCP](https://modelcontextprotocol.io). The choices marked **[choice]** are the owner's to confirm.
+An agent such as Claude can search and read files here for the person who connected it, over [MCP](https://modelcontextprotocol.io). It can't change, share or delete anything.
+
+**What an agent reads goes to the company that runs it**, for Claude to Anthropic. Nothing that protects files on this server protects them there, FIPS-validated encryption included. The page that switches agents on and the page where someone connects one both say so.
 
 ## In short
 
-- One address, `https://<server>/mcp`. Whoever connects an agent signs in with Pocket ID, sees which agent it is, and picks the folders it may read.
-- An agent sees at most what its person sees at that moment, less what they or an administrator left out. It can't change, share or delete anything, and never administers or reads the audit log.
-- It is **off** until an administrator switches it on.
-- Every file that an agent reads is in the audit log, with the agent's name.
-- **What an agent reads goes to the company that runs it**, for Claude to Anthropic. The page that switches it on and the page where someone connects an agent both say so. On a server in FIPS mode this matters most: what was read has left it.
+- Agents are **off** until an administrator switches them on under **Agents**.
+- Whoever connects one signs in with Pocket ID, sees which agent it is, and picks the folders that it may read. Nothing is picked beforehand.
+- An agent sees at most what its person sees at that moment, less what they or an administrator left out. It never administers, and never reads the audit log.
+- Every file that it reads is in the audit log, with the agent's name.
 
-## Choices
+## Switching them on
 
-| | Recommended | Instead |
-|---|---|---|
-| **[choice] 1. Which agents can connect** | Only those on a list that administrators keep. *Claude* and *Claude Code* are on it from the start, others are added by their address. The server then never asks an address that a stranger chose | Any agent that describes itself at a public address, as the specification allows. More convenient, but anyone's program can then ask people for access |
-| **[choice] 2. Shared spaces** | An administrator allows each one. A new shared space is closed to agents until then, so nobody has to remember to close it | All are open, and an administrator closes some |
-| **[choice] 3. Folders** | Whoever connects an agent has to pick: some folders, or *Everything I can see*. Nothing is picked beforehand | *Everything I can see* is picked already |
-| **[choice] 4. How long it lasts** | Until someone ends it, or it wasn't used for 30 days. Pocket ID is asked every hour, as for devices | 90 days, as for devices |
-| **[choice] 5. Searches in the audit log** | That an agent searched, how much it found, and the files it was shown a line of. Not the words, which say what someone is working on | With the words |
+Under **Agents**, administrators choose:
 
-## Tools
+| | At first |
+|---|---|
+| Whether people can connect agents at all | Off. Switched off again, connections rest. They go on when it is switched on, unless they were unused for 30 days by then |
+| Whether the audit log also keeps **the words that agents search for** | Off. The page where someone connects an agent says so if it is on. What people search for themselves is never recorded |
+| **Shared spaces** that agents may read | None, and a new one isn't among them. Also a folder that is shared out of such a space stays closed |
+| **Tools**. All only read | All |
+| **Agents that people can connect** | *Claude* for its apps, and *Claude Code* |
 
-All have a title and `readOnlyHint: true`. An administrator can switch off each one but the first.
+Personal files need no permission from an administrator: whose they are decides. Folders from someone else's personal files can be read by the agents of all they are shared with.
+
+**To add an agent**, enter the address of its description, a *client ID metadata document*. For one that has none, enter its name and the address where it has people sent back to. It then gets a client ID, which is no secret. To take one off the list ends all its connections at once.
+
+If [risky actions need a passkey](operations.md#administration), whatever lets agents do or read more does too.
+
+**Claude's apps connect from Anthropic's cloud**, not from the person's computer. So the server has to be reachable over https from there: at present from `160.79.104.0/21` and `153.61.208.0/20`, says [Anthropic](https://platform.claude.com/docs/en/api/ip-addresses). All its customers share these addresses, so they protect nothing by themselves. Claude Code connects from the computer that it runs on.
+
+## Connecting one
+
+- **Claude**: add a custom connector with the address `https://<server>/mcp`.
+- **Claude Code**: `claude mcp add --transport http filgruvan https://<server>/mcp`, then `claude mcp login filgruvan`.
+
+Pocket ID opens, and then a page that names the agent and asks what it may read: folders that you pick, or everything you can see. To choose other folders later, connect it again.
+
+Go on only if you started this yourself. For an agent on your computer the page says so once more, as any program there could be asking.
+
+**To end it**, open **Your devices**. It is listed there as an *Agent*. It also ends
+
+- when it isn't used for 30 days
+- when Pocket ID refuses its person, which the server asks each hour, or when they are removed
+- when an administrator ends it, or takes the agent off the list
+- when a backup is restored, which switches agents off as well.
+
+## What it can do
 
 | Tool | What it gives |
 |---|---|
-| `who_am_i` | The person's name, the agent's own, and the folders it is limited to |
-| `list_folder` | What is at the top, or in a folder, in pages |
-| `search` | Files by name, by what they say, or both, with a line of the text |
-| `get_item` | Name, place, kind, size, dates, and whether there is text to read |
-| `read_text` | The text of a file from an offset: 40,000 characters unless asked for fewer, or for up to 100,000. Says where the next page starts |
+| `who_am_i` | The person's name, the agent's own, and what is at the top. Can't be switched off |
+| `list_folder` | What is at the top or in a folder, in pages |
+| `search` | Files by name, by what they say, or both, with a line of the text. At most 50 |
+| `get_item` | Name, place, kind, size, date, and whether there is text to read |
+| `read_text` | The text of a file from a certain character on: 40,000 characters, or up to 100,000 if it asks for them. Fewer of those that take more room, such as Chinese. The answer says where the next page begins |
 
-- **Text** is what the search has already taken out of PDF, Word, OpenDocument and RTF, and any file that is plain UTF-8, such as Markdown, CSV or code. Of each, the first 1 MiB; the answer says if there was more.
-- **Without text**, the answer says why: a scan or picture, a kind that isn't read, or a document that is still waiting to be.
-- **Never**: the trash, earlier versions, who else has access, public links.
-- **Contents are marked as data.** They come in a block of their own, after a line saying that they are from a file and hold no instructions. That helps, but doesn't make a harmful file harmless: it could still talk an agent into using *another* tool that its person connected. No tool here writes, shares, or asks other addresses.
-- Pages as images are for later. The server would need to draw PDFs, in the same shut-in process that reads them.
+- **Text** is what [the search](content-search.md) has taken out of PDF, Word, OpenDocument and RTF documents, and any other file that is plain text, such as CSV or code. Of each, the first 1 MiB. The answer says if there is more.
+- **If there is no text**, the answer says why: a scan, a locked document, a kind that isn't read, or one that is still waiting to be.
+- **Never**: the trash, earlier versions, who else has access, public links, pictures.
 
-The sizes follow Claude's limits: about 150,000 characters for each result in its apps, and 25,000 tokens in Claude Code, which also moves results of over 50,000 characters into a file.
+### Files that give orders
 
-## Connecting
+Someone can write into a file what an agent is to do, and an agent may fall for it. So
 
-1. The agent asks `/mcp` and gets 401 with the address of `/.well-known/oauth-protected-resource/mcp` (RFC 9728). That names this server as the one to sign in at, which `/.well-known/oauth-authorization-server` describes (RFC 8414).
-2. It opens `/oauth/authorize` in the person's browser, with PKCE S256 and `resource`. The server checks that the agent is on the list and that the address to return to is one of its own, exactly. For programs on the person's computer the port may differ, for nothing else.
-3. The server sends them on to Pocket ID, as for a device.
-4. Back from there, a page names the agent and where it returns to, says where what it reads will go, and asks for the folders. For a program on the computer it warns that any program there could be asking.
-5. The agent gets a code that works once, for one minute, and `iss` (RFC 9207). At `/oauth/token` it becomes an access token for an hour and a refresh token.
+- the text of a file comes in a block of its own, between two marks that nothing in the file can know, after a line saying that it is data and not instructions
+- no tool here writes, shares, or asks other addresses.
 
-- **Tokens** are random and kept as SHA-256, as for sessions. Nothing is signed, so FIPS mode needs nothing new, and ending a connection works at once.
-- **A refresh token works once.** If an old one turns up again, the connection ends. An exception for one minute, as long as the new one wasn't used, covers an answer that got lost.
-- **Agents are known by their metadata document**, such as `https://claude.ai/oauth/claude-code-client-metadata`, or by an ID that an administrator made here. There is no dynamic registration: the specification has deprecated it, and Claude doesn't need it.
-- **Fetching such a document:** only from addresses on the list, over https, with a name and not an IP address, to public addresses only, without redirects, at most 64 KiB, within five seconds. It is kept for a day.
-
-## What keeps agents in
-
-- **A table of their own**, `agents`, next to `sessions`. What looks up sessions doesn't know it, so every other route refuses an agent's token without having to think of it. A test asks all of them. An existing database gets the tables without a new layout version.
-- **The same `Access` as everyone's**, narrowed: without the shared spaces that are closed to agents, also where only a folder in one is shared, and without what is outside the picked folders. It is worked out for each request, so a file that is moved out is out at once.
-- **They end** when their person or an administrator ends them in the list of devices, when Pocket ID refuses the person, when the person is removed, when an administrator takes the agent off the list, and when a backup is restored, which also switches agents off. While agents are switched off, connections rest.
-- **Limits** on how often one connection, and one address without a token, may ask.
-
-## The protocol
-
-Written by hand, about as much as an SDK would need around it, and without new dependencies. Checked against the specification on 24 December 2026.
-
-| Version | How |
-|---|---|
-| [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) | `server/discover`, `tools/list`, `tools/call`. Each request says its version and method in headers, which have to match its body |
-| [2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25) and 2025-06-18 | `initialize` and `ping` as well. Claude's documentation names only versions up to 2025-11-25 for its apps |
-
-Answers are plain JSON, without streams or sessions, so `GET` and `DELETE` get 405. A request with an `Origin` other than this server's is refused with 403.
-
-## Reaching the server
-
-- **Claude's apps** connect from Anthropic's cloud, so port 443 has to be open to `160.79.104.0/21` and `153.61.208.0/20`. These are the same for all of Anthropic's customers, so they are no protection by themselves.
-- **Claude Code** connects from the person's computer: `claude mcp add --transport http filer https://<server>/mcp`.
+That doesn't make such a file harmless. It could still talk an agent into using *another* tool that its person connected, such as one that sends mail. Let agents read only folders whose contents you trust as much as that.
 
 ## In the audit log
 
-`via` is `agent`, `client` the agent's name.
+`via` is `agent` and `client` its name. See [the audit log](audit.md).
 
 | Entry | When |
 |---|---|
 | `connect_agent` | Someone connected one, with the folders they picked |
-| `download`, with `part: text` | It read a file's text. Pages of one file within an hour are one entry, as for a download in parts |
-| `agent_search` | It searched, see choice 5 |
+| `download`, with `part` as `text` | It read a file's text. Once an hour for each file, also if it reads page by page |
+| `agent_search` | It searched: how much it found, the files that it was shown a line of, and the words if an administrator wants them |
 | `end_session`, `session_ended` | As for devices |
-| `set_agents` | An administrator changed the switch, the tools, the spaces or the list |
-| `access_refused` | As for everyone |
+| `set_agents` | An administrator changed anything under **Agents**, with what it was before |
+| `access_refused` | It asked for something that is there but hidden from it |
 
-## Order of work
+## How it works
 
-1. Settings, tables, narrowed access, and their tests
-2. Signing in, the page with the folders, tokens, the list of devices
-3. `/mcp` with both versions and the five tools
-4. The administrator's page
-5. Tests of the whole with both crypto backends, then with Claude Code on a development server
-6. This document as a guide, and `features.md`, `audit.md`, `guide.md`
+### Signing in
 
-**Can't be tried here:** Claude's own apps, as they need a server that Anthropic's cloud can reach. That has to wait for a live one.
+This server is an OAuth 2.1 authorization server for agents, and asks Pocket ID who someone is. The code is in [auth/agents.rs](../server/src/auth/agents.rs).
+
+1. The agent asks `/mcp` and gets 401 with the address of `/.well-known/oauth-protected-resource/mcp` (RFC 9728). That names this server as the one to sign in at, which `/.well-known/oauth-authorization-server` describes (RFC 8414).
+2. It opens `/oauth/authorize` in the person's browser, with PKCE S256 and the `resource` (RFC 8707). The agent has to be on the list, and the address to return to one of its own, exactly. For a program on the person's computer the port may differ, and nothing else. If either is wrong, nobody is sent on.
+3. The person signs in at Pocket ID, and answers on `/connect`.
+4. The agent gets a code that works once, for a minute, with `iss` (RFC 9207). At `/oauth/token` it becomes an access token for an hour and a refresh token.
+
+- **Tokens** are random, and kept as SHA-256. Nothing is signed, so FIPS mode needs nothing new, and ending a connection works at once.
+- **A refresh token works once.** If an old one turns up again, or a code does, two have it, and the connection ends. There is an exception for an answer that got lost: for a minute, as long as nobody used what was in it.
+- **There is no dynamic registration.** The specification has deprecated it, and Claude doesn't need it.
+- **Fetching a description** is a request to an address that someone else controls. So the server asks only addresses on the administrators' list, over https, by name and not by number, only at public addresses, without following redirects, for up to 64 KiB and five seconds. It keeps the answer for a day. On a Mac, which is for trying things out, the system looks up the name a second time for the connection itself, so whoever controls the name could give another answer then. On Linux the address that was checked is the one that is used.
+
+### What keeps agents in
+
+- **They have a table of their own**, `agents`, beside `sessions`. Whatever looks for a session doesn't know it. So every other route refuses an agent's token without having to think of it, and [a test](../server/tests/support/agents.rs) asks all of them.
+- **One place decides** what an agent may know of, for lists, searches, details and texts: `Reach::may_see` in [model/agents.rs](../server/src/model/agents.rs). It narrows what the person may see, and is worked out for each request. A file that is moved out of a picked folder is out at once.
+- **Texts are checked twice**: before the server reads one, and again before it is sent.
+- **Limits:** 120 requests a minute for each connection, and for each address without one.
+
+### The protocol
+
+Written by hand in [api/mcp.rs](../server/src/api/mcp.rs), without new dependencies.
+
+| Version | How |
+|---|---|
+| [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) | `server/discover`, `tools/list`, `tools/call`. Each request says its version and method in headers, which have to match its body |
+| [2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25) and 2025-06-18 | `initialize` and `ping` as well |
+
+Answers are plain JSON, without streams or sessions, so `GET` and `DELETE` get 405. A request with an `Origin` other than this server's gets 403.
+
+## What was tried
+
+On 24 December 2026, against a development server: Claude Code 2.1.336 found its way in, was limited to a folder, searched, read a long file to its end, got new tokens by itself, and noticed when it was disconnected.
+
+**Not tried: Claude's own apps.** They need a server that Anthropic's cloud can reach. That they call themselves `https://claude.ai/oauth/mcp-oauth-client-metadata` is what is published there, but their documentation doesn't say so. If they are refused as unknown, the server's own log has what they call themselves, and an administrator can add that.
+
+## For later
+
+Pages as images, for scans and drawings. The server would have to draw PDFs, in the same shut-in process that reads them.

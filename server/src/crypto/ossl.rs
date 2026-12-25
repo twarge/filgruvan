@@ -250,6 +250,7 @@ pub async fn fetch_over(
             super::Over::Any => true,
             super::Over::V4 => address.is_ipv4(),
             super::Over::V6 => address.is_ipv6(),
+            super::Over::Public => super::is_public(address.ip()),
         };
         let addresses: Vec<_> = found.filter(is_wanted).collect();
         let stream = TcpStream::connect(&addresses[..]).await.map_err(|e| e.to_string())?;

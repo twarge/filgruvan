@@ -1,5 +1,7 @@
 //! The whole server, over real connections.
 
+#[path = "support/agents.rs"]
+mod agents;
 #[path = "support/idp.rs"]
 mod idp;
 #[path = "support/links.rs"]
@@ -222,7 +224,11 @@ impl World {
     /// Makes every session due for a check with the provider, and checks.
     async fn an_hour_later(&self) {
         let hour = 3_600_001;
-        self.app.db.run(move |tx| Ok(tx.execute("UPDATE sessions SET checked_at = checked_at - ?1", [hour])?)).await.unwrap();
+        let earlier = move |tx: &rusqlite::Transaction| {
+            tx.execute("UPDATE agents SET checked_at = checked_at - ?1", [hour])?;
+            Ok(tx.execute("UPDATE sessions SET checked_at = checked_at - ?1", [hour])?)
+        };
+        self.app.db.run(earlier).await.unwrap();
         auth::recheck_due(&self.app).await;
     }
 }
@@ -2364,6 +2370,7 @@ async fn only_a_browser_with_a_fresh_passkey_administers() {
     let all = routes(&[
         include_str!("../src/api/admin.rs"), include_str!("../src/api/caches.rs"), include_str!("../src/api/logo.rs"),
         include_str!("../src/api/scim.rs"), include_str!("../src/api/links.rs"), include_str!("../src/api/audit.rs"),
+        include_str!("../src/api/agents.rs"),
     ]);
     let all: Vec<_> = all.into_iter().filter(|route| route.starts_with("/api/admin/") || route.starts_with("/api/audit/")).collect();
     assert!(all.len() > 20);
@@ -2482,6 +2489,7 @@ async fn risky_actions_can_each_need_a_passkey() {
         ("POST", "/api/admin/caches".into(), json!({ "name": "Oslo" }), "add_cache".into()),
         ("POST", "/api/audit/keys".into(), json!({ "name": "Key" }), "create_key".into()),
         ("PUT", "/api/admin/public-links/rules".into(), rules(true, true, Some(7)), "set_public_links".into()),
+        ("PUT", "/api/admin/agents".into(), json!({ "on": true, "words": false, "without": [], "spaces": [] }), "set_agents".into()),
         ("DELETE", format!("/api/admin/spaces/{space}"), json!({}), format!("delete_space:{space}")),
         ("DELETE", format!("/api/admin/users/{bobs}"), json!({}), format!("delete_user:{bobs}")),
     ];
@@ -2499,7 +2507,11 @@ async fn risky_actions_can_each_need_a_passkey() {
         ask().await.ok();
         // It is used up. What is gone can't be asked for again.
         if *method != "DELETE" && action != "create_group" && !action.starts_with("change_group") {
-            let body = if action == "set_public_links" { rules(true, false, Some(7)) } else { body.clone() };
+            let body = match action.as_str() {
+                "set_public_links" => rules(true, false, Some(7)),
+                "set_agents" => json!({ "on": true, "words": false, "without": [], "spaces": [space] }),
+                _ => body.clone(),
+            };
             assert_eq!(ann.call(method, path, body).await.code(), "unconfirmed", "{action}");
         }
     }

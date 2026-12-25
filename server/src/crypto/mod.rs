@@ -220,6 +220,26 @@ pub enum Over {
     Any,
     V4,
     V6,
+    /// Only those that anyone on the internet could reach. For addresses that
+    /// someone else wrote down: no asking around in the server's own network.
+    Public,
+}
+
+/// Whether an address is one of the internet at large.
+pub fn is_public(ip: std::net::IpAddr) -> bool {
+    match ip.to_canonical() {
+        std::net::IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_multicast() || ip.is_documentation()
+                || a == 0 || a >= 240 || (a == 100 && (64..128).contains(&b)) || (a, b, c) == (192, 0, 0) || (a == 198 && (b & 0xfe) == 18))
+        }
+        std::net::IpAddr::V6(ip) => {
+            // What is given out for the internet, without the parts in it that
+            // are for documents or have an IPv4 address inside.
+            let [a, b, ..] = ip.segments();
+            a & 0xe000 == 0x2000 && a != 0x2002 && !(a == 0x2001 && (b < 0x200 || b == 0xdb8))
+        }
+    }
 }
 
 /// A request to another server.
@@ -242,6 +262,25 @@ mod tests {
     #[test]
     fn the_module_passes_its_known_answers() {
         self_test().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_public_address_is_not_one_of_our_own() {
+        for ip in ["127.0.0.1", "10.0.0.1", "172.16.9.9", "192.168.1.1", "169.254.169.254", "100.100.100.200", "0.0.0.0", "198.19.0.1", "192.0.0.8",
+            "255.255.255.255", "224.0.0.1", "::1", "::", "fe80::1", "fd00:ec2::254", "::ffff:10.0.0.1", "64:ff9b::a00:1", "2002:a00:1::", "2001:db8::1", "2001::1", "ff02::1"] {
+            assert!(!is_public(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["160.79.104.10", "8.8.8.8", "100.128.0.1", "2607:6bc0::10", "2a00:1450:4001::1", "::ffff:8.8.8.8"] {
+            assert!(is_public(ip.parse().unwrap()), "{ip}");
+        }
+        // Whatever it is called by, nothing gets connected to.
+        let own = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = own.local_addr().unwrap().port();
+        for host in ["localhost", "127.0.0.1", "[::ffff:127.0.0.1]"] {
+            let url = format!("http://{host}:{port}/");
+            assert!(fetch_over(Over::Public, "GET", &url, &[], vec![], std::time::Duration::from_secs(2)).await.is_err());
+        }
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(100), own.accept()).await.is_err());
     }
 
     #[tokio::test]
