@@ -76,7 +76,7 @@ A provider other than Pocket ID has to support `prompt=login` and say when someo
 
 **Public links.** They are off until you switch them on under **Public links**, where you can also demand a password or an end, and turn off any link. Visitors then reach the server without signing in, so it has to be reachable for them. Restoring a backup switches them off: look through the list before switching them on again, as links that were turned off since the backup are in it. Each also rests until its maker has signed in again. Behind a reverse proxy all visitors count as one. See [public links](public-links.md).
 
-**Agents.** Claude and others can read files for the people who connect them, once you switch that on under **Agents**. What they read leaves your server, so decide first what your agreements let you send to the company behind them. Shared spaces stay closed until you allow each one. Restoring a backup switches agents off and disconnects them all. See [agents](agents.md).
+**Agents.** Claude and others can read files for the people who connect them, once you switch that on under **Agents**. What they read leaves your server, so decide first what your agreements let you send to the company behind them. Shared spaces stay closed until you allow each one. Agents can download whole files unless you switch that off there. Restoring a backup switches agents off and disconnects them all. See [agents](agents.md).
 
 **Auditing.** Members of `audit_group`, if it is set, can read all activity without being administrators. Programs read it with a key. Have one on another machine store it, if whoever runs this server must not be able to change the record. See [the audit log](audit.md).
 

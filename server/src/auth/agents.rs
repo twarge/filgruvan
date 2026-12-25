@@ -14,7 +14,7 @@
 use super::*;
 use crate::{
     crypto::{Over, fetch_over, same},
-    model::agents::{Client as Known, Folders, MOST_FOLDERS, Reach, Rules, rules},
+    model::agents::{Client as Known, DOWNLOAD, Folders, MOST_FOLDERS, Reach, Rules, rules},
 };
 use std::{collections::BTreeSet, time::Duration};
 
@@ -349,17 +349,17 @@ pub(super) async fn asked(State(app): State<App>, headers: HeaderMap) -> Result<
     let Consent { asked, user, .. } = consent(&app, &headers)?;
     let to = Url::parse(&asked.redirect).unwrap();
     let person = json!({ "name": user.name, "email": user.email });
-    let (words, top) = app
+    let (words, downloads, top) = app
         .db
         .run(move |tx| {
             let (rules, reach) = all_of(tx, &user)?;
-            Ok((rules.words, as_choices(reach.top(tx)?)))
+            Ok((rules.words, rules.has_tool(DOWNLOAD), as_choices(reach.top(tx)?)))
         })
         .await?;
     let host = |url: &Url| url.host_str().map(str::to_owned);
     Ok(Json(json!({
         "agent": asked.name, "of": Url::parse(&asked.client).ok().as_ref().and_then(host), "returns_to": host(&to),
-        "is_local": is_this_computer(&to), "person": person, "words": words, "folders": top,
+        "is_local": is_this_computer(&to), "person": person, "words": words, "downloads": downloads, "folders": top,
     })))
 }
 

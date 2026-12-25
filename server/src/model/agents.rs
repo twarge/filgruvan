@@ -12,7 +12,8 @@ use serde_json::json;
 /// Where the rules are among the server's own notes.
 pub const RULES: &str = "agents";
 /// What each tool is called. Administrators can switch off all but the first.
-pub const TOOLS: &[&str] = &["who_am_i", "list_folder", "search", "get_item", "read_text"];
+pub const TOOLS: &[&str] = &["who_am_i", "list_folder", "search", "get_item", "read_text", DOWNLOAD];
+pub const DOWNLOAD: &str = "download_file";
 /// Folders that one agent can be limited to.
 pub const MOST_FOLDERS: usize = 100;
 /// How many a search looks at before it gives up on finding enough of them.
@@ -256,6 +257,12 @@ impl Reach {
     /// By what they say, as `texts::search`: on the connection of `Words`.
     pub fn saying(&self, db: &Connection, wanted: &Wanted, limit: usize) -> Result<(Vec<Found>, bool)> {
         self.first(db, limit, |most| texts::search(db, &self.access, wanted, most))
+    }
+
+    /// A file or package itself, as `model::contents` of its latest version.
+    pub fn contents(&self, db: &Connection, id: &str) -> Result<(Item, String, u64)> {
+        self.item(db, id)?;
+        contents(db, &self.access, id, None)
     }
 
     /// Where to read what a file says. What it returns is read afterwards, so

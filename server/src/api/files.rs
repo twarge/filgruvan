@@ -966,7 +966,7 @@ async fn manifest(
 }
 
 /// A whole package for a browser, which has no other way to take one.
-async fn zipped(app: App, item: &Item, manifest: String) -> Result<Response> {
+pub(super) async fn zipped(app: App, item: &Item, manifest: String) -> Result<Response> {
     let entries = read_manifest(&app, manifest).await?.entries;
     Ok(send_zip(app, &item.name, entries))
 }

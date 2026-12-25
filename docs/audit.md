@@ -149,7 +149,7 @@ instead, from the time of the last entry you have, and note that some may be mis
 | `move` | `files` | Another folder | `was_in`, `now_in`, `path_was`, and `other_access` if other people can see it there |
 | `change_details` | `files` | Dates, tags or whether it is a program | `changed` |
 | `add_picture` | `files` | A small picture for a file that had none | |
-| `download` | `files` | Someone was given the contents, or an agent the text of it, with `part` as `text` | `size`, `version`, `part`, `through` |
+| `download` | `files` | Someone was given the contents, or an agent the text of it, with `part` as `text`, or all of it by a link that works once, with `part` as `whole file` | `size`, `version`, `part`, `through` |
 | `preview` | `files` | The same, to show in the browser | `size`, `version`, `part` |
 | `agent_search` | `files` | An agent searched | `found` (how many), `shown` (the files it was shown a line of), and `words` if administrators want them |
 | `trash` | `files` | Into the trash | `items`, `at_once` if a device said to delete it |
@@ -217,7 +217,8 @@ forgotten. Any of them can also lead to `access_refused`.
 | `/auth/backchannel-logout` | `session_ended` |
 | `/oauth/authorize`, `/oauth/consent`, `/oauth/consent/folders/{id}`, `/connect` | What they lead to |
 | `/oauth/token` | `connect_agent`, `sign_in_failed`, `session_ended` if a token or code turns up twice. New tokens each hour aren't |
-| `/mcp` | `download` once an hour for each agent and file, `agent_search`. Looking into folders isn't |
+| `/mcp` | `download` once an hour for each agent and file, `agent_search`. Looking into folders isn't, nor that a link to a file was made |
+| `/mcp/files/{token}` | `download` |
 | `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, `/.well-known/{*unknown}` | Not |
 | `/api/sessions/{id}` | `end_session` |
 | `/api/items/{id}` | Changes: `rename`, `move`, `trash`, `restore`, `delete`, `change_details`, `change_link`. Looking isn't |

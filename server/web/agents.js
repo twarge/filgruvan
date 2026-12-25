@@ -72,7 +72,7 @@ export async function manage() {
       part("Shared spaces", "Agents can read only those that you allow here, and there only what their person may see. A new space starts closed to them.",
         spaces.length ? h("div", { className: "rules" }, spaces.map((space) => flip(space.name, rules.spaces.includes(space.id), (field) => set({ spaces: put(rules.spaces, space.id, field.checked) }), "row")))
           : h("p", { className: "soft" }, "There are no shared spaces.")),
-      part("What agents can do", "None of these changes anything.",
+      part("What agents can do", "None of these changes anything. All but the last give an agent names and text. Downloading gives it whole files, by a link that works once and for two minutes.",
         h("div", { className: "rules" }, tools.map((tool) => flip(tool.title, !rules.without.includes(tool.name), (field) => set({ without: put(rules.without, tool.name, !field.checked) }), "row")))),
       part("Agents that people can connect", `Only these. ${count(connected, "connection")} at present, which are among the signed-in devices. To connect, people give the agent the address ${location.origin}/mcp.`,
         rules.clients.length ? table(rules.clients, end) : h("p", { className: "soft" }, "None, so nobody can connect one.")),

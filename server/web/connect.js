@@ -84,7 +84,7 @@ function ask(asked) {
   const choice = (label, value) => h("label", { className: "row" }, h("input", { type: "radio", name: "what", onchange: () => { all = value; draw(); } }), label);
   draw();
   show(`Let ${asked.agent} read your files?`,
-    h("p", {}, "It will be able to list, search and read what you choose here, as ", h("b", {}, asked.person.name), asked.person.email && ` (${asked.person.email})`, ". It can’t change, share or delete anything."),
+    h("p", {}, `It will be able to list, search${asked.downloads ? ", read and download" : " and read"} what you choose here, as `, h("b", {}, asked.person.name), asked.person.email && ` (${asked.person.email})`, ". It can’t change, share or delete anything."),
     note(h("b", {}, "What it reads leaves this server. "), "It goes to the company that runs the agent and its AI, and what they do with it is between you and them."),
     asked.is_local
       ? note("This agent is a program on your computer. Go on only if you started connecting it yourself just now.")

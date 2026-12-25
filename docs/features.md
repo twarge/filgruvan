@@ -56,8 +56,8 @@ visitors can't see.
 
 ## Agents
 
-Claude and other agents can search and read files here for you, over MCP. They
-can't change, share or delete anything.
+Claude and other agents can search, read and download files here for you, over
+MCP. They can't change, share or delete anything.
 
 - **They are off at first.** An administrator switches them on under *Agents*,
   and chooses which agents there are and which shared spaces they may read.

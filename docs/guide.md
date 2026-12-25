@@ -66,7 +66,7 @@ For someone without an account, choose **Public links…** on the web, if your a
 
 ### Let an agent read for you
 
-If your administrator allows it, Claude or another agent can search and read your files. Give it the address `https://<server>/mcp`, sign in, and pick the folders it needs rather than everything. What it reads goes to the company that runs it. A file can hold text that tries to give the agent orders, so leave out folders that strangers can add to, and be careful with agents that can also send or publish things. End it under **Your devices**. See [agents](agents.md).
+If your administrator allows it, Claude or another agent can search, read and download your files. Give it the address `https://<server>/mcp`, sign in, and pick the folders it needs rather than everything. What it reads goes to the company that runs it. A file can hold text that tries to give the agent orders, so leave out folders that strangers can add to, and be careful with agents that can also send or publish things. End it under **Your devices**. See [agents](agents.md).
 
 ### Resolve competing edits
 

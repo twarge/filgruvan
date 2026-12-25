@@ -349,7 +349,10 @@ const DONE = {
 };
 /** The same, but what an agent did for someone shouldn't look like their own doing. */
 const BY_AGENT = { download: "An agent read", access_refused: "An agent was refused" };
-const doneBy = (e) => (e.from?.via === "agent" && BY_AGENT[e.type]) || (DONE[e.type] ?? e.type);
+const doneBy = (e) => {
+  if (e.from?.via !== "agent" || !BY_AGENT[e.type]) return DONE[e.type] ?? e.type;
+  return e.details?.part === "whole file" ? "An agent downloaded" : BY_AGENT[e.type];
+};
 const KINDS = [["", "Everything"], ["sign_ins", "Signing in"], ["access", "Refused requests"], ["files", "Files"], ["sharing", "Sharing"], ["people", "People and groups"], ["spaces", "Shared spaces"], ["server", "Server"], ["log", "This log"]];
 const RESULTS = [["", "Any result"], ["refused", "Refused"], ["failed", "Failed"]];
 const looking = { category: "", result: "" };

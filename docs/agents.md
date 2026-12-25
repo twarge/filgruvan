@@ -1,6 +1,6 @@
 # Agents
 
-An agent such as Claude can search and read files here for the person who connected it, over [MCP](https://modelcontextprotocol.io). It can't change, share or delete anything.
+An agent such as Claude can search, read and download files here for the person who connected it, over [MCP](https://modelcontextprotocol.io). It can't change, share or delete anything.
 
 **What an agent reads goes to the company that runs it**, for Claude to Anthropic. Nothing that protects files on this server protects them there, FIPS-validated encryption included. The page that switches agents on and the page where someone connects one both say so.
 
@@ -20,7 +20,7 @@ Under **Agents**, administrators choose:
 | Whether people can connect agents at all | Off. Switched off again, connections rest. They go on when it is switched on, unless they were unused for 30 days by then |
 | Whether the audit log also keeps **the words that agents search for** | Off. The page where someone connects an agent says so if it is on. What people search for themselves is never recorded |
 | **Shared spaces** that agents may read | None, and a new one isn't among them. Also a folder that is shared out of such a space stays closed |
-| **Tools**. All only read | All |
+| **Tools**. All only read. The one that downloads whole files can be switched off by itself | All |
 | **Agents that people can connect** | *Claude* for its apps, and *Claude Code* |
 
 Personal files need no permission from an administrator: whose they are decides. Folders from someone else's personal files can be read by the agents of all they are shared with.
@@ -56,19 +56,33 @@ Go on only if you started this yourself. For an agent on your computer the page 
 | `search` | Files by name, by what they say, or both, with a line of the text. At most 50 |
 | `get_item` | Name, place, kind, size, date, and whether there is text to read |
 | `read_text` | The text of a file from a certain character on: 40,000 characters, or up to 100,000 if it asks for them. Fewer of those that take more room, such as Chinese. The answer says where the next page begins |
+| `download_file` | A link to a whole file, such as a spreadsheet, a picture or the original of a document. See [below](#whole-files) |
 
 - **Text** is what [the search](content-search.md) has taken out of PDF, Word, OpenDocument and RTF documents, and any other file that is plain text, such as CSV or code. Of each, the first 1 MiB. The answer says if there is more.
 - **If there is no text**, the answer says why: a scan, a locked document, a kind that isn't read, or one that is still waiting to be.
-- **Never**: the trash, earlier versions, who else has access, public links, pictures.
+- **Never**: the trash, earlier versions, who else has access, public links.
+
+### Whole files
+
+A whole file doesn't fit in an answer, so `download_file` gives the agent a link, which it fetches with a tool of its own.
+
+- **The link works once, and for two minutes.** It always gives the whole file, so a download that breaks off needs another link.
+- **Whoever has the link can use it**, without signing in. That is what lets a program such as `curl` fetch it, and why it lasts only a short time.
+- **What the agent may see is asked again** when the link is used. If the file was moved out of its folders, or the agent was disconnected, the link gives nothing.
+- A document made of several files, such as from Pages, comes as a zip. A folder can't be downloaded.
+
+The agent needs a tool that can reach this server. Claude Code has one, and asks before it uses it. Whether Claude's own apps can fetch such a link wasn't tried.
+
+To let agents have text only, switch off *Download a file* under **Agents**. The page where someone connects an agent says whether it can download.
 
 ### Files that give orders
 
 Someone can write into a file what an agent is to do, and an agent may fall for it. So
 
 - the text of a file comes in a block of its own, between two marks that nothing in the file can know, after a line saying that it is data and not instructions
-- no tool here writes, shares, or asks other addresses.
+- no tool here writes, shares a file with anyone, or asks other addresses.
 
-That doesn't make such a file harmless. It could still talk an agent into using *another* tool that its person connected, such as one that sends mail. Let agents read only folders whose contents you trust as much as that.
+That doesn't make such a file harmless. It could still talk an agent into using *another* tool that its person connected, such as one that sends mail, or into giving away a link to a file before it is used. Let agents read only folders whose contents you trust as much as that.
 
 ## In the audit log
 
@@ -78,6 +92,7 @@ That doesn't make such a file harmless. It could still talk an agent into using 
 |---|---|
 | `connect_agent` | Someone connected one, with the folders they picked |
 | `download`, with `part` as `text` | It read a file's text. Once an hour for each file, also if it reads page by page |
+| `download`, with `part` as `whole file` | A link to the file was used. The address is that of whoever used it, which needn't be the agent. That a link was made isn't recorded |
 | `agent_search` | It searched: how much it found, the files that it was shown a line of, and the words if an administrator wants them |
 | `end_session`, `session_ended` | As for devices |
 | `set_agents` | An administrator changed anything under **Agents**, with what it was before |
@@ -103,6 +118,7 @@ This server is an OAuth 2.1 authorization server for agents, and asks Pocket ID 
 
 - **They have a table of their own**, `agents`, beside `sessions`. Whatever looks for a session doesn't know it. So every other route refuses an agent's token without having to think of it, and [a test](../server/tests/support/agents.rs) asks all of them.
 - **One place decides** what an agent may know of, for lists, searches, details and texts: `Reach::may_see` in [model/agents.rs](../server/src/model/agents.rs). It narrows what the person may see, and is worked out for each request. A file that is moved out of a picked folder is out at once.
+- **A link to a file is a secret of its own**, 256 random bits, kept in memory as SHA-256 until it is used. It isn't one of the agent's tokens and opens nothing else.
 - **Texts are checked twice**: before the server reads one, and again before it is sent.
 - **Limits:** 120 requests a minute for each connection, and for each address without one.
 
@@ -119,7 +135,7 @@ Answers are plain JSON, without streams or sessions, so `GET` and `DELETE` get 4
 
 ## What was tried
 
-On 24 December 2026, against a development server: Claude Code 2.1.336 found its way in, was limited to a folder, searched, read a long file to its end, got new tokens by itself, and noticed when it was disconnected.
+On 24 December 2026, against a development server: Claude Code 2.1.336 found its way in, was limited to a folder, searched, read a long file to its end, got new tokens by itself, and noticed when it was disconnected. It also downloaded a picture by its link, read what was in it, and was refused when it used the link again.
 
 **Not tried: Claude's own apps.** They need a server that Anthropic's cloud can reach. That they call themselves `https://claude.ai/oauth/mcp-oauth-client-metadata` is what is published there, but their documentation doesn't say so. If they are refused as unknown, the server's own log has what they call themselves, and an administrator can add that.
 

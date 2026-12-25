@@ -8,7 +8,7 @@ mod files;
 mod keeping;
 mod links;
 mod logo;
-mod mcp;
+pub mod mcp;
 pub mod caches;
 pub mod nearby;
 pub mod scim;
