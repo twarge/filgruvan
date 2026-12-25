@@ -64,7 +64,11 @@ Names and contents are shared. A rename by an editor affects everyone. Check Fin
 
 For someone without an account, choose **Public links…** on the web, if your administrator allows it. Copy the address when it is made, as it can't be shown again, and send a password another way. Whatever you add to the folder later is public too. See [public links](public-links.md).
 
-For something that isn't for everyone, choose **Label…** in Finder or on the web, such as `CUI`. It counts for everything in a folder, and public links never show it. The document itself still needs its own marking. See [labels](labels.md).
+For something that isn't for everyone, choose **Label…** in Finder or on the web, such as `CUI`. It counts for everything in a folder, and public links never show it. Agents can read it unless your administrator bars that label. The document itself still needs its own marking. See [labels](labels.md).
+
+### Let an agent read for you
+
+If your administrator allows it, Claude or another agent can search, read and download your files. Give it the address `https://<server>/mcp`, sign in, and pick the folders it needs rather than everything. What it reads goes to the company that runs it. A file can hold text that tries to give the agent orders, so leave out folders that strangers can add to, and be careful with agents that can also send or publish things. End it under **Your devices**. See [agents](agents.md).
 
 ### Resolve competing edits
 

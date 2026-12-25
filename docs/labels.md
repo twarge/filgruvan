@@ -1,6 +1,6 @@
 # Labels, such as CUI
 
-A label shows that a file isn't for everyone, and keeps it out of public links. The server keeps it, so everyone who can open the file sees the same one, in Finder and on the web.
+A label shows that a file isn't for everyone, and keeps it out of public links. Administrators can keep it from agents too. The server keeps it, so everyone who can open the file sees the same one, in Finder and on the web.
 
 ## In use
 
@@ -25,6 +25,7 @@ Finder shows one sign on an icon, so on a labelled item that is kept downloaded,
 ## What it does
 
 - **Public links** don't show what has a label. A link to it can't be made. One that was there rests, and works again if the label goes. In a folder with a link, what has a label isn't listed, can't be opened, and is missing from the zip.
+- **[Agents](agents.md#labelled-files)** such as Claude can read what has a label, unless an administrator bars that label under *Agents*. None is barred at first.
 - **The [activity](audit.md)** says who gave, changed or took away a label (`label`), and has the label with every later entry about the item, such as a download.
 - It doesn't change who can open something, or stop anyone from sharing the folder with people who have an account.
 

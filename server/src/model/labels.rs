@@ -1,5 +1,6 @@
 //! Labels, such as CUI: what has one must stay among the people it is shared
-//! with. So no public link shows it, and agents don't get it.
+//! with. So no public link shows it. Administrators can keep it from agents too:
+//! see `agents::Reach::may_see`.
 //!
 //! What is in a labelled folder always has a label too. That is noted with
 //! each item, so that one keeps it when it is moved out, and every client
@@ -53,6 +54,13 @@ fn clean(label: &str) -> Result<String> {
 fn is_known(db: &Connection, label: &str) -> Result<bool> {
     Ok(list(db)?.iter().any(|one| one == label)
         || db.prepare_cached("SELECT 1 FROM nodes WHERE label = ?1")?.exists([label])?)
+}
+
+/// Those on the list, and any other that something still has.
+pub fn every(db: &Connection) -> Result<BTreeSet<String>> {
+    let mut query = db.prepare_cached("SELECT DISTINCT label FROM nodes WHERE label IS NOT NULL")?;
+    let used = query.query_map((), |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok(list(db)?.into_iter().chain(used).collect())
 }
 
 pub(super) fn of(db: &Connection, id: &str) -> Result<Option<String>> {

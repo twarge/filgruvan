@@ -57,6 +57,7 @@ events! {
     "sign_ins" {
         SignIn "sign_in" "Someone signed in, with a browser or a device"
         OpenAdministration "open_administration" "An administrator or auditor showed their passkey, which lets them administer for ten minutes, or do the one thing it `confirms`"
+        ConnectAgent "connect_agent" "Someone let an agent read for them"
         SignOut "sign_out" "Someone signed out"
         SignInRefused "sign_in_refused" "The identity provider knows them, but they are in no group that may use this server"
         SignInFailed "sign_in_failed" "A sign-in did not come to its end"
@@ -81,6 +82,7 @@ events! {
         AddPicture "add_picture" "A small picture for a file that had none"
         Download "download" "Contents were asked for and allowed"
         Preview "preview" "The same, to show in the browser"
+        AgentSearch "agent_search" "An agent searched. The files it was shown a line of are named"
         Trash "trash" "Into the trash"
         Restore "restore" "Out of the trash"
         Delete "delete" "Deleted for good, with all that was in it"
@@ -128,6 +130,7 @@ events! {
         RemoveCache "remove_cache" "A cache may not get files any more"
         SetLabels "set_labels" "An administrator chose which labels people can put on files"
         SetPublicLinks "set_public_links" "An administrator switched public links on or off, or set what they need"
+        SetAgents "set_agents" "An administrator switched agents on or off, or set which there are and what they may read"
         ChangeSettings "change_settings" "The server started with other settings than the last time"
         ServerStart "server_start" "The server started"
         ServerStop "server_stop" "The server was stopped. Without this, the start after it follows a crash"
@@ -178,7 +181,7 @@ impl Who {
 pub struct Origin {
     #[serde(skip)]
     pub address: String,
-    /// `web`, `device`, `key`, `scim`, `command`, or `link` for a public one.
+    /// `web`, `device`, `agent`, `key`, `scim`, `command`, or `link` for a public one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
     /// The name of the browser or device.

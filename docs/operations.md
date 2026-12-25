@@ -64,7 +64,7 @@ To have the passkey also before each risky action, set this and restart:
 confirm_risky_actions = true
 ```
 
-It is off unless you set it. The risky actions are removing a person or space, changing who is in a space or group or ending a share, making a key for the activity or a token for SCIM, adding a cache, and allowing more with public links. A passkey is good for one of them, once, within two minutes.
+It is off unless you set it. The risky actions are removing a person or space, changing who is in a space or group or ending a share, making a key for the activity or a token for SCIM, adding a cache, and allowing more with public links or for agents. A passkey is good for one of them, once, within two minutes.
 
 A provider other than Pocket ID has to support `prompt=login` and say when someone used their passkey (`auth_time`). Without that, administration stays closed.
 
@@ -77,6 +77,8 @@ A provider other than Pocket ID has to support `prompt=login` and say when someo
 **Public links.** They are off until you switch them on under **Public links**, where you can also demand a password or an end, and turn off any link. Visitors then reach the server without signing in, so it has to be reachable for them. Restoring a backup switches them off: look through the list before switching them on again, as links that were turned off since the backup are in it. Each also rests until its maker has signed in again. Behind a reverse proxy all visitors count as one. See [public links](public-links.md).
 
 **Labels.** Under **Labels** you choose what people can label files with, such as `CUI`, see what has a label, and can take one off. Public links never show what has one. See [labels](labels.md).
+
+**Agents.** Claude and others can read files for the people who connect them, once you switch that on under **Agents**. What they read leaves your server, so decide first what your agreements let you send to the company behind them. Shared spaces stay closed until you allow each one. Agents can download whole files unless you switch that off there. They can also read labelled files, such as `CUI`, until you bar that label there: do so before you switch agents on. Restoring a backup switches agents off and disconnects them all. See [agents](agents.md).
 
 **Auditing.** Members of `audit_group`, if it is set, can read all activity without being administrators. Programs read it with a key. Have one on another machine store it, if whoever runs this server must not be able to change the record. See [the audit log](audit.md).
 
@@ -148,7 +150,7 @@ Keep a separate recovery set containing a consistent store snapshot with its dat
 3. Preserve the old local data directory, including `filgruvan.db` and any SQLite side files, together. Provide a clean writable data directory. If the NAS is mounted underneath it on macOS, leave the mount in place and move only the local database files together. The restore command refuses to overwrite an existing database.
 4. Under the service identity, run `restore --list`. Choose a consistent backup and run `restore NAME` with the listed basename, or `restore` for the latest. Do not run `init` first.
 5. Run `verify` and `check`. If files are missing, keep the service stopped and locate a matching snapshot. After success start with client access restricted. Inspect current and historical versions, packages, shares and group membership.
-6. Sign in and look at **Public links**, **Caches** and **Groups**. The backup may hold what was taken away since, such as the session of a lost Mac. So a restore ends all sign-ins and deletes all keys for the activity, the token for SCIM and the caches. Set up anew what you still need.
+6. Sign in and look at **Public links**, **Agents**, **Caches** and **Groups**. The backup may hold what was taken away since, such as the session of a lost Mac. So a restore ends all sign-ins and deletes all keys for the activity, the token for SCIM and the caches. Set up anew what you still need.
 7. Reconnect one test Mac first. Devices keep their files and say *Sign in again. The server was restored from a backup.* On a Mac choose **Add Server…**, on an iPhone or iPad **Add Server**, on Linux use `filer sign-in`, each with the same address and the same person. They then go on where they were. Don't sign them out instead: that removes their files, which may be newer than the backup. The same happens to a device that first signed in after the backup, as the restored server doesn't know it. Copy its files elsewhere before it connects.
 8. The restored database changes the cursor epoch and clients must compare again. Deleted files may return. Recent saves may be missing. Compare against preserved copies and review conflicts before reconnecting other devices. Files that are as they were in the backup keep their revisions, so Macs don’t download them again and offline edits to them save normally. Each restore gives later changes revisions of their own. An offline save based on a change that the backup doesn’t have creates a conflict copy. Keep both copies until compared.
 

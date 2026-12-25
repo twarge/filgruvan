@@ -87,7 +87,7 @@ export async function manage() {
     render();
   };
   return { title: "Labels", keep: true, body: h("div", {}, bar("Labels"),
-    h("p", { className: "soft" }, "Whoever can change a file or folder can put a label on it. Only those who decide with whom it is shared can take that away again. Public links never show what has a label."), h("br"),
+    h("p", { className: "soft" }, "Whoever can change a file or folder can put a label on it. Only those who decide with whom it is shared can take that away again. Public links never show what has a label. Agents can read it, unless you keep them from that label under “Agents”."), h("br"),
     h("div", { className: "row chosen-labels" }, labels.map((label) => h("span", { className: "row" }, oval(label), quiet(`Stop offering ${label}`, "close", () => drop(label)))),
       !labels.length && h("span", { className: "soft" }, "There are none, so nobody can label anything."),
       h("form", { className: "row", onsubmit: (e) => { e.preventDefault(); if (field.value.trim()) set([...labels, field.value.trim()]); } }, field, h("button", { className: "button" }, icon("plus"), "Add"))), h("br"),

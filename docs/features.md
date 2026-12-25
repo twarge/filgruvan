@@ -62,11 +62,27 @@ everyone who can see the item.
 
 - **A folder labels everything in it**, and what is moved out keeps the label.
 - **Public links never show** what has one.
+- **Agents can read it**, unless an administrator bars that label under *Agents*.
 - **Taking it away** is up to those who may share the item, and administrators.
   They also choose which labels there are.
 
 [Labels](labels.md) has the rules, and what they don't do: the document itself
 still needs its own marking.
+
+## Agents
+
+Claude and other agents can search, read and download files here for you, over
+MCP. They can't change, share or delete anything.
+
+- **They are off at first.** An administrator switches them on under *Agents*,
+  and chooses which agents there are and which shared spaces they may read.
+- **You pick the folders** when you connect one, or everything you can see. Add
+  `https://<server>/mcp` in the agent, and sign in with Pocket ID.
+- **What it reads leaves the server**, and goes to the company that runs the
+  agent.
+- **To end it**, open *Your devices*. It also ends after 30 days without use.
+
+[How agents work](agents.md) has the details, and what they can't see.
 
 ## Keeping folders downloaded
 

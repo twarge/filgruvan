@@ -302,13 +302,13 @@ const groupEditor = (group, users) => dialog((close) => {
 function sessionTable(sessions, withPerson) {
   const end = async (s) => {
     const own = s.id === state.me.session;
-    if (await confirm(`Sign out “${s.name}”?`, s.kind === "device" ? "Filgruvan’s files leave that Mac until someone signs in on it again." : own ? "That’s this browser." : "That browser has to sign in again.", "Sign out"))
+    if (s.kind === "agent" ? await confirm(`Disconnect “${s.name}”?`, "It can’t read any files from then on, until someone connects it again. What it has read already stays with it.", "Disconnect") : await confirm(`Sign out “${s.name}”?`, s.kind === "device" ? "Filgruvan’s files leave that Mac until someone signs in on it again." : own ? "That’s this browser." : "That browser has to sign in again.", "Sign out"))
       await attempt(() => api("DELETE", `/api/sessions/${s.id}`)), render();
   };
   return h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Device"), withPerson && h("th", { className: "w-small" }, "Person"), h("th", { className: "w-date" }, "Last used"), h("th", { className: "w-date" }, "Signed in"), h("th", { className: "act" }))),
-    h("tbody", {}, sessions.map((s) => h("tr", {}, h("td", {}, h("div", { className: "name" }, icon(s.kind === "device" ? "mac" : "globe"), h("span", {}, s.name), s.id === state.me.session && h("span", { className: "tag" }, "This browser"))),
+    h("tbody", {}, sessions.map((s) => h("tr", {}, h("td", {}, h("div", { className: "name" }, icon({ device: "mac", agent: "agent" }[s.kind] ?? "globe"), h("span", {}, s.name), s.kind === "agent" && h("span", { className: "tag" }, "Agent"), s.id === state.me.session && h("span", { className: "tag" }, "This browser"))),
       withPerson && h("td", { className: "w-small" }, s.user_name), h("td", { className: "w-date soft" }, date(s.used)), h("td", { className: "w-date soft" }, date(s.created)),
-      h("td", { className: "act" }, quiet(`Sign out ${s.name}`, "out", () => end(s)))))));
+      h("td", { className: "act" }, quiet(`${s.kind === "agent" ? "Disconnect" : "Sign out"} ${s.name}`, "out", () => end(s)))))));
 }
 
 export const devices = async () => page("Signed-in devices", null, sessionTable(await api("GET", "/api/admin/sessions"), true));
@@ -316,7 +316,7 @@ export const devices = async () => page("Signed-in devices", null, sessionTable(
 export const myDevices = async () => {
   const [sessions, kept] = await Promise.all([api("GET", "/api/sessions"), syncsKept() ? api("GET", "/api/keeps") : []]);
   return page("Your devices", null,
-    h("p", { className: "soft" }, "Every Mac and browser signed in as you. Sign out any you don’t recognize."), h("br"), sessionTable(sessions, false),
+    h("p", { className: "soft" }, "Every Mac and browser signed in as you, and every agent that you let read your files. End any you don’t recognize."), h("br"), sessionTable(sessions, false),
     h("br"), h("br"), h("h2", {}, "Kept on your Macs"),
     h("p", { className: "soft" }, !syncsKept() ? "On this server, each Mac has its own choice. In Finder, right-click a folder and choose “Keep Downloaded”." : kept.length ? "Every Mac signed in as you downloads these before you open them, unless they don’t fit or that Mac has its own choice." : "Choose “Keep on my Macs” for a folder, and every Mac signed in as you downloads it before you open it."), h("br"),
     kept.length > 0 && keptTable(kept));
@@ -333,19 +333,25 @@ const keptTable = (kept) => h("table", {},
 
 /** What the audit log's names for things are here. See docs/audit.md. */
 const DONE = {
-  sign_in: "Signed in", open_administration: "Used their passkey", sign_out: "Signed out", sign_in_refused: "Is in no group for this", sign_in_failed: "Sign-in failed", end_session: "Signed out a device", session_ended: "Session ended",
+  sign_in: "Signed in", open_administration: "Used their passkey", sign_out: "Signed out", connect_agent: "Connected an agent", sign_in_refused: "Is in no group for this", sign_in_failed: "Sign-in failed", end_session: "Signed out a device", session_ended: "Session ended",
   access_refused: "Was refused",
   upload: "Added", save: "Saved", conflict_copy: "Saved a copy beside it", copy: "Restored as a copy", create_folder: "Made a folder", create_link: "Made a link", change_link: "Changed a link",
-  rename: "Renamed", move: "Moved", change_details: "Changed dates or tags", label: "Changed a label", add_picture: "Added a small picture", download: "Downloaded", preview: "Looked at", trash: "Moved to trash", restore: "Put back",
+  rename: "Renamed", move: "Moved", change_details: "Changed dates or tags", label: "Changed a label", add_picture: "Added a small picture", download: "Downloaded", agent_search: "An agent searched", preview: "Looked at", trash: "Moved to trash", restore: "Put back",
   delete: "Deleted for good", empty_trash: "Emptied the trash", undo_deletions: "Took back deletions", restore_version: "Restored a version", restore_past: "Restored from history", keep: "Chose what to keep",
   share: "Shared", change_role: "Changed a role", unshare: "Ended a share", share_space: "Changed sharing",
   create_public_link: "Made a public link", change_public_link: "Changed a public link", end_public_link: "Ended a public link", open_public_link: "Opened a public link", public_link_refused: "Link didn’t open",
   add_user: "Is new here", change_user: "Changed in Pocket ID", delete_user: "Removed a person", create_group: "Made a group", change_group: "Changed a group", delete_group: "Deleted a group",
   push_person: "Told of a person", push_group: "Told of a group", name_group: "Named a group", set_up_scim: "Set up SCIM", end_scim: "Turned off SCIM",
   create_space: "Made a space", rename_space: "Renamed a space", set_quota: "Changed a limit", delete_space: "Deleted a space",
-  set_logo: "Changed the logo", remove_logo: "Removed a logo", add_cache: "Added a cache", change_cache: "A cache moved", remove_cache: "Removed a cache", set_labels: "Set the labels", set_public_links: "Set public links", change_settings: "Changed settings", server_start: "Server started", server_stop: "Server stopped", back_up: "Backed up",
+  set_logo: "Changed the logo", remove_logo: "Removed a logo", add_cache: "Added a cache", change_cache: "A cache moved", remove_cache: "Removed a cache", set_labels: "Set the labels", set_public_links: "Set public links", set_agents: "Set what agents may", change_settings: "Changed settings", server_start: "Server started", server_stop: "Server stopped", back_up: "Backed up",
   restore_backup: "Restored a backup", rotate_key: "Replaced the master key", erase: "Erased from the NAS",
   read_log: "Read this log", create_key: "Made a key for it", delete_key: "Deleted a key for it",
+};
+/** The same, but what an agent did for someone shouldn't look like their own doing. */
+const BY_AGENT = { download: "An agent read", access_refused: "An agent was refused" };
+const doneBy = (e) => {
+  if (e.from?.via !== "agent" || !BY_AGENT[e.type]) return DONE[e.type] ?? e.type;
+  return e.details?.part === "whole file" ? "An agent downloaded" : BY_AGENT[e.type];
 };
 const KINDS = [["", "Everything"], ["sign_ins", "Signing in"], ["access", "Refused requests"], ["files", "Files"], ["sharing", "Sharing"], ["people", "People and groups"], ["spaces", "Shared spaces"], ["server", "Server"], ["log", "This log"]];
 const RESULTS = [["", "Any result"], ["refused", "Refused"], ["failed", "Failed"]];
@@ -359,7 +365,7 @@ const when = (ms) => {
 
 /** All that is known of an entry, as programs get it too. */
 const entry = (e) => dialog((close) => h("div", { className: "body" },
-  h("h2", {}, DONE[e.type] ?? e.type), h("pre", { className: "entry", tabIndex: 0 }, JSON.stringify(e, null, 2)),
+  h("h2", {}, doneBy(e)), h("pre", { className: "entry", tabIndex: 0 }, JSON.stringify(e, null, 2)),
   h("div", { className: "buttons" }, button("Done", () => close(), { kind: "main", autofocus: true }))), { large: true });
 
 export async function activity() {
@@ -371,7 +377,7 @@ export async function activity() {
     const what = e.item?.path ?? e.summary, about = e.item && e.summary !== e.item.name ? e.summary : what;
     return h("tr", {}, h("td", { className: "w-date soft" }, when(e.at)),
       h("td", { className: `w-small${e.actor.name ? "" : " soft"}`, title: [who, e.from.client].filter(Boolean).join(", ") }, who),
-      h("td", { className: "w-what" }, h("div", { className: "name" }, h("button", { type: "button", title: "Show all of it", onclick: () => entry(e) }, DONE[e.type] ?? e.type), e.result === "failed" && e.type !== "sign_in_failed" && h("span", { className: "tag red" }, "Failed"))),
+      h("td", { className: "w-what" }, h("div", { className: "name" }, h("button", { type: "button", title: "Show all of it", onclick: () => entry(e) }, doneBy(e)), e.result === "failed" && e.type !== "sign_in_failed" && h("span", { className: "tag red" }, "Failed"))),
       h("td", { className: "soft", title: what }, about, e.details.again && ` (${count(e.details.again, "more time")})`), h("td", { className: "w-small hide soft num" }, e.from.address));
   };
   const load = async () => {

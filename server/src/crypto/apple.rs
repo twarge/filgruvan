@@ -161,11 +161,23 @@ pub async fn fetch_over(
         let body = if body.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(body, len) } };
         *out = Some((status, body.to_vec()));
     }
+    if over == super::Over::Public {
+        // URLSession looks the name up again by itself. An answer that changes
+        // in between would get past this, but not on Linux, which connects to
+        // the very addresses it checked.
+        let parsed = url::Url::parse(url).map_err(|e| e.to_string())?;
+        let host = parsed.host_str().ok_or("the address has no host")?.trim_matches(['[', ']']);
+        let port = parsed.port_or_known_default().ok_or("the address has no port")?;
+        let mut found = tokio::net::lookup_host((host, port)).await.map_err(|e| e.to_string())?;
+        if !found.all(|address| super::is_public(address.ip())) {
+            return Err("that address is not on the internet".into());
+        }
+    }
     let c = |s: &str| CString::new(s).map_err(|_| "a NUL in the request".to_owned());
     let lines: Vec<String> = headers.iter().map(|(name, value)| format!("{name}: {value}")).collect();
     let (method, url, headers) = (c(method)?, c(url)?, c(&lines.join("\n"))?);
     let over = match over {
-        super::Over::Any => 0,
+        super::Over::Any | super::Over::Public => 0,
         super::Over::V4 => 4,
         super::Over::V6 => 6,
     };

@@ -196,6 +196,22 @@ pub fn read(store: &Store, object: &str) -> std::result::Result<Option<String>, 
     Ok(decode(&data))
 }
 
+/// The same of a file that may be anything: only what is text beyond doubt.
+pub fn read_if_text(store: &Store, object: &str) -> std::result::Result<Option<String>, StoreError> {
+    let object = store.open(object)?;
+    if object.size == 0 {
+        return Ok(None);
+    }
+    let mut data = object.read_chunk(0)?;
+    data.truncate(LONGEST_TEXT);
+    let is_text = match std::str::from_utf8(&data) {
+        Ok(_) => true,
+        // Cut off in the middle of a character, or in UTF-16, which says so.
+        Err(e) => (e.error_len().is_none() && object.size > data.len() as u64) || data.starts_with(&[0xff, 0xfe]) || data.starts_with(&[0xfe, 0xff]),
+    };
+    Ok(if is_text { decode(&data) } else { None })
+}
+
 // MARK: - The index
 
 /// A connection of its own, so that nobody waits for a search or for the index
