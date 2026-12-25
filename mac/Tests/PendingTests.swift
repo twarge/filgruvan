@@ -59,6 +59,28 @@ private final class Pages: NSObject, NSFileProviderEnumerator {
         #expect(Sync.State.offline("Away").words(with: [stuck]) == "Away")
     }
 
+    @MainActor @Test func theDriveClaimsNoMoreThanIsKnown() {
+        let (waiting, stuck) = (Pending(Stuck("a")), Pending(Stuck("b", error: NSFileProviderError(.cannotSynchronize))))
+        let connected = Sync.State.connected
+        #expect(connected.status(with: []) == .synced)
+        #expect(connected.status(with: nil) == .syncing(up: false, down: false), "nobody has looked yet")
+        #expect(connected.status(with: [waiting]) == .syncing(up: false, down: false), "it may go either way")
+        #expect(connected.status(with: [waiting], isUp: true) == .syncing(up: true, down: false))
+        #expect(connected.status(with: [], isDown: true) == .syncing(up: false, down: true))
+        #expect(connected.status(with: [waiting, stuck], isUp: true) == .problem)
+        #expect(connected.status(with: [], isAsking: true) == .problem)
+        #expect([.connecting, .offline("Away")].map { (state: Sync.State) in state.status(with: [stuck]) } == [.offline, .offline])
+        #expect([.signedOut, .ended, .disabled].map { (state: Sync.State) in state.status(with: []) } == [.problem, .problem, .problem])
+
+        // Several accounts.
+        let (up, down) = (DriveStatus.syncing(up: true, down: false), DriveStatus.syncing(up: false, down: true))
+        #expect(DriveStatus(of: []) == .problem, "not signed in")
+        #expect(DriveStatus(of: [.synced, .synced]) == .synced)
+        #expect(DriveStatus(of: [.synced, .offline]) == .offline)
+        #expect(DriveStatus(of: [up, .offline, down]) == .syncing(up: true, down: true))
+        #expect(DriveStatus(of: [up, .synced, .problem]) == .problem)
+    }
+
     @MainActor @Test func aTransferFollowsItsProgress() async throws {
         let progress = Progress(totalUnitCount: 1)
         progress.completedUnitCount = 1

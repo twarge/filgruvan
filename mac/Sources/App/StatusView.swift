@@ -67,6 +67,7 @@ private struct ServerStatus: View {
     }
 
     private var isStuck: Bool { sync.pending.contains(where: \.isStuck) }
+    private var isSyncing: Bool { if case .syncing = sync.status { true } else { false } }
 
     private var canTryAgain: Bool {
         if case .offline = sync.state { return true }
@@ -76,7 +77,7 @@ private struct ServerStatus: View {
     private var symbol: String {
         switch sync.state {
         case .connected where isStuck: "exclamationmark.triangle.fill"
-        case .connected where !sync.pending.isEmpty: "arrow.triangle.2.circlepath"
+        case .connected where isSyncing: "arrow.triangle.2.circlepath"
         case .connected: "checkmark.circle.fill"
         case .connecting: "arrow.triangle.2.circlepath"
         case .signedOut: "person.crop.circle"
@@ -87,7 +88,7 @@ private struct ServerStatus: View {
     private var tint: Color {
         switch sync.state {
         case .connected where isStuck: .orange
-        case .connected where !sync.pending.isEmpty: .secondary
+        case .connected where isSyncing: .secondary
         case .connected: .green
         case .connecting, .signedOut: .secondary
         case .ended, .disabled, .offline: .orange

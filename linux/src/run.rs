@@ -3,6 +3,7 @@
 use crate::{
     account::{self, Account, Lock, Status},
     disk::Disk,
+    drive::{BUSY, Board, Drive, Place},
     error::{Error, Result, SIGN_IN_AGAIN},
     leave::leave,
     records::Records,
@@ -51,8 +52,18 @@ pub async fn run() -> Result<()> {
     _ = std::fs::remove_file(&path);
     let door = UnixDatagram::bind(&path)?;
     let mut running: HashMap<PathBuf, (JoinHandle<()>, Arc<Notify>)> = HashMap::new();
+    let board = Board::default();
+    #[cfg(target_os = "linux")]
+    tokio::spawn(crate::tray::show(board.clone()));
     loop {
-        for account in Account::all()?.into_iter().filter(|account| account.ended.is_none()) {
+        let all = Account::all()?;
+        board.keep(|kept| all.iter().any(|account| account.kept == kept));
+        for account in all {
+            let place = board.place(&account.kept, &account.folder);
+            if account.ended.is_some() {
+                show_end(&place);
+                continue;
+            }
             let key = account.kept.clone();
             if let Some((task, news)) = running.get(&key)
                 && !task.is_finished()
@@ -63,7 +74,7 @@ pub async fn run() -> Result<()> {
             // Someone may be signing out by hand just now.
             let Some(lock) = account.lock()? else { continue };
             let news = Arc::new(Notify::new());
-            running.insert(key, (tokio::spawn(serve(account, lock, news.clone())), news));
+            running.insert(key, (tokio::spawn(serve(account, lock, news.clone(), place)), news));
         }
         let mut word = [0; 16];
         _ = tokio::time::timeout(OFTEN, door.recv(&mut word)).await;
@@ -72,8 +83,13 @@ pub async fn run() -> Result<()> {
     }
 }
 
+/// Someone has to know that the server ended it.
+fn show_end(place: &Place) {
+    place.show(&Status { state: "Signed out".into(), drive: Drive::Problem, ..Status::default() });
+}
+
 /// One account, until it ends.
-async fn serve(mut account: Account, lock: Lock, news: Arc<Notify>) {
+async fn serve(mut account: Account, lock: Lock, news: Arc<Notify>, place: Place) {
     let _lock = lock;
     tracing::info!("syncing {} with {}", account.folder.display(), account.address);
     let status = Arc::new(Mutex::new(Status { state: "Starting".into(), ..account.status() }));
@@ -81,13 +97,26 @@ async fn serve(mut account: Account, lock: Lock, news: Arc<Notify>) {
         let mut status = status.lock().unwrap();
         change(&mut status);
         account.show(&status);
+        place.show(&status);
     };
+    place.show(&status.lock().unwrap());
     let watch = Watch::start(news.clone()).ok();
     let mut listening: Option<JoinHandle<()>> = None;
     let mut engine: Option<Engine> = None;
     let mut pause = Duration::from_secs(1);
     let ended = loop {
         let begun = Instant::now();
+        if let Some(engine) = &engine
+            && ["delete", "put-back"].iter().any(|what| engine.work.records().is_requested(what).unwrap_or(false))
+        {
+            // Someone has answered, so nothing waits for that any more.
+            show(&|status| {
+                status.held = 0;
+                if status.problems.is_empty() {
+                    (status.state, status.drive) = ("Syncing".into(), BUSY);
+                }
+            });
+        }
         let done = match &mut engine {
             Some(engine) => engine.settle().await,
             None => match self::engine(&account, Settings::default()) {
@@ -95,8 +124,9 @@ async fn serve(mut account: Account, lock: Lock, news: Arc<Notify>) {
                     // Nobody else has these yet.
                     if let Some(work) = Arc::get_mut(&mut new.work) {
                         work.disk.watch = watch.clone();
+                        work.place = place.clone();
                     }
-                    let (seen, shown, shower) = (Mutex::new(Instant::now()), status.clone(), account.clone());
+                    let (seen, shown, shower, place) = (Mutex::new(Instant::now()), status.clone(), account.clone(), place.clone());
                     new.tell = Box::new(move |left| {
                         let mut last = seen.lock().unwrap();
                         if left > 0 && last.elapsed() > Duration::from_secs(1) {
@@ -107,6 +137,10 @@ async fn serve(mut account: Account, lock: Lock, news: Arc<Notify>) {
                                 status.state = "Syncing".into();
                             }
                             shower.show(&status);
+                            if status.drive != Drive::Problem {
+                                status.drive = BUSY;
+                                place.show(&status);
+                            }
                         }
                     });
                     let is_leaving = new.work.records().get("leaving").is_ok_and(|leaving| leaving.is_some())
@@ -139,12 +173,20 @@ async fn serve(mut account: Account, lock: Lock, news: Arc<Notify>) {
                 // Something was saved just now, or there is more than fits into
                 // one round.
                 let is_done = outcome.again.is_none_or(|again| again >= SOON);
+                let is_well = outcome.problems.is_empty() && outcome.held == 0;
                 let state = if !is_done {
                     "Syncing"
-                } else if outcome.problems.is_empty() && outcome.held == 0 {
+                } else if is_well {
                     "Up to date"
                 } else {
                     "Something needs you"
+                };
+                let drive = if !is_well {
+                    Drive::Problem
+                } else if is_done {
+                    Drive::Synced
+                } else {
+                    BUSY
                 };
                 show(&|status| {
                     *status = Status {
@@ -155,6 +197,7 @@ async fn serve(mut account: Account, lock: Lock, news: Arc<Notify>) {
                         recovered: outcome.recovered.clone(),
                         synced: if is_done { Some(seconds()) } else { status.synced },
                         is_unwatched,
+                        drive,
                     };
                 });
                 outcome.again.unwrap_or(REGULARLY).min(if is_unwatched { OFTEN } else { REGULARLY })
@@ -164,7 +207,8 @@ async fn serve(mut account: Account, lock: Lock, news: Arc<Notify>) {
                 tracing::info!("{e}");
                 let waits = e.is(SIGN_IN_AGAIN);
                 let how = if waits { format!(" Use: filer sign-in {}", account.address) } else { String::new() };
-                show(&|status| (status.state, status.left) = (format!("{e}{how}"), 0));
+                let drive = if matches!(e, Error::Offline(_)) { Drive::Offline } else { Drive::Problem };
+                show(&|status| (status.state, status.left, status.drive) = (format!("{e}{how}"), 0, drive));
                 // It may be another disk that is there when it is back, or
                 // another session.
                 if waits || matches!(e, Error::Stop(_)) {
@@ -191,7 +235,7 @@ async fn serve(mut account: Account, lock: Lock, news: Arc<Notify>) {
     if let Some(listening) = listening {
         listening.abort();
     }
-    show(&|status| *status = Status { state: LEAVING.into(), ..Status::default() });
+    show(&|status| *status = Status { state: LEAVING.into(), drive: BUSY, ..Status::default() });
     let done = match &mut engine {
         Some(engine) => part(&mut account, engine, ended).await,
         None => abandon(&mut account).await,
@@ -199,6 +243,10 @@ async fn serve(mut account: Account, lock: Lock, news: Arc<Notify>) {
     if let Err(e) = done {
         tracing::error!("signing out isn’t complete, and will go on: {e}");
         tokio::time::sleep(OFTEN).await;
+    } else if account.ended.is_some() {
+        show_end(&place);
+    } else {
+        place.leave();
     }
 }
 

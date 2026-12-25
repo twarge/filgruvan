@@ -164,9 +164,20 @@ From the menu bar, choose *Account…*, then *Add Server…*. Click *Enable* in
 Finder. Each server appears under a name taken from its address and syncs
 independently: `files.example.com` is *Example*, which Finder shows as
 *Filer - Example*. With only one server, Finder just says *Filer*. If
-one goes offline or signs you out, the others keep syncing. The menu bar icon
-flags problems and the menu identifies the affected server. *Sign Out…*
+one goes offline or signs you out, the others keep syncing. *Sign Out…*
 removes only that server's files from this Mac.
+
+The drive in the menu bar stands for all of them together, and the menu says
+which server it is about:
+
+| The drive | What it means |
+| --- | --- |
+| With a red xmark | Something needs you: a server signed you out or is turned off in Finder, an item can't be synced, or a question waits |
+| Above a line | Syncing. Dots that leave on the left are uploads, and dots that arrive from the right are downloads. Without dots, something is still waiting |
+| Alone | A server can't be reached, or not yet |
+| With a green checkmark | Everything is synced, on every server |
+
+If several apply, the first one counts. With *Reduce Motion* on, nothing moves.
 
 Signing back in to the same account preserves local files and pending edits.
 To use a different account on the same server, sign out of Pocket ID in your
@@ -241,6 +252,10 @@ while nobody is signed in to that computer, run `loginctl enable-linger`.
 
 All files are downloaded, so they have to fit on the disk. The service starts
 by itself when you sign in to the computer.
+
+On a desktop with a tray, a drive there shows the same as
+[on a Mac](#connect-another-server-or-account). Ubuntu and KDE have one. GNOME
+elsewhere needs the *AppIndicator* extension. Everything works without it, too.
 
 | Command | What it does |
 | --- | --- |

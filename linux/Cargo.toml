@@ -41,6 +41,8 @@ url = { version = "2", features = ["serde"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 openssl = "0.10"
 tokio-openssl = "0.6"
+# For the tray. D-Bus in Rust, without a library of the system's.
+zbus = { version = "6.8", default-features = false, features = ["service", "tokio"] }
 
 # Only to work on it. Nobody is meant to run it on a Mac.
 [target.'cfg(target_os = "macos")'.dependencies]

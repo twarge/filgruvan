@@ -233,6 +233,7 @@ async fn go_on(work: &Work, job: &Job) -> Result<bool> {
 
 /// Sends what is in a file. `None` for a hash that isn't known yet.
 async fn send(work: &Work, job: &Job, opened: Opened, hash: Option<String>) -> Result<()> {
+    let _moving = work.place.sending();
     let key = job.key();
     let look = opened.look;
     let base = job.was.as_ref().map(|was| was.rev);
@@ -272,6 +273,7 @@ async fn send(work: &Work, job: &Job, opened: Opened, hash: Option<String>) -> R
 pub async fn send_contents(
     work: &Work, opened: Opened, begun: Option<String>, note: impl Fn(&str) -> Result<()>,
 ) -> Result<(Opened, (String, String))> {
+    let _moving = work.place.sending();
     if opened.look.size <= PART as u64 {
         let data = Bytes::from(opened.part(0)?);
         return Ok((opened, send_bytes(work, data).await?));
@@ -449,6 +451,7 @@ async fn read_all(work: &Work, path: &str) -> Result<Bytes> {
 /// Writes what the server has at `path` to a file aside, and goes on where it
 /// was cut off. Returns its hash.
 pub async fn download(work: &Work, path: &str, aside: &str, item: Option<&Item>, size: u64, hash_there: Option<&String>) -> Result<String> {
+    let _moving = work.place.fetching();
     let key = format!("get:{aside}");
     let file = work.disk.continue_aside(aside)?;
     let mut at = file.metadata()?.len();

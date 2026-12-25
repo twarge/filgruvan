@@ -1,6 +1,7 @@
 //! Whom this computer syncs with, and where that is kept.
 
 use crate::{
+    drive::Drive,
     error::{Error, Result},
     server::Server,
     sync::Problem,
@@ -69,6 +70,18 @@ pub struct Status {
     /// When both sides were the same last, in seconds since 1970.
     pub synced: Option<i64>,
     pub is_unwatched: bool,
+    /// The same for the tray.
+    #[serde(skip)]
+    pub drive: Drive,
+}
+
+impl Status {
+    pub fn words(&self) -> String {
+        match self.left {
+            0 => self.state.clone(),
+            left => format!("{}: {left} left", self.state),
+        }
+    }
 }
 
 /// As long as it is kept, nobody else works on this account.

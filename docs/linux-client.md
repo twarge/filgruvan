@@ -103,7 +103,7 @@ Both compare the disk and the server with a record of what was last in sync. Sea
 | Compare nanoseconds, the inode and the time of the last change of any kind | [Seafile](https://github.com/haiwen/seafile/issues/3126) |
 | Ask about many deletions, above all where nobody is looking | Both |
 | A folder that is suddenly empty may be a disk that wasn't mounted | Inferred for Seafile |
-| The service first, the window later. Never rely on the icon | [Nextcloud](https://github.com/nextcloud/desktop/issues/4192), [Seafile](https://forum.seafile.com/t/578) |
+| The service first, the window later. Never rely on the icon ([ours](#the-drive-in-the-tray) is an extra) | [Nextcloud](https://github.com/nextcloud/desktop/issues/4192), [Seafile](https://forum.seafile.com/t/578) |
 | Quit means quit | [Nextcloud](https://github.com/nextcloud/desktop/issues/7653) |
 | Packages that the system updates, not only an AppImage | Both |
 
@@ -235,6 +235,15 @@ The first step is done, in about 5,900 lines, and 2,000 more for tests: more tha
 | Files with several names (hard links) | Each name is a file of its own on the server and on other computers |
 | When the server ends the session, files go one by one | The same, but without a flush for each. 4,700 files took over two minutes otherwise, and now 4 seconds |
 | *Moved* and *moved*: the last one counts | Except for two folders that each went into the other. There the server's order counts, and this computer takes its own move back |
+
+### The drive in the tray
+
+Added on 23 December 2026, with the same states as in [the Mac's menu bar](install.md#connect-another-server-or-account).
+
+- **An extra.** The service starts it and never waits for it. Without D-Bus, it looks again each minute. Without a tray, it waits for one to come. `filer status` still says everything.
+- **StatusNotifierItem**, with `zbus`, which is all Rust and needs no library of the system's. The menu only has the state in words, as GNOME shows neither an icon without a menu nor a tooltip.
+- **Drawn here**, pixel by pixel. Apple's symbols may only be used on Apple's systems. Ten frames a second while something moves, and none otherwise or if the desktop wants no animations.
+- **Tested** on Ubuntu 24.04 in GNOME Shell 46 without a screen, with its AppIndicator extension. Not on a real screen, and not in KDE or others.
 
 ### What was tried by hand, as a systemd service
 

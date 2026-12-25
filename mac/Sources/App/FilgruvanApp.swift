@@ -94,7 +94,7 @@ private struct MenuBarLabel: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Image(systemName: servers.symbol)
+        DriveIcon(status: servers.status)
             .accessibilityLabel("Filer, \(servers.words)")
             .task {
                 if servers.all.isEmpty, servers.problem == nil { show("account", openWindow) }

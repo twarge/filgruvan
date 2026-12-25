@@ -7,6 +7,7 @@
 
 use crate::{
     disk::{Disk, Look, What},
+    drive::Place,
     error::{Error, Result},
     item::{Item, Kind},
     names, package,
@@ -77,6 +78,8 @@ pub struct Work {
     pub settings: Settings,
     /// Whose files these are, for the names of conflicted copies.
     pub person: String,
+    /// Where the tray looks.
+    pub place: Place,
     records: Mutex<Records>,
 }
 
@@ -259,7 +262,7 @@ fn with_mark(name: &str, id: &str) -> String {
 impl Engine {
     /// `folder` is what the folder on the disk is known by.
     pub fn new(server: Server, disk: Disk, records: Records, folder: String, person: String, settings: Settings) -> Self {
-        let work = Work { server, disk, settings, person, records: Mutex::new(records) };
+        let work = Work { server, disk, settings, person, place: Place::default(), records: Mutex::new(records) };
         Self {
             work: Arc::new(work),
             folder,

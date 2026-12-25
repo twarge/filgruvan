@@ -65,13 +65,11 @@ struct HomeView: View {
 
 private struct ServerRow: View {
     @Environment(Sync.self) private var sync
+    @ScaledMetric(relativeTo: .title2) private var scale = 1.7
 
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: sync.needsAttention ? "exclamationmark.triangle.fill" : "externaldrive.fill")
-                .font(.title2)
-                .foregroundStyle(sync.needsAttention ? Color.orange : .accentColor)
-                .frame(width: 32)
+            DriveIcon(status: sync.status, scale: scale)
             VStack(alignment: .leading, spacing: 2) {
                 Text(sync.account.name).font(.headline)
                 Text(sync.account.user.name).font(.subheadline).foregroundStyle(.secondary)
