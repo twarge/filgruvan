@@ -29,12 +29,59 @@ In Certificates, Identifiers & Profiles, for team 257KW9ZJFP:
 The app is called *Filer* on the device. That is only its display name. The
 store's name has to be free, and "Filer" probably isn't.
 
+## Once: secrets
+
+`.github/workflows/mac.yml` signs and uploads the Mac app. It works like the
+`appstore.yml` of Twarge's other apps and uses the same secrets. They belong to
+the twarge organization on GitHub, which shares them with this repository. Only
+if one is replaced, or in a fork, do they have to be made again:
+
+| Secret | What it is | Where it comes from |
+| --- | --- | --- |
+| `ASC_KEY_ID` | The API key's ID, 10 characters | App Store Connect › Users and Access › Integrations › App Store Connect API. The key needs the *Admin* role, or Apple doesn't let it sign |
+| `ASC_ISSUER_ID` | The issuer's ID, a UUID | The same page, above the keys |
+| `ASC_KEY_P8` | The text of `AuthKey_….p8`, not in base64 | Downloaded when the key is made, and only then |
+| `BUILD_CERTIFICATE_BASE64` | An *Apple Development* certificate of team 257KW9ZJFP with its private key, as a `.p12` in base64 | Keychain Access › My Certificates › Export, then `base64 -i FILE` |
+| `P12_PASSWORD` | The password of that `.p12` | Chosen when exporting it |
+
+There is no certificate or profile for the store among them. With the API key,
+Xcode signs with a certificate that Apple keeps, and makes the profiles for the
+app and its extension.
+
+The workflow runs on the organization's `xcode-27` runners. Their runner group
+has to be open to this repository, in the organization's settings under Actions ›
+Runner groups.
+
 ## Each release
 
-1. Set `MARKETING_VERSION` in `mac/project.yml` and run `xcodegen` in `mac`.
-2. In Xcode, archive the *Filgruvan* scheme for the Mac and the *Phone* scheme
-   for iOS, and upload both.
-3. Choose the builds on each platform's version page and submit them.
+**Mac**
+
+1. Choose a version above the last one in the store and push a tag with it:
+
+   ```bash
+   git tag mac-v1.0.0 && git push origin mac-v1.0.0
+   ```
+
+   The version comes from the tag, not from `mac/project.yml`. The workflow tests
+   the app, archives it, signs it and uploads it to App Store Connect. The build
+   number comes from the workflow and always goes up. If something fails on the
+   way, run the failed jobs again.
+2. Once Apple has processed the build, choose it on the version's page in App
+   Store Connect and submit it for review. The workflow doesn't do that.
+
+Each change to `mac/` on `main` or in a pull request is tested and archived too,
+without signing. To try the signing as well, run *Mac app* by hand under Actions
+with *sign* ticked. That uploads nothing, but Xcode may register the identifiers
+and make profiles in the developer account.
+
+Don't archive the real scheme on a Mac where the app is in use. Archiving
+registers the new copy with macOS, which may then prefer its extension.
+
+**iPhone and iPad**, by hand for now: set `MARKETING_VERSION` in
+`mac/project.yml`, run `make project`, archive the *Phone* scheme in Xcode and
+upload it. A workflow for them needs a second job like `store` with that scheme,
+`generic/platform=iOS` and `ASC_PLATFORM: IOS`, and what is
+[still needed](#still-needed) for iOS.
 
 ## Texts
 
@@ -141,6 +188,13 @@ and that there is no public place in the app.
 - **A privacy manifest** (`PrivacyInfo.xcprivacy`) in the app and the extension
   for iOS. They use `UserDefaults`, their own (CA92.1) and the app group's
   (1C8F.1), and look at the free disk space (E174.1).
-- **`ITSAppUsesNonExemptEncryption`** in the apps' Info.plists, once decided.
+- **`ITSAppUsesNonExemptEncryption`** in the apps' Info.plists, once decided. Until
+  then App Store Connect asks about each build.
 - **The identifiers and the app record** above.
-- **A workflow that uploads**, like Wye's `appstore.yml`, or two archives by hand.
+- **A link to the privacy policy** in the app. The guidelines
+  [ask for one](https://developer.apple.com/app-store/review/guidelines/#5.1.1)
+  there as well as in the store.
+- **A name that fits.** The store would say *Filgruvan* and the Mac *Filer*. The
+  guidelines want the two to be
+  [similar](https://developer.apple.com/app-store/review/guidelines/#2.3.8).
+  "Filgruvan Filer" in the store would answer that.
