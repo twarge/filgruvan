@@ -204,7 +204,18 @@ pub type TlsStream = tokio_openssl::SslStream<TcpStream>;
 pub struct Tls(ssl::SslAcceptor);
 
 const SUITES: &str = "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256";
-const GROUPS: &str = "P-256:P-384";
+/// What is recorded today stays secret from the quantum computers of later. The
+/// hybrid holds as long as one of its halves does. A client that has it but
+/// guessed another is asked again, as "/" says. It takes OpenSSL 3.5.
+const HYBRID: &str = "X25519MLKEM768 / P-256:P-384";
+const CURVES: &str = "P-256:P-384";
+
+/// The hybrid first where there is one. FIPS mode keeps to the curves that the
+/// certificates for Ubuntu name.
+fn choose_groups(tls: &mut ssl::SslContextBuilder) -> Result<(), ErrorStack> {
+    let is_fips = unsafe { EVP_default_properties_is_fips_enabled(ptr::null_mut()) } == 1;
+    if !is_fips && tls.set_groups_list(HYBRID).is_ok() { Ok(()) } else { tls.set_groups_list(CURVES) }
+}
 
 impl Tls {
     /// From a certificate chain and its private key, both in PEM.
@@ -214,7 +225,7 @@ impl Tls {
             let mut tls = ssl::SslAcceptor::mozilla_modern_v5(ssl::SslMethod::tls_server())?;
             tls.set_min_proto_version(Some(ssl::SslVersion::TLS1_3))?;
             tls.set_ciphersuites(SUITES)?;
-            tls.set_groups_list(GROUPS)?;
+            choose_groups(&mut tls)?;
             if let Some(leaf) = chain.next() {
                 tls.set_certificate(&leaf)?;
             }

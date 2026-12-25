@@ -6,8 +6,34 @@ is server-side, not end-to-end. The NAS holds encrypted files under random
 names. The master key stays on the server.
 
 The server generates an AES-256-GCM key for each file and wraps it with the
-master key using AES Key Wrap. Connections require TLS 1.3 with AES-GCM and
-either P-256 or P-384.
+master key using AES Key Wrap. Connections require TLS 1.3 with AES-GCM.
+
+## Quantum computers
+
+Someone could record a connection today and decrypt it once quantum computers
+are good enough. Against that, both ends agree on their keys with
+X25519MLKEM768 where they can. It joins an elliptic curve with ML-KEM and holds
+as long as one of the two does. Otherwise they use P-256 or P-384.
+
+| Where | X25519MLKEM768 |
+| --- | --- |
+| Server or `filer` on Linux | With OpenSSL 3.5 or later, as in Ubuntu 26.04. Ubuntu 24.04 has 3.0 |
+| Either of them in FIPS mode | Not used, as the certificates below for Ubuntu don't cover it |
+| Server on a Mac | From macOS 26, if it was built with Xcode 26 or later |
+| Macs, iPhones, iPads and browsers | The system or the browser decides |
+
+A client that has it gets it, even if it would rather use a curve. To see
+what a server uses, with OpenSSL 3.5 or later:
+
+```bash
+openssl s_client -connect files.example.com:443 </dev/null 2>/dev/null | grep -i 'group'
+```
+
+Stored files need no change: AES-256 and SHA-256 hold against quantum computers
+too. Certificates, passkeys and Pocket ID's signatures still use elliptic curves
+or RSA. Recorded connections don't depend on them.
+
+## Modules and certificates
 
 Filgruvan uses the operating system's cryptographic module. FIPS 140-3
 validation depends on the module version and platform.

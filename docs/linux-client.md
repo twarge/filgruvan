@@ -202,7 +202,7 @@ Each step checks once more, right before it acts, that things are as it thinks. 
 
 ### Cryptography
 
-The system's OpenSSL, linked dynamically and never bundled: TLS 1.3 with AES-GCM on P-256 or P-384 only, and SHA-256 through EVP. In FIPS mode that is Canonical's validated module, as on the server. This also means that a Flatpak, which brings its own OpenSSL, can't make that claim.
+The system's OpenSSL, linked dynamically and never bundled: TLS 1.3 with AES-GCM, and SHA-256 through EVP. Keys are agreed on with [X25519MLKEM768](encryption.md#quantum-computers) from OpenSSL 3.5 on, and otherwise with P-256 or P-384. In FIPS mode, OpenSSL is Canonical's validated module, as on the server, and only the two curves are used. This also means that a Flatpak, which brings its own OpenSSL, can't make that claim.
 
 ### A crate of its own
 

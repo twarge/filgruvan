@@ -203,6 +203,41 @@ public func agreementAgree(
     }
 }
 
+/// Whether this macOS has ML-KEM, and the Xcode that built this knew of it.
+@_cdecl("fg_hybrid_exists")
+public func hybridExists() -> Bool {
+    #if compiler(>=6.2)
+    if #available(macOS 26, *) { return true }
+    #endif
+    return false
+}
+
+/// The server's end of X25519MLKEM768. `peer` has 1184 bytes for ML-KEM and 32
+/// for X25519, `shareOut` room for 1088 and 32, and `secretOut` for 32 and 32.
+@_cdecl("fg_hybrid_answer")
+public func hybridAnswer(
+    _ peer: UnsafePointer<UInt8>, _ peerCount: Int,
+    _ shareOut: UnsafeMutablePointer<UInt8>, _ secretOut: UnsafeMutablePointer<UInt8>
+) -> Int32 {
+    #if compiler(>=6.2)
+    status {
+        guard #available(macOS 26, *), peerCount == 1184 + 32 else { throw Refused() }
+        let peer = borrowed(peer, peerCount)
+        let kem = try MLKEM768.PublicKey(rawRepresentation: Data(peer[..<1184])).encapsulate()
+        let own = Curve25519.KeyAgreement.PrivateKey()
+        let secret = try own.sharedSecretFromKeyAgreement(with: .init(rawRepresentation: Data(peer[1184...])))
+        // Some points give zeros with every key (RFC 7748, 6.1).
+        guard secret.withUnsafeBytes({ $0.reduce(0, |) }) != 0, kem.encapsulated.count == 1088 else { throw Refused() }
+        kem.encapsulated.copyBytes(to: shareOut, count: 1088)
+        own.publicKey.rawRepresentation.copyBytes(to: shareOut + 1088, count: 32)
+        kem.sharedSecret.withUnsafeBytes { secretOut.update(from: $0.bindMemory(to: UInt8.self).baseAddress!, count: 32) }
+        secret.withUnsafeBytes { (secretOut + 32).update(from: $0.bindMemory(to: UInt8.self).baseAddress!, count: 32) }
+    }
+    #else
+    -1
+    #endif
+}
+
 private final class Signer {
     enum Key {
         case p256(P256.Signing.PrivateKey)

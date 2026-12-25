@@ -2002,6 +2002,25 @@ async fn a_server_can_leave_it_to_each_mac_what_to_keep_downloaded() {
     assert_eq!(kept[0]["id"], own.as_str());
 }
 
+/// X25519MLKEM768, as OpenSSL numbers a group that has no name of its own.
+const HYBRID: i32 = 0x0100_0000 | 0x11ec;
+
+/// What the two ends made their secret with.
+fn group_of(ssl: &openssl::ssl::SslRef) -> i32 {
+    use foreign_types::ForeignTypeRef;
+    const NEGOTIATED_GROUP: i32 = 134;
+    unsafe { openssl_sys::SSL_ctrl(ssl.as_ptr(), NEGOTIATED_GROUP, 0, std::ptr::null_mut()) as i32 }
+}
+
+/// Apple's has it from macOS 26 on, and OpenSSL from 3.5.
+fn server_has_hybrid() -> bool {
+    let status = filgruvan::crypto::status();
+    if !status.module.contains("Apple") {
+        return !status.fips_mode;
+    }
+    status.platform.split([' ', '.']).nth(1).and_then(|major| major.parse::<u32>().ok()).is_some_and(|major| major >= 26)
+}
+
 /// TLS with an ordinary client, and with ones that insist on the unapproved.
 #[tokio::test(flavor = "multi_thread")]
 async fn tls_offers_only_approved_algorithms() {
@@ -2046,6 +2065,7 @@ async fn tls_offers_only_approved_algorithms() {
                     ssl.version_str().to_owned(),
                     ssl.current_cipher().unwrap().name().to_owned(),
                     ssl.selected_alpn_protocol().map(|p| String::from_utf8_lossy(p).into_owned()),
+                    group_of(ssl),
                 );
                 // Something must really be readable, as TLS 1.3 fails late.
                 use std::io::{Read, Write};
@@ -2060,7 +2080,7 @@ async fn tls_offers_only_approved_algorithms() {
             .await
             .unwrap()
         };
-        let (version, cipher, protocol) = connect(|_| {}).await.unwrap_or_else(|e| panic!("key {n}: {e}"));
+        let (version, cipher, protocol, _) = connect(|_| {}).await.unwrap_or_else(|e| panic!("key {n}: {e}"));
         assert_eq!((&*version, &*cipher, protocol.as_deref()), ("TLSv1.3", "TLS_AES_256_GCM_SHA384", Some("h2")));
         connect(|c| c.set_alpn_protos(b"\x08http/1.1").unwrap()).await.unwrap();
         let small = connect(|c| {
@@ -2070,6 +2090,21 @@ async fn tls_offers_only_approved_algorithms() {
         });
         assert_eq!(small.await.unwrap().1, "TLS_AES_128_GCM_SHA256");
         assert!(connect(|c| c.set_groups_list("X25519").unwrap()).await.is_err(), "X25519");
+        assert_eq!(connect(|c| c.set_groups_list("P-384:P-256").unwrap()).await.unwrap().3, Nid::SECP384R1.as_raw());
+        // The hybrid with ML-KEM, if this computer has it at both ends. FIPS mode doesn't use it.
+        let is_known = SslConnector::builder(SslMethod::tls_client()).unwrap().set_groups_list("X25519MLKEM768").is_ok();
+        if is_known && server_has_hybrid() {
+            // Whatever the client likes better or guessed first.
+            let choices: [fn(&mut SslConnectorBuilder); 4] = [
+                |_| {},
+                |c| c.set_groups_list("X25519MLKEM768").unwrap(),
+                |c| c.set_groups_list("P-256:X25519MLKEM768").unwrap(),
+                |c| c.set_groups_list("X25519:P-384:X25519MLKEM768").unwrap(),
+            ];
+            for (n, choice) in choices.into_iter().enumerate() {
+                assert_eq!(connect(choice).await.unwrap().3, HYBRID, "choice {n}");
+            }
+        }
         assert!(connect(|c| c.set_ciphersuites("TLS_CHACHA20_POLY1305_SHA256").unwrap()).await.is_err(), "ChaCha20");
         assert!(connect(|c| c.set_max_proto_version(Some(SslVersion::TLS1_2)).unwrap()).await.is_err(), "TLS 1.2");
     }
