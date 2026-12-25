@@ -27,7 +27,7 @@ Use macOS 15 or later. If you received a built app, put **Filgruvan.app** in App
 
 Open Filer, enter the files address, complete sign-in and click **Enable** when Finder asks. Keep **Open at login** enabled. Look under Locations in Finder. The menu bar icon [shows how syncing is going](install.md#connect-another-server-or-account) and opens account settings and **Sync Status…**.
 
-For another server use **Account… → Add Server…**. To use a different account on the same server, sign out of Pocket ID in the browser first. Check the location name before moving files. Renaming a drive changes its local path, including paths in scripts. See [multiple accounts](install.md#connect-another-server-or-account). Each location has its own download choices, even when two accounts can see the same shared folder.
+For another server use **Account… → Add Server…**. To use a different account on the same server, sign out of Pocket ID in the browser first. Servers that you use on your other devices are listed there already, by way of iCloud. Check the location name before moving files. An administrator chooses it, and a new one changes the drive’s local path, including paths in scripts. See [multiple accounts](install.md#connect-another-server-or-account). Each location has its own download choices, even when two accounts can see the same shared folder.
 
 ### iPhone and iPad
 

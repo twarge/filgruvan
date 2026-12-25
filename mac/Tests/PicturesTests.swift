@@ -78,10 +78,19 @@ import Testing
         try await windows(several, "several")
         try await draw(AccountView(adding: "").environment(several), "several-adding")
         try await draw(AccountView(note: "This Mac was already signed in there as Ann Berg.").environment(several), "several-note")
-        try await several.rename(several.all[1], to: "Work")
+        try await several.all[1].takeName?("Work")
         try await windows(several, "several-renamed")
-        try await draw(RenameView(sync: several.all[0], text: "Work").environment(several), "several-renaming")
         try await draw(AccountView().environment(try self.servers([])), "none-account")
+        let (cloud, settings) = (FakeCloud(), try #require(UserDefaults(suiteName: "pictures-\(UUID().uuidString)")))
+        for address in ["files.example.com", "files.example.org"] {
+            let account = Account(address: URL(string: "https://\(address)")!, token: "x", user: .init(id: "x", name: "Ann Berg", email: ""))
+            Elsewhere(cloud, settings: settings).add(account, isNew: true)
+        }
+        try await draw(AccountView().environment(Servers(finder: FakeFinder(), store: MemoryStore(), elsewhere: Elsewhere(cloud, settings: settings))), "none-elsewhere")
+        let other = Servers(finder: FakeFinder(), store: MemoryStore(), elsewhere: Elsewhere(cloud, settings: settings))
+        try await other.use(home)
+        try await draw(AccountView().environment(other), "one-elsewhere")
+        await other.all[0].stop()
         several.open(AppLink(.history, item: nil, server: "gone").url)
         try await draw(HistoryView().environment(several), "several-history-gone", .init(width: 1000, height: 680), dark: true)
         for sync in calm.all + one.all + several.all { await sync.stop() }

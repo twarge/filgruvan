@@ -19,7 +19,11 @@ In Certificates, Identifiers & Profiles, for team 257KW9ZJFP:
 | Phone | `com.twarge.filgruvan` | iOS | `group.com.twarge.filgruvan` |
 | PhoneFiles | `com.twarge.filgruvan.files` | iOS | the same |
 
-1. Register both bundle IDs, each for iOS and macOS, with **App Groups** on.
+1. Register both bundle IDs, each for iOS and macOS, with **App Groups** on. For
+   `com.twarge.filgruvan` also turn on **iCloud**. It needs no container, as it
+   only keeps [the addresses of servers](install.md#connect-another-server-or-account)
+   in iCloud's key-value storage. Without this, Xcode refuses to sign the app. The
+   first signed build does it by itself if Xcode may register things (`-allowProvisioningUpdates`).
 2. Register `group.com.twarge.filgruvan` and select it on both. The Mac's group
    starts with the team's ID and needs no registering.
 3. In App Store Connect choose *New App*: iOS and macOS, name **Filgruvan**,
@@ -161,7 +165,8 @@ legal advice.
 ## App Privacy
 
 **Data Not Collected.** Files and names go to the server the user chose, which
-Twarge doesn't run. No tracking. `mac/Support/PrivacyInfo.xcprivacy` says the same, and why the app for
+Twarge doesn't run. The addresses of servers go to the person's own iCloud, where
+Twarge can't see them. No tracking. `mac/Support/PrivacyInfo.xcprivacy` says the same, and why the app for
 iPhone and iPad uses its settings and the dates of files. Apple wants that from it,
 but not from the Mac app.
 

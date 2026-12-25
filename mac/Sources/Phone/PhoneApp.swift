@@ -28,9 +28,9 @@ struct PhoneApp: App {
 final class Delegate: NSObject, UIApplicationDelegate {
     private let notifier = SystemNotifier()
     #if DEBUG
-    private(set) lazy var servers = ScreenshotMode.servers ?? Servers(notifier: notifier)
+    private(set) lazy var servers = ScreenshotMode.servers ?? Servers(notifier: notifier, elsewhere: Elsewhere(NSUbiquitousKeyValueStore.default))
     #else
-    private(set) lazy var servers = Servers(notifier: notifier)
+    private(set) lazy var servers = Servers(notifier: notifier, elsewhere: Elsewhere(NSUbiquitousKeyValueStore.default))
     #endif
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {

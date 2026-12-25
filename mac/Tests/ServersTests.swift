@@ -225,7 +225,7 @@ final class MemoryStore: AccountStore {
 
         #expect(try await servers.use(someone("after", "Ann Berg", "Ann@Example.com")))
         #expect(servers.all.map(\.account.name) == ["Example"] && servers.all[0].account.user.id == "after")
-        #expect(finder.known.map(\.name) == ["Example"] && servers.ownName(of: servers.all[0]) == "Example")
+        #expect(finder.known.map(\.name) == ["Example"])
 
         // Someone else is, also where the first was signed out.
         try await servers.all[0].signOut()
@@ -306,20 +306,19 @@ final class MemoryStore: AccountStore {
 
     // MARK: Names in Finder
 
-    @Test func onlyUsableNamesAreTaken() throws {
-        let taken = ["files.example.org", "My Files"]
-        #expect(try Account.chosenName("  Work é😀 \n", besides: taken) == "Work é😀")
-        #expect(try Account.chosenName(String(repeating: "x", count: 60), besides: taken).count == 60)
-        for (bad, why) in [
-            ("", "Enter"), (" \n ", "Enter"), ("a/b", "can’t contain"), ("a:b", "can’t contain"), ("a\nb", "can’t contain"),
-            (String(repeating: "x", count: 61), "too long"), (String(repeating: "👨‍👩‍👧‍👦", count: 20), "too long"),
-            ("FILES.example.org", "already"), ("my files", "already"), ("MyFiles", "already"),
-        ] {
-            do {
-                _ = try Account.chosenName(bad, besides: taken)
-                Issue.record("took \(bad)")
-            } catch { #expect(error.localizedDescription.contains(why), "\(bad)") }
-        }
+    @Test func theServerSaysTheName() {
+        let ann = account("https://files.example.com").at("x", named: "Example")
+        #expect(ann.name(as: "Work", besides: [], sharing: false) == "Work")
+        #expect(ann.name(as: "Example", besides: ["Work"], sharing: true) == "Example", "it has that name")
+        #expect(ann.name(as: "Work", besides: ["work"], sharing: false) == "files.example.com", "another server's")
+        #expect(ann.name(as: "Work", besides: ["Work"], sharing: true) == "Work (Ann Berg)")
+        #expect(ann.at("x", named: "Work (Ann Berg)").name(as: "Work", besides: ["Work"], sharing: true) == "Work (Ann Berg)")
+        #expect(ann.name(as: "../a:b", besides: [], sharing: false) == "..-a-b")
+        #expect(ann.name(as: " ", besides: [], sharing: false) == "Example")
+        var new = account("https://files.example.com")
+        new.given = "Work"
+        #expect(new.settled(among: [], []).title == "Work")
+        #expect(new.settled(among: [], [KnownPlace(id: new.ownPlace, name: "Old", owner: new.ownPlace)]).given == nil, "that place has yet to get it")
     }
 
     @Test func aNewNameShowsAndStays() async throws {
@@ -328,19 +327,19 @@ final class MemoryStore: AccountStore {
         try await servers.use(account("http://localhost:2"))
         let (sync, other) = (servers.all[0], servers.all[1])
         #expect(sync.id == Self.ann && sync.account.fullName == "localhost")
-        await #expect(throws: Account.BadName.self) { try await servers.rename(sync, to: "LOCALHOST port 2") }
-        #expect(sync.account.name == "localhost")
 
-        try await servers.rename(sync, to: " Work ")
+        try await sync.takeName?(" Work ")
         #expect(sync.account.name == "Work" && sync.account.fullName == "Work (localhost port 1)")
         #expect(finder.known.first { $0.id == Self.ann }?.name == "Work" && finder.count("remove", Self.ann) == 0)
         #expect(store.entry(Keychain.old)?.title == "Work" && store.entry(Keychain.old)?.token == "old" && store.names.count == 2)
         #expect(servers.all.map(\.account.name) == ["localhost port 2", "Work"], "sorted anew")
-        await #expect(throws: Account.BadName.self) { try await servers.rename(other, to: "work") }
+        try await other.takeName?("work")
+        #expect(other.account.name == "localhost port 2" && other.account.given == "work", "only one can have it")
 
         // Signing in again, also after the server ended the session.
         #expect(try await servers.use(account()) == false)
-        #expect(sync.account.name == "Work" && sync.account.token == "new" && store.entry(Keychain.old)?.title == "Work")
+        #expect(sync.account.name == "Work" && sync.account.token == "new" && sync.account.given == " Work ")
+        #expect(store.entry(Keychain.old)?.title == "Work")
         for sync in servers.all { await sync.stop() }
 
         // The app starts again, and gives the place the name it has.
@@ -348,10 +347,9 @@ final class MemoryStore: AccountStore {
         #expect(again.all.map(\.account.name) == ["localhost port 2", "Work"])
         try await until("the place is made sure of") { finder.count("add", Self.ann) == 4 }
         #expect(finder.known.first { $0.id == Self.ann }?.name == "Work")
-
-        // Back to the address.
-        try await again.rename(again.all[1], to: again.ownName(of: again.all[1]))
-        #expect(again.all.map(\.account.name) == ["localhost port 1", "localhost port 2"])
+        // Said again, it is no reason to bother macOS.
+        try await again.all[1].takeName?("Work")
+        #expect(finder.count("add", Self.ann) == 4 && again.all[1].account.given == "Work")
         for sync in again.all { await sync.stop() }
     }
 
@@ -360,19 +358,16 @@ final class MemoryStore: AccountStore {
         let servers = Servers(finder: finder, store: store)
         let sync = servers.all[0]
         try await until("the place is there") { finder.known.count == 1 }
-        // One that no account here belongs to.
-        finder.known.append(KnownPlace(id: "lost", name: "Lost"))
-        await #expect(throws: Account.BadName.self) { try await servers.rename(sync, to: "lost") }
         finder.failing = ["add"]
-        await #expect(throws: (any Error).self) { try await servers.rename(sync, to: "Work") }
+        await #expect(throws: (any Error).self) { try await sync.takeName?("Work") }
         finder.failing = []
         store.fail("save")
-        await #expect(throws: NSError.self) { try await servers.rename(sync, to: "Work") }
+        await #expect(throws: NSError.self) { try await sync.takeName?("Work") }
         #expect(sync.account.name == "localhost" && finder.known[0].name == "localhost" && store.entry(Keychain.old)?.title == nil)
         store.fail()
         for (code, name) in [(CocoaError.Code.xpcConnectionInterrupted, "Work"), (.xpcConnectionInvalid, "Home")] {
             finder.interrupted = code
-            try await servers.rename(sync, to: name)
+            try await sync.takeName?(name)
             #expect(finder.interrupted == nil && sync.account.name == name && finder.known[0].name == name)
         }
         await sync.stop()
