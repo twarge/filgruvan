@@ -127,15 +127,16 @@ struct DriveLook: Equatable, Sendable {
 
     // MARK: Drawing
 
-    static let size = CGSize(width: 21, height: 22)
-    /// The drive as large as other symbols in the menu bar.
-    private static let points = 13.0
+    /// As high as the menu bar lets a picture be.
+    static let size = CGSize(width: 26, height: 22)
+    /// The drive as large as fits there with the line under it.
+    private static let points = 16.0
 
     /// With the origin at the top left, in the current context.
     func draw(in context: CGContext, ink: CGColor) {
         // Where the menu bar puts a symbol of its own.
         let middle = CGPoint(x: Self.size.width / 2, y: Self.size.height / 2 - 0.5)
-        let drive = CGRect(x: middle.x - 7.5, y: middle.y - 5.4, width: 15, height: 10.8)
+        let drive = CGRect(x: middle.x - 9.5, y: middle.y - 6.55, width: 18.8, height: 13.65)
         context.beginTransparencyLayer(auxiliaryInfo: nil)
         drawDrive(around: middle)
         context.setFillColor(CGColor(gray: 0, alpha: 1))
@@ -144,10 +145,10 @@ struct DriveLook: Equatable, Sendable {
         context.setBlendMode(.sourceIn)
         context.setFillColor(ink)
         context.fill(CGRect(origin: .zero, size: Self.size))
-        let badge = CGPoint(x: drive.minX + 1.1, y: drive.maxY - 2.3)
+        let badge = CGPoint(x: drive.minX + 1.7, y: drive.maxY - 3.3)
         let shown = Self.eased(min(check + cross, 1))
         context.setBlendMode(.clear)
-        context.fill(circle: badge, 4.3 * shown)
+        context.fill(circle: badge, 5.8 * shown)
         context.endTransparencyLayer()
         drawBadge(in: context, at: badge, shown)
     }
@@ -175,15 +176,15 @@ struct DriveLook: Equatable, Sendable {
     private func drawLine(in context: CGContext, under drive: CGRect) {
         guard line > 0 else { return }
         let grown = Self.eased(line)
-        let hub = CGPoint(x: drive.midX, y: drive.maxY + 3 * grown)
-        let (size, reach) = (1.45, 8.5)
+        let hub = CGPoint(x: drive.midX, y: drive.maxY + 2.4 * grown)
+        let (size, reach) = (1.65, 10.4)
         context.setAlpha(0.45)
         context.addPath(CGPath(
             roundedRect: CGRect(x: hub.x - reach * grown, y: hub.y - 0.5, width: 2 * reach * grown, height: 1),
             cornerWidth: min(0.5, reach * grown), cornerHeight: 0.5, transform: nil))
         context.fillPath()
         context.setAlpha(1)
-        context.fill(CGRect(x: hub.x - 0.55, y: drive.maxY - 0.3, width: 1.1, height: hub.y - drive.maxY + 0.3))
+        context.fill(CGRect(x: hub.x - 0.65, y: drive.maxY - 0.3, width: 1.3, height: hub.y - drive.maxY + 0.3))
         context.fill(circle: hub, size * grown)
         let dots = 2
         for dot in 0..<dots {
@@ -193,7 +194,7 @@ struct DriveLook: Equatable, Sendable {
             // At the drive, the hub covers them.
             let dot = { (away: Double, side: Double, shown: Double) in
                 let place = CGPoint(x: hub.x + side * (size + (reach - size) * away) * grown, y: hub.y)
-                context.fill(circle: place, 1.25 * min(1, (1 - away) * 4) * grown * shown)
+                context.fill(circle: place, 1.4 * min(1, (1 - away) * 4) * grown * shown)
             }
             if up > 0 { dot(way, -1, up) }
             if down > 0 { dot(1 - way, 1, down) }
@@ -215,18 +216,18 @@ struct DriveLook: Equatable, Sendable {
         for (color, part) in [(good, 1), (bad, isBad)] where part > 0 {
             context.setAlpha(part)
             context.setFillColor(color)
-            context.fill(circle: .zero, 3.4)
+            context.fill(circle: .zero, 4.7)
         }
         context.setStrokeColor(CGColor(gray: 1, alpha: 1))
-        context.setLineWidth(1)
+        context.setLineWidth(1.4)
         context.setLineCap(.round)
         context.setLineJoin(.round)
         context.setAlpha(1 - isBad)
-        context.addLines(between: [CGPoint(x: -1.45, y: 0.15), CGPoint(x: -0.4, y: 1.35), CGPoint(x: 1.5, y: -1.35)])
+        context.addLines(between: [CGPoint(x: -2, y: 0.2), CGPoint(x: -0.55, y: 1.85), CGPoint(x: 2.05, y: -1.85)])
         context.strokePath()
         context.setAlpha(isBad)
-        for side in [-1.25, 1.25] {
-            context.addLines(between: [CGPoint(x: -side, y: -1.25), CGPoint(x: side, y: 1.25)])
+        for side in [-1.7, 1.7] {
+            context.addLines(between: [CGPoint(x: -side, y: -1.7), CGPoint(x: side, y: 1.7)])
         }
         context.strokePath()
     }

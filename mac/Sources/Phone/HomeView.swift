@@ -67,7 +67,7 @@ struct HomeView: View {
 
 private struct ServerRow: View {
     @Environment(Sync.self) private var sync
-    @ScaledMetric(relativeTo: .title2) private var scale = 1.7
+    @ScaledMetric(relativeTo: .title2) private var scale = 1.4
 
     var body: some View {
         HStack(spacing: 14) {
