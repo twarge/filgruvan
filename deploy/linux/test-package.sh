@@ -31,11 +31,11 @@ database=/var/lib/filgruvan/filgruvan.db
 copies=/var/backups/filgruvan-server
 newest() { sudo sh -c "ls -d $copies/*_before_$1 | tail -1"; }
 
-# The same package as other versions, one of which doesn't work.
-for version in 0.1.0-1 0.2.0-1 0.3.0-1; do
+# The same package as later versions, one of which doesn't work.
+for version in 91.0.0-1 92.0.0-1 93.0.0-1; do
     dpkg-deb -R "$package" new
     sed -i "s/^Version: .*/Version: $version/" new/DEBIAN/control
-    [ $version != 0.3.0-1 ] || printf '#!/bin/sh\nexit 1\n' > new/usr/bin/filgruvan
+    [ $version != 93.0.0-1 ] || printf '#!/bin/sh\nexit 1\n' > new/usr/bin/filgruvan
     dpkg-deb --root-owner-group -Zgzip -z1 -b new $version.deb > /dev/null
     rm -r new
 done
@@ -70,29 +70,29 @@ kept=$(secrets) id=$(store $database)
 echo "Update while it runs"
 for day in 1 2 3 4 5 6; do sudo mkdir -p -m 0700 $copies/2020010$day-000000_before_0; done
 before=$(pid)
-ok "updates" 'get ./0.1.0-1.deb'
+ok "updates" 'get ./91.0.0-1.deb'
 ok "runs anew" '[ "$(pid)" != "$before" ] && serves'
-ok "has a sound copy of the database" '[ "$(store "$(newest 0.1.0-1)/filgruvan.db")" = "$id" ]'
-ok "which only root can open" '[ "$(sudo stat -c "%U %a" "$(newest 0.1.0-1)")" = "root 700" ]'
+ok "has a sound copy of the database" '[ "$(store "$(newest 91.0.0-1)/filgruvan.db")" = "$id" ]'
+ok "which only root can open" '[ "$(sudo stat -c "%U %a" "$(newest 91.0.0-1)")" = "root 700" ]'
 ok "keeps five of them" '[ "$(sudo ls $copies | wc -l)" = 5 ]'
 
 echo "Update without room for a copy"
 sudo mv $copies $copies.away && sudo touch $copies
-ok "is refused" '! get ./0.2.0-1.deb && grep -q "nothing was changed" log'
-ok "leaves the old version serving" '[ "$(dpkg-query -W -f "\${Version} \${Status}" filgruvan-server)" = "0.1.0-1 install ok installed" ] && serves'
+ok "is refused" '! get ./92.0.0-1.deb && grep -q "nothing was changed" log'
+ok "leaves the old version serving" '[ "$(dpkg-query -W -f "\${Version} \${Status}" filgruvan-server)" = "91.0.0-1 install ok installed" ] && serves'
 sudo rm $copies && sudo mv $copies.away $copies
 
 echo "Update to a version that doesn't start"
-ok "says so" '! get ./0.3.0-1.deb && grep -q "start. See" log'
+ok "says so" '! get ./93.0.0-1.deb && grep -q "start. See" log'
 sudo systemctl stop filgruvan
 sudo rm -f $database-wal $database-shm
-sudo sh -c "cp -p $(newest 0.3.0-1)/filgruvan.db* /var/lib/filgruvan/"
-ok "goes back" 'get ./0.1.0-1.deb'
+sudo sh -c "cp -p $(newest 93.0.0-1)/filgruvan.db* /var/lib/filgruvan/"
+ok "goes back" 'get ./91.0.0-1.deb'
 ok "serves the same store" 'serves && [ "$(store $database)" = "$id" ]'
 
 echo "Update while it is stopped"
 sudo systemctl stop filgruvan
-ok "leaves it stopped, but on" 'get ./0.2.0-1.deb && [ "$(state)" = inactive ] && systemctl is-enabled -q filgruvan'
+ok "leaves it stopped, but on" 'get ./92.0.0-1.deb && [ "$(state)" = inactive ] && systemctl is-enabled -q filgruvan'
 sudo systemctl start filgruvan
 ok "starts" serves
 
