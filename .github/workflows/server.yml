@@ -113,7 +113,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: xcodebuild -version && rustup toolchain install 1.97 --profile minimal && rustup default 1.97
+      # With 1.97, macOS 27 refuses to load the macros that Xcode 27 linked ("can't find crate").
+      - run: xcodebuild -version && rustup toolchain install 1.99.1 --profile minimal && rustup default 1.99.1
       # Some tests compare Apple's cryptography with OpenSSL's.
       - run: cd server && cargo test --locked --no-fail-fast
       - run: cd server && cargo build --locked --release --bin filgruvan
