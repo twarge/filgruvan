@@ -1,0 +1,706 @@
+{
+  "default-configuration": "Debug",
+  "configurations": [
+    "Debug",
+    "Release",
+  ],
+  "localizations": {
+    "development": "en",
+    "supported": [
+      "Base",
+    ],
+  },
+  "files": [
+    {
+      "kind": "group",
+      "path": "Sources",
+      "children": [
+        {
+          "kind": "group",
+          "path": "App",
+          "children": [
+            {
+              "path": "AccountView.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Actions.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Phone/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "AppMenu.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Deletions.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Phone/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "DriveIcon.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Phone/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "DriveStatus.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Phone/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Elsewhere.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Phone/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "FileTimeline.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "FileTimelineView.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Tests/compile-sources",
+              ],
+            },
+            { "path": "FilgruvanApp.swift", "target-membership": [ "Filgruvan/compile-sources" ] },
+            {
+              "path": "Finding.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Phone/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Here.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Phone/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "History.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "HistoryView.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "KeptFolders.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "KeptSection.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Labelling.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "LabelView.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Notices.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Phone/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "NoticesRow.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Phone/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Pending.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Phone/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Place.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Phone/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Previews.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "ScreenshotMode.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Phone/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Servers.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Phone/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "ShareView.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Sharing.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "SignIn.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Phone/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "StatusView.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Sync.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Phone/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Unsent.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Phone/compile-sources",
+                "Tests/compile-sources",
+              ],
+            },
+          ],
+        }, {
+          "kind": "group",
+          "path": "Files",
+          "children": [
+            {
+              "path": "Enumerators.swift",
+              "target-membership": [
+                "Files/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Errors.swift",
+              "target-membership": [
+                "Files/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "FileItem.swift",
+              "target-membership": [
+                "Files/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "FilesExtension.swift",
+              "target-membership": [
+                "Files/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Keeping.swift",
+              "target-membership": [
+                "Files/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "KnownFolders.swift",
+              "target-membership": [
+                "Files/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Pictures.swift",
+              "target-membership": [
+                "Files/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            },
+          ],
+        }, {
+          "kind": "group",
+          "path": "Phone",
+          "children": [
+            { "path": "HomeView.swift", "target-membership": [ "Phone/compile-sources" ] },
+            { "path": "PhoneApp.swift", "target-membership": [ "Phone/compile-sources" ] },
+          ],
+        }, {
+          "kind": "group",
+          "path": "Shared",
+          "children": [
+            {
+              "path": "Account.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Files/compile-sources",
+                "Phone/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "AppLink.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Files/compile-sources",
+                "Phone/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Blocks.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Files/compile-sources",
+                "Phone/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Conflicts.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Files/compile-sources",
+                "Phone/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Copies.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Files/compile-sources",
+                "Phone/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "DesktopAndDocuments.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Files/compile-sources",
+                "Phone/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Item.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Files/compile-sources",
+                "Phone/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "KeptHere.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Files/compile-sources",
+                "Phone/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Keychain.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Files/compile-sources",
+                "Phone/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Nearby.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Files/compile-sources",
+                "Phone/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Package.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Files/compile-sources",
+                "Phone/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Server.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Files/compile-sources",
+                "Phone/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
+              "path": "Warnings.swift",
+              "target-membership": [
+                "Filgruvan/compile-sources",
+                "Files/compile-sources",
+                "Phone/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            },
+          ],
+        },
+      ],
+    }, {
+      "kind": "group",
+      "path": "Support",
+      "children": [
+        {
+          "path": "AppIcon.icon",
+          "target-membership": [
+            "Filgruvan/resources",
+            "Phone/resources",
+          ],
+        }, {
+          "path": "Assets.xcassets",
+          "target-membership": [
+            "Filgruvan/resources",
+            "Phone/resources",
+          ],
+        }, {
+          "path": "PrivacyInfo.xcprivacy",
+          "target-membership": [
+            "Phone/resources",
+            "PhoneFiles/resources",
+          ],
+        },
+        { "path": "Symbols.xcassets", "target-membership": [ "Files/resources" ] },
+        {
+          "kind": "group",
+          "path": "Labels",
+          "children": [
+            { "path": "confidential.icns", "target-membership": [ "Filgruvan/resources" ] },
+            { "path": "cui.icns", "target-membership": [ "Filgruvan/resources" ] },
+            { "path": "itar.icns", "target-membership": [ "Filgruvan/resources" ] },
+          ],
+        }, {
+          "kind": "group",
+          "path": "Names",
+          "children": [
+            {
+              "kind": "variant-group",
+              "name": "InfoPlist.strings",
+              "target-membership": [
+                "Filgruvan/resources",
+                "Files/resources",
+              ],
+              "children": [
+                {
+                  "path": "en.lproj/InfoPlist.strings",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }, {
+      "kind": "group",
+      "path": "Tests",
+      "children": [
+        { "path": "ActionsTests.swift", "target-membership": [ "Tests/compile-sources" ] },
+        { "path": "BlocksTests.swift", "target-membership": [ "Tests/compile-sources" ] },
+        { "path": "DeletionsTests.swift", "target-membership": [ "Tests/compile-sources" ] },
+        { "path": "ElsewhereTests.swift", "target-membership": [ "Tests/compile-sources" ] },
+        { "path": "HistoryTests.swift", "target-membership": [ "Tests/compile-sources" ] },
+        { "path": "ItemTests.swift", "target-membership": [ "Tests/compile-sources" ] },
+        { "path": "KeepingTests.swift", "target-membership": [ "Tests/compile-sources" ] },
+        { "path": "LiveTests.swift", "target-membership": [ "Tests/compile-sources" ] },
+        { "path": "NearbyTests.swift", "target-membership": [ "Tests/compile-sources" ] },
+        { "path": "NoticesTests.swift", "target-membership": [ "Tests/compile-sources" ] },
+        { "path": "PendingTests.swift", "target-membership": [ "Tests/compile-sources" ] },
+        { "path": "PicturesTests.swift", "target-membership": [ "Tests/compile-sources" ] },
+        { "path": "ServersTests.swift", "target-membership": [ "Tests/compile-sources" ] },
+        { "path": "SharingTests.swift", "target-membership": [ "Tests/compile-sources" ] },
+        { "path": "TextsTests.swift", "target-membership": [ "Tests/compile-sources" ] },
+        { "path": "ThumbnailsTests.swift", "target-membership": [ "Tests/compile-sources" ] },
+        { "path": "TimelineTests.swift", "target-membership": [ "Tests/compile-sources" ] },
+        { "path": "TwoServersTests.swift", "target-membership": [ "Tests/compile-sources" ] },
+        { "path": "UnsentTests.swift", "target-membership": [ "Tests/compile-sources" ] },
+      ],
+    }, {
+      "kind": "group",
+      "name": "Products",
+      "children": [
+        { "path": "<PRODUCTS>/Files.appex", "id": "49399C765C8F97CC7CE509C8", "type": "wrapper.app-extension", "index": false, "target-membership": [ { "build-phase": "Filgruvan/copy/Embed Foundation Extensions", "header-preservation": "remove-on-copy" } ] },
+        { "path": "<PRODUCTS>/Filgruvan.app", "id": "0C90560940F19B4AA3C6F158", "type": "wrapper.application", "index": false },
+        { "path": "<PRODUCTS>/Filgruvan.app", "id": "92397EB5D6273E1BB58DAB61", "index": false },
+        { "path": "<PRODUCTS>/PhoneFiles.appex", "id": "81B3F673663FBD7816683C54", "index": false, "target-membership": [ { "build-phase": "Phone/copy/Embed Foundation Extensions", "header-preservation": "remove-on-copy" } ] },
+        { "path": "<PRODUCTS>/Tests.xctest", "id": "F1C1B5D9590712CEC4EC5C27", "type": "wrapper.cfbundle", "index": false },
+      ],
+    },
+  ],
+  "targets": [
+    {
+      "name": "Filgruvan",
+      "id": "D974DBD669BB25B5424BCF00",
+      "product": "id:0C90560940F19B4AA3C6F158",
+      "product-type": "application",
+      "legacy-provisioning-style": "automatic",
+      "legacy-team-id": "257KW9ZJFP",
+      "dependencies": [
+        "Files",
+      ],
+      "build-phases": [
+        "compile-sources",
+        "resources",
+        {
+          "kind": "copy",
+          "name": "Embed Foundation Extensions",
+          "bundle-base-path": "plugins-directory",
+        },
+      ],
+      "build-settings": {
+        "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
+        "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
+        "CODE_SIGN_ENTITLEMENTS": "Support/App.entitlements",
+        "COMBINE_HIDPI_IMAGES": "YES",
+        "INFOPLIST_FILE": "Support/App-Info.plist",
+        "LD_RUNPATH_SEARCH_PATHS": [
+          "$(inherited)",
+          "@executable_path/../Frameworks",
+        ],
+        "PRODUCT_BUNDLE_IDENTIFIER": "com.twarge.filgruvan",
+        "SDKROOT": "macosx",
+      },
+    }, {
+      "name": "Files",
+      "id": "83BB8268CA3732469D034435",
+      "product": "Products/Files.appex",
+      "product-type": "app-extension",
+      "legacy-provisioning-style": "automatic",
+      "legacy-team-id": "257KW9ZJFP",
+      "build-phases": [
+        "compile-sources",
+        "resources",
+      ],
+      "build-settings": {
+        "CODE_SIGN_ENTITLEMENTS": "Support/Files.entitlements",
+        "COMBINE_HIDPI_IMAGES": "YES",
+        "INFOPLIST_FILE": "Support/Files-Info.plist",
+        "LD_RUNPATH_SEARCH_PATHS": [
+          "$(inherited)",
+          "@executable_path/../Frameworks",
+          "@executable_path/../../../../Frameworks",
+        ],
+        "PRODUCT_BUNDLE_IDENTIFIER": "com.twarge.filgruvan.files",
+        "SDKROOT": "macosx",
+      },
+    }, {
+      "name": "Phone",
+      "id": "01587B1040869230BD64E531",
+      "product": "id:92397EB5D6273E1BB58DAB61",
+      "product-type": "application",
+      "legacy-provisioning-style": "automatic",
+      "legacy-team-id": "257KW9ZJFP",
+      "dependencies": [
+        "PhoneFiles",
+      ],
+      "build-phases": [
+        "compile-sources",
+        "resources",
+        {
+          "kind": "copy",
+          "name": "Embed Foundation Extensions",
+          "bundle-base-path": "plugins-directory",
+        },
+      ],
+      "build-settings": {
+        "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
+        "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
+        "CODE_SIGN_ENTITLEMENTS": "Support/Phone.entitlements",
+        "CODE_SIGN_IDENTITY": "iPhone Developer",
+        "INFOPLIST_FILE": "Support/Phone-Info.plist",
+        "LD_RUNPATH_SEARCH_PATHS": [
+          "$(inherited)",
+          "@executable_path/Frameworks",
+        ],
+        "PRODUCT_BUNDLE_IDENTIFIER": "com.twarge.filgruvan",
+        "PRODUCT_NAME": "Filgruvan",
+        "SDKROOT": "iphoneos",
+        "TARGETED_DEVICE_FAMILY": "1,2",
+      },
+    }, {
+      "name": "PhoneFiles",
+      "id": "FC134DDC7C5C65602FF5AFAB",
+      "product": "Products/PhoneFiles.appex",
+      "product-type": "app-extension",
+      "legacy-provisioning-style": "automatic",
+      "legacy-team-id": "257KW9ZJFP",
+      "build-phases": [
+        "compile-sources",
+        "resources",
+      ],
+      "build-settings": {
+        "CODE_SIGN_ENTITLEMENTS": "Support/PhoneFiles.entitlements",
+        "INFOPLIST_FILE": "Support/PhoneFiles-Info.plist",
+        "LD_RUNPATH_SEARCH_PATHS": [
+          "$(inherited)",
+          "@executable_path/Frameworks",
+          "@executable_path/../../Frameworks",
+        ],
+        "PRODUCT_BUNDLE_IDENTIFIER": "com.twarge.filgruvan.files",
+        "SDKROOT": "iphoneos",
+        "TARGETED_DEVICE_FAMILY": "1,2",
+      },
+    }, {
+      "name": "Tests",
+      "id": "506822B180B551DAC99F4AD7",
+      "product": "Products/Tests.xctest",
+      "product-type": "bundle.unit-test",
+      "legacy-provisioning-style": "automatic",
+      "legacy-team-id": "257KW9ZJFP",
+      "build-phases": [
+        "compile-sources",
+      ],
+      "build-settings": {
+        "BUNDLE_LOADER": "$(TEST_HOST)",
+        "COMBINE_HIDPI_IMAGES": "YES",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "LD_RUNPATH_SEARCH_PATHS": [
+          "$(inherited)",
+          "@executable_path/../Frameworks",
+          "@loader_path/../Frameworks",
+        ],
+        "PRODUCT_BUNDLE_IDENTIFIER": "com.twarge.Tests",
+        "SDKROOT": "macosx",
+      },
+    },
+  ],
+  "build-settings": {
+    "ALWAYS_SEARCH_USER_PATHS": "NO",
+    "CLANG_ANALYZER_NONNULL": "YES",
+    "CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION": "YES_AGGRESSIVE",
+    "CLANG_CXX_LANGUAGE_STANDARD": "gnu++14",
+    "CLANG_CXX_LIBRARY": "libc++",
+    "CLANG_ENABLE_MODULES": "YES",
+    "CLANG_ENABLE_OBJC_ARC": "YES",
+    "CLANG_ENABLE_OBJC_WEAK": "YES",
+    "CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING": "YES",
+    "CLANG_WARN_BOOL_CONVERSION": "YES",
+    "CLANG_WARN_COMMA": "YES",
+    "CLANG_WARN_CONSTANT_CONVERSION": "YES",
+    "CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS": "YES",
+    "CLANG_WARN_DIRECT_OBJC_ISA_USAGE": "YES_ERROR",
+    "CLANG_WARN_DOCUMENTATION_COMMENTS": "YES",
+    "CLANG_WARN_EMPTY_BODY": "YES",
+    "CLANG_WARN_ENUM_CONVERSION": "YES",
+    "CLANG_WARN_INFINITE_RECURSION": "YES",
+    "CLANG_WARN_INT_CONVERSION": "YES",
+    "CLANG_WARN_NON_LITERAL_NULL_CONVERSION": "YES",
+    "CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF": "YES",
+    "CLANG_WARN_OBJC_LITERAL_CONVERSION": "YES",
+    "CLANG_WARN_OBJC_ROOT_CLASS": "YES_ERROR",
+    "CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER": "YES",
+    "CLANG_WARN_RANGE_LOOP_ANALYSIS": "YES",
+    "CLANG_WARN_STRICT_PROTOTYPES": "YES",
+    "CLANG_WARN_SUSPICIOUS_MOVE": "YES",
+    "CLANG_WARN_UNGUARDED_AVAILABILITY": "YES_AGGRESSIVE",
+    "CLANG_WARN_UNREACHABLE_CODE": "YES",
+    "CLANG_WARN__DUPLICATE_METHOD_MATCH": "YES",
+    "CODE_SIGN_STYLE": "Automatic",
+    "COPY_PHASE_STRIP": "NO",
+    "CURRENT_PROJECT_VERSION": "1",
+    "DEBUG_INFORMATION_FORMAT[config=Debug]": "dwarf",
+    "DEBUG_INFORMATION_FORMAT[config=Release]": "dwarf-with-dsym",
+    "DEVELOPMENT_TEAM": "257KW9ZJFP",
+    "ENABLE_HARDENED_RUNTIME": "YES",
+    "ENABLE_NS_ASSERTIONS[config=Release]": "NO",
+    "ENABLE_STRICT_OBJC_MSGSEND": "YES",
+    "ENABLE_TESTABILITY[config=Debug]": "YES",
+    "ENABLE_USER_SCRIPT_SANDBOXING": "YES",
+    "GCC_C_LANGUAGE_STANDARD": "gnu11",
+    "GCC_DYNAMIC_NO_PIC[config=Debug]": "NO",
+    "GCC_NO_COMMON_BLOCKS": "YES",
+    "GCC_OPTIMIZATION_LEVEL[config=Debug]": "0",
+    "GCC_PREPROCESSOR_DEFINITIONS[config=Debug]": [
+      "$(inherited)",
+      "DEBUG=1",
+    ],
+    "GCC_TREAT_WARNINGS_AS_ERRORS": "YES",
+    "GCC_WARN_64_TO_32_BIT_CONVERSION": "YES",
+    "GCC_WARN_ABOUT_RETURN_TYPE": "YES_ERROR",
+    "GCC_WARN_UNDECLARED_SELECTOR": "YES",
+    "GCC_WARN_UNINITIALIZED_AUTOS": "YES_AGGRESSIVE",
+    "GCC_WARN_UNUSED_FUNCTION": "YES",
+    "GCC_WARN_UNUSED_VARIABLE": "YES",
+    "IPHONEOS_DEPLOYMENT_TARGET": "18.0",
+    "MACOSX_DEPLOYMENT_TARGET": "15.0",
+    "MARKETING_VERSION": "0.1.0",
+    "MTL_ENABLE_DEBUG_INFO[config=Debug]": "INCLUDE_SOURCE",
+    "MTL_ENABLE_DEBUG_INFO[config=Release]": "NO",
+    "MTL_FAST_MATH": "YES",
+    "ONLY_ACTIVE_ARCH[config=Debug]": "YES",
+    "PRODUCT_NAME": "$(TARGET_NAME)",
+    "SWIFT_ACTIVE_COMPILATION_CONDITIONS[config=Debug]": "DEBUG",
+    "SWIFT_COMPILATION_MODE[config=Release]": "wholemodule",
+    "SWIFT_OPTIMIZATION_LEVEL[config=Debug]": "-Onone",
+    "SWIFT_OPTIMIZATION_LEVEL[config=Release]": "-O",
+    "SWIFT_VERSION": "6.0",
+  },
+  "last-upgrade": "27.0",
+}

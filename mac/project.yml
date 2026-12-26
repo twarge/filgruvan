@@ -2,6 +2,9 @@
 name: Filgruvan
 options:
   bundleIdPrefix: com.twarge
+  # The JSON format, which only Xcode 27 and later can open. The apps run on older systems.
+  xcodeVersion: "27.0"
+  projectFileFormat: xcproj
   deploymentTarget:
     # Old enough for the macOS whose corecrypto has a FIPS 140-3 certificate.
     macOS: "15.0"

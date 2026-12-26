@@ -109,7 +109,7 @@ A small service keeps full copies of your files in `~/Filer`, with or without a 
 ## Set up
 
 1. [Set up a server](https://github.com/twarge/filgruvan/blob/main/docs/install.md#set-up-a-server) and Pocket ID, on [AWS](https://github.com/twarge/filgruvan/blob/main/deploy/aws/README.md), on [one rented server](https://github.com/twarge/filgruvan/blob/main/deploy/digitalocean/README.md) or on a machine of your own.
-2. Build the app with Xcode for [a Mac](https://github.com/twarge/filgruvan/blob/main/docs/install.md#set-up-a-mac) or [an iPhone or iPad](https://github.com/twarge/filgruvan/blob/main/docs/install.md#set-up-an-iphone-or-ipad). It isn't in the App Store yet.
+2. Build the app with Xcode 27 for [a Mac](https://github.com/twarge/filgruvan/blob/main/docs/install.md#set-up-a-mac) or [an iPhone or iPad](https://github.com/twarge/filgruvan/blob/main/docs/install.md#set-up-an-iphone-or-ipad). It isn't in the App Store yet.
 3. Install the client on [Linux computers](https://github.com/twarge/filgruvan/blob/main/docs/install.md#set-up-a-linux-computer).
 
 To look around first, run `make dev` on a Mac with Rust. It starts a server with made-up people.

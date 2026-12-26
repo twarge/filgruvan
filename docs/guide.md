@@ -23,7 +23,7 @@ Ask the administrator for the Filgruvan web address and membership in the sign-i
 
 ### Mac
 
-Use macOS 15 or later. If you received a built app, put **Filgruvan.app** in Applications and keep that filename. To build from source, install Xcode and run `make app` from the repository root. The last line gives the app path. The [project](../mac/project.yml) uses automatic signing with the project's development team. A separate build team needs matching signing identities, app identifiers and shared entitlements for the app and extensions.
+Use macOS 15 or later. If you received a built app, put **Filgruvan.app** in Applications and keep that filename. To build from source, install Xcode 27 or later and run `make app` from the repository root. The last line gives the app path. The [project](../mac/project.yml) uses automatic signing with the project's development team. A separate build team needs matching signing identities, app identifiers and shared entitlements for the app and extensions.
 
 Open Filer, enter the files address, complete sign-in and click **Enable** when Finder asks. Keep **Open at login** enabled. Look under Locations in Finder. The menu bar icon [shows how syncing is going](install.md#connect-another-server-or-account) and opens account settings and **Sync Status…**.
 
@@ -31,7 +31,7 @@ For another server use **Account… → Add Server…**. To use a different acco
 
 ### iPhone and iPad
 
-Use iOS or iPadOS 18 or later. For a source build, open [the Xcode project](../mac/Filgruvan.xcodeproj) and run the **Phone** scheme on the device. Sign in, then open **Files → Browse → Filer → Turn On**. Open the test document. Use the website for sharing, history and deleted files. Mac download preferences do not pin files on iOS. Reopen the app to refresh if changes are delayed.
+Use iOS or iPadOS 18 or later. For a source build with Xcode 27 or later, open [the Xcode project](../mac/Filgruvan.xcodeproj) and run the **Phone** scheme on the device. Sign in, then open **Files → Browse → Filer → Turn On**. Open the test document. Use the website for sharing, history and deleted files. Mac download preferences do not pin files on iOS. Reopen the app to refresh if changes are delayed.
 
 ### Linux
 

@@ -145,15 +145,15 @@ Linux, the name counts only when a second server is added, for its folder.
 
 ## Set up a Mac
 
-1. Run `make app`, move Filgruvan.app to Applications and open it. On the Mac
-   it is shown as *Filer*, also in Finder. The file keeps its name.
+1. With Xcode 27 or later, run `make app`, move Filgruvan.app to Applications and
+   open it. On the Mac it is shown as *Filer*, also in Finder. The file keeps its name.
 2. Enter the server address, sign in and click *Enable* when Finder prompts you.
 3. Leave *Open at login* enabled so the app receives changes from other devices.
 
 ### Set up an iPhone or iPad
 
-Build the *Phone* scheme in Xcode for iOS 18 or later. Sign in, then open the
-Files app, tap *Browse* and *Filer*, and choose *Turn On*. iOS asks this
+Build the *Phone* scheme in Xcode 27 or later for iOS 18 or later. Sign in, then
+open the Files app, tap *Browse* and *Filer*, and choose *Turn On*. iOS asks this
 once. When you sign out, files that never reached the server are copied to
 *On My iPhone › Filer*.
 
