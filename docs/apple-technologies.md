@@ -49,7 +49,6 @@ The store does away with the rest of what the first version of this study asked 
 |---|---|---|
 | A privacy manifest, `PrivacyInfo.xcprivacy` | The app uses `UserDefaults` and the dates of files, for which Apple [wants a reason](https://developer.apple.com/documentation/technotes/tn3183-adding-required-reason-api-entries-to-your-privacy-manifest). Needed for iPhone; whether for the Mac too was not found | 30 lines |
 | A link to the privacy policy | It has to be in the app as well (reported) | 5 lines |
-| [`ITSAppUsesNonExemptEncryption`](https://developer.apple.com/documentation/bundleresources/information-property-list/itsappusesnonexemptencryption) | Else the store asks about encryption for each version. The app has no encryption of its own: only HTTPS and SHA-256 from the system. That is usually [exempt](https://developer.apple.com/forums/thread/684398) (reported), but the owner declares it | 1 line |
 | A script that archives and uploads | | 30–60 lines |
 
 **The Mac store's own rules** (read, 2.4.5): the app has to be in the sandbox, start at login only if someone asks for it, and add no code later. It does all of that already.

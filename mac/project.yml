@@ -34,6 +34,9 @@ targets:
       path: Support/App-Info.plist
       properties:
         LSUIElement: true
+        # All encryption is Apple's: HTTPS and CryptoKit. Look again before adding
+        # any other. See docs/app-store.md.
+        ITSAppUsesNonExemptEncryption: false
         # People see “Filer”, from Support/Names. macOS only looks there if this is
         # the name of the app's file.
         CFBundleDisplayName: Filgruvan
@@ -283,6 +286,8 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         KeychainGroup: $(AppIdentifierPrefix)com.twarge.filgruvan
         AppGroup: group.com.twarge.filgruvan
+        # As for the Mac.
+        ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]

@@ -156,10 +156,15 @@ Leave out the pictures of the web interface. The store wants the app itself.
 
 ## Export compliance
 
-The app encrypts only with what the system provides: TLS through URLSession, the
-Keychain, and CryptoKit for checksums and for recognising an office cache. That
-points to the exemption for encryption limited to the operating system, and to
-`ITSAppUsesNonExemptEncryption` set to `false`. The owner decides this. It isn't
+The apps encrypt only with what the system provides: TLS through URLSession, the
+Keychain, and CryptoKit for checksums and for files from an office cache, which
+come sealed with AES-GCM. They have no other libraries. So the owner declared, on
+2026-12-25, that they use no encryption that needs documents:
+`ITSAppUsesNonExemptEncryption` is `false` in both, and App Store Connect doesn't
+ask about each build. If it asks anyway, the answer is "None of the algorithms
+mentioned above".
+
+Decide this again before the apps get any encryption that isn't Apple's. It isn't
 legal advice.
 
 ## App Privacy
@@ -185,8 +190,6 @@ and that there is no public place in the app.
 - **A server for the reviewers**, with sample files. Signing in takes a passkey,
   which they can't have. Find out whether a one-time code from Pocket ID is
   enough, and keep it valid for the length of a review.
-- **`ITSAppUsesNonExemptEncryption`** in the apps' Info.plists, once decided. Until
-  then App Store Connect asks about each build.
 - **The identifiers and the app record** above.
 - **A link to the privacy policy** in both apps. The guidelines
   [ask for one](https://developer.apple.com/app-store/review/guidelines/#5.1.1)
