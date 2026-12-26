@@ -209,7 +209,13 @@ jobs:
           path: source
       # The packages have these in them, the programs alone don't.
       - run: tar xf source/*.tar.xz --wildcards --no-wildcards-match-slash --strip-components=1 -C packages '*/LICENSE' '*/THIRD-PARTY-LICENSES'
-      - run: cd packages && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+      # GitHub puts a . for the ~ in the names of the files of a release, so
+      # rename them first, for the list to have the names that people download.
+      - run: |
+          cd packages
+          for file in *~*; do mv -- "$file" "${file//\~/.}"; done
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
       # Anyone can check where a package comes from: gh attestation verify FILE -R twarge/filgruvan
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
