@@ -266,6 +266,13 @@
                 "Tests/compile-sources",
               ],
             }, {
+              "path": "Listening.swift",
+              "target-membership": [
+                "Files/compile-sources",
+                "PhoneFiles/compile-sources",
+                "Tests/compile-sources",
+              ],
+            }, {
               "path": "Pictures.swift",
               "target-membership": [
                 "Files/compile-sources",
@@ -469,6 +476,7 @@
         { "path": "HistoryTests.swift", "target-membership": [ "Tests/compile-sources" ] },
         { "path": "ItemTests.swift", "target-membership": [ "Tests/compile-sources" ] },
         { "path": "KeepingTests.swift", "target-membership": [ "Tests/compile-sources" ] },
+        { "path": "ListeningTests.swift", "target-membership": [ "Tests/compile-sources" ] },
         { "path": "LiveTests.swift", "target-membership": [ "Tests/compile-sources" ] },
         { "path": "NearbyTests.swift", "target-membership": [ "Tests/compile-sources" ] },
         { "path": "NoticesTests.swift", "target-membership": [ "Tests/compile-sources" ] },

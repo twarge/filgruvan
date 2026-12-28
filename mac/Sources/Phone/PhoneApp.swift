@@ -13,7 +13,8 @@ struct PhoneApp: App {
             HomeView().environment(delegate.servers)
         }
         // iOS stops the app soon after it is out of sight, and its
-        // connections with it. The Files app asks the extension by itself.
+        // connections with it. For the Files app, the extension has its own,
+        // see `Listening`.
         .onChange(of: phase) {
             switch phase {
             case .active: delegate.servers.resume()

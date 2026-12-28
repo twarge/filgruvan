@@ -21,12 +21,13 @@ serve() { # port, folder, what is different about it
 }
 serve "$first" target/dev
 serve "$second" target/dev-second "apart cache"
-export TEST_RUNNER_FILGRUVAN_ACCOUNT TEST_RUNNER_FILGRUVAN_SECOND TEST_RUNNER_FILGRUVAN_AGAIN TEST_RUNNER_FILGRUVAN_OTHER
+export TEST_RUNNER_FILGRUVAN_ACCOUNT TEST_RUNNER_FILGRUVAN_SECOND TEST_RUNNER_FILGRUVAN_AGAIN TEST_RUNNER_FILGRUVAN_OTHER TEST_RUNNER_FILGRUVAN_QUIET
 TEST_RUNNER_FILGRUVAN_ACCOUNT=$(scripts/sign-in.py "ann berg" "http://localhost:$first")
 TEST_RUNNER_FILGRUVAN_SECOND=$(scripts/sign-in.py "ann berg" "http://localhost:$second")
 TEST_RUNNER_FILGRUVAN_AGAIN=$(scripts/sign-in.py "ann berg" "http://localhost:$second")
 TEST_RUNNER_FILGRUVAN_OTHER=$(scripts/sign-in.py "bob lind" "http://localhost:$second")
-suites=(LiveTests LiveThumbnailsTests LiveTextsTests HistoryTests TwoServersTests SharingTests KeepingLiveTests TimelineTests NearbyTests)
+TEST_RUNNER_FILGRUVAN_QUIET=$(scripts/sign-in.py "cleo dahl" "http://localhost:$first")
+suites=(LiveTests LiveThumbnailsTests LiveTextsTests HistoryTests TwoServersTests SharingTests KeepingLiveTests TimelineTests NearbyTests ListeningTests)
 result=$(xcodebuild ${XCODEBUILD_FLAGS:--project mac/Filgruvan.xcodeproj} -scheme Filgruvan test "${suites[@]/#/-only-testing:Tests/}" 2>&1) || failed=1
 grep -E "error:|✘|recorded an issue|Test run|^\*\*" <<<"$result" || true
 # Skipped tests would also count as a success to xcodebuild.

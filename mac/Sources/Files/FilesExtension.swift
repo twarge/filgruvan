@@ -15,6 +15,9 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
     private let startOver: @Sendable () async -> Void
     private let copies: any Copies
     private let conflicts: Conflicts
+    #if os(iOS)
+    private let listening: Listening
+    #endif
 
     required convenience init(domain: NSFileProviderDomain) {
         let (place, manager) = (domain.identifier.rawValue, Handed(NSFileProviderManager(for: domain)))
@@ -41,11 +44,21 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
     ) {
         (self.account, self.temporaryFolder, self.startOver) = (account, temporaryFolder, startOver)
         (self.conflicts, self.copies) = (conflicts, copies())
+        #if os(iOS)
+        listening = Listening { account().flatMap { $0.isOff == true ? nil : $0.server } } refresh: { [copies = self.copies] in try await copies.refresh() }
+        #endif
         super.init()
         removeLeftovers()
+        #if os(iOS)
+        listening.begin()
+        #endif
     }
 
-    func invalidate() {}
+    func invalidate() {
+        #if os(iOS)
+        listening.stop()
+        #endif
+    }
 
     private func fileItem(_ item: Item) -> FileItem { FileItem(item, place: account()?.id ?? "") }
 
@@ -78,6 +91,10 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
     func enumerator(for container: NSFileProviderItemIdentifier, request: NSFileProviderRequest) throws -> any NSFileProviderEnumerator {
         do {
             let server = try server()
+            #if os(iOS)
+            // It may have been turned off before, or signed out.
+            listening.begin()
+            #endif
             return container == .workingSet ? ChangeEnumerator(server, place: account()?.id ?? "", startOver: startOver) : FolderEnumerator(server, container, place: account()?.id ?? "")
         } catch {
             throw providerError(error)

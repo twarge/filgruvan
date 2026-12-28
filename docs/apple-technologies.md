@@ -14,7 +14,7 @@ A study from 22 December 2026, of `main` at commit `b8d1821`. Since then the own
 | 6 | [**Desktop & Documents**](#6-desktop--documents) | Both folders are in Filgruvan and on every Mac | Built, off by default. **Not tried with real folders** |
 | 7 | [**Siri, Shortcuts and search**](#7-siri-shortcuts-and-search) | Find and open any file from Spotlight or by voice, on the iPhone too | Actions built, tried in Shortcuts on a simulated iPhone, not by voice or on a Mac yet |
 
-**On the Mac, push notifications from Apple aren't worth it.** The standing connection does the job. On an iPhone there is no such connection, so there the question [comes back](#push-who-holds-the-key).
+**On the Mac, push notifications from Apple aren't worth it.** The standing connection does the job. On an iPhone the extension holds one while someone looks at the files, which does [without push](#push-who-holds-the-key) as well.
 
 **No technology was found for the three known limits.** See [below](#the-known-limits).
 
@@ -151,7 +151,7 @@ At first only what the Files app needs: sign in, see the spaces, open, save, sha
 |---|---|
 | How does it get to people? | App Store, or TestFlight for up to 10,000 people, where each build ends after 90 days. An organisation can also get a [private app](https://developer.apple.com/custom-apps/) through Apple Business Manager. All need review by Apple, with a working server and account |
 | Without review? | Up to 100 registered iPhones a year |
-| How does it hear of changes? | Only when someone opens the folder, unless there is [push](#push-who-holds-the-key) |
+| How does it hear of changes? | From the server, for as long as someone looks at the files, and at once when they come back. While nobody looks, only with [push](#push-who-holds-the-key) |
 | Memory? | An extension may use little: 20 MB is reported. Files must be moved in small parts, as they are now (4 MiB) |
 | FIPS? | The same system cryptography through CryptoKit. Whether Apple's certificates cover the iOS version in use must be checked then |
 | Scanning paper? | Nothing to build: the Files app can save scans to other providers (reported). On a Mac, Finder has [*Import from iPhone*](https://support.apple.com/guide/mac-help/mchl9aebdc99/mac) |
@@ -222,7 +222,7 @@ So someone else who runs their own Filgruvan server has three choices:
 |---|---|---|
 | Build and sign the app themselves, with their own Apple account and key | [tsync](https://github.com/toots/tsync/blob/main/docs/spec/frontends/ios.md) | $99 a year, and the work |
 | Send through a relay that the app's maker runs | [Nextcloud](https://github.com/nextcloud/notifications/blob/master/docs/push-v2.md), [Vaultwarden through Bitwarden](https://github.com/dani-garcia/vaultwarden/wiki/Enabling-Mobile-Client-push-notification), [Mattermost](https://docs.mattermost.com/deployment-guide/mobile/host-your-own-push-proxy-service.html) | A service to run for as long as the app lives, which sees which server has news and when |
-| Do without | | The phone hears of changes when someone looks |
+| Do without | Filgruvan | The phone hears of changes only while someone looks |
 
 **What Apple would learn:** the device, the time, the server's address, and an identifier that stands for the account. No names or contents of files. Filgruvan's identifier is a [hash](../mac/Sources/Shared/Account.swift) for accounts made lately, and the plain user ID for older ones. Authorities [can ask Apple](https://www.apple.com/legal/privacy/law-enforcement-guidelines-us.pdf) whose device it is.
 
@@ -230,7 +230,13 @@ So someone else who runs their own Filgruvan server has three choices:
 
 **On the Mac: no.** The app already runs from login and holds a connection to each server ([`Sync`](../mac/Sources/App/Sync.swift)). News arrives at once, Apple learns nothing, and any server works. Nextcloud's Mac app has a standing connection of its own or asks every 30 seconds, and Proton asks every 90 (read); neither uses push. The one gain would be news while the app is quit. How reliable push is then was not tested.
 
-**For the iPhone app:** it is built without, and hears of changes when someone looks. If it is missed, the servers run by the app's own team can use its key. Build a relay only if others really use the app.
+**For the iPhone app:** it is built without. iOS stops the app soon after it is out of sight, but has the extension run while the Files app shows one of its folders. So [the extension](../mac/Sources/Files/Listening.swift) holds the connection there, and tells iOS of each change. All of this was tried in the Simulator (iOS 27.3), not on a device:
+
+- iOS asks about a folder only the first time someone opens it. After that it waits to be told, even if they leave the folder and come back.
+- When iOS stops the extension, it cuts the connection. When someone looks again, the extension connects and hears what it missed, within a second.
+- Each time iOS asks for changes, it lets the extension run for another ten seconds. With a change every second and nobody looking, it never stopped. So the extension tells of many changes less and less often, down to every 15 seconds. It then stopped 12 seconds after the Files app was closed.
+
+Only what happens while nobody looks still needs push, such as notifications. If that is missed, the servers run by the app's own team can use its key. Build a relay only if others really use the app.
 
 ## Worth doing later
 
@@ -374,5 +380,5 @@ Versions read: nextcloud/desktop `d7c9d7e`, nextcloud/ios `77810c0`, ProtonDrive
 4. **iPhone and iPad** in the store at the same time, or the Mac first? The Mac alone is less to get reviewed.
 5. **Thumbnails:** is it fine that pictures of files stay in macOS's cache, also for files never downloaded there?
 6. **Desktop & Documents:** who tries it, on which spare Mac?
-7. **Push** for the iPhone: none, only for one's own servers, or a relay for everyone's? Other people's servers can't use the app's key, and without a relay their own copy of the app would need its own Apple account.
+7. **Push** for the iPhone, for news while nobody looks: none, only for one's own servers, or a relay for everyone's? Other people's servers can't use the app's key, and without a relay their own copy of the app would need its own Apple account.
 8. **An App ID for test mode**, so that tests in Finder need no click.
