@@ -111,7 +111,7 @@ fi
 
 if (( KIT_BUILD )) && { kit_wants ipad || kit_wants iphone; }; then
     kit_step "Building for the iOS Simulator"
-    xcodebuild -project mac/Filgruvan.xcodeproj -scheme Phone -configuration Debug \
+    xcodebuild -project mac/Filgruvan.xcodeproj -scheme Mobile -configuration Debug \
         -destination 'generic/platform=iOS Simulator' -derivedDataPath $DERIVED-Phone -quiet build
 fi
 

@@ -38,10 +38,12 @@ import Testing
         #expect(lines(menu(try servers([]))) == ["Not signed in", "-", "Sign In…", "-", "Quit Filer"])
         let one = try servers([account("files.work.example", "Ann Berg", port: 1)])
         try await until("it is offline") { one.all.allSatisfy(isOffline) }
-        #expect(lines(menu(one)) == [
-            "Ann Berg: The server can’t be reached", "-", "Open in Finder", "Browse History", "Open on the Web", "-",
+        let single = menu(one)
+        #expect(lines(single) == [
+            "files.work.example", "Ann Berg", "The server can’t be reached", "-", "Open in Finder", "Browse History", "Open on the Web", "-",
             "Sync Status…", "Account…", "-", "Quit Filer",
         ])
+        #expect(single.items.prefix(3).map(\.isEnabled) == [true, true, true], "they open a window")
         let two = try servers([account("files.work.example", "Ann Berg", port: 1), account("files.home.example", "Ann Berg", port: 1)])
         try await until("they are offline") { two.all.allSatisfy(isOffline) }
         let commands = ["  Ann Berg", "  -", "  Open in Finder", "  Browse History", "  Open on the Web"]

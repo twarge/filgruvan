@@ -152,7 +152,7 @@ Linux, the name counts only when a second server is added, for its folder.
 
 ### Set up an iPhone or iPad
 
-Build the *Phone* scheme in Xcode 27 or later for iOS 18 or later. Sign in, then
+Build the *Mobile* scheme in Xcode 27 or later for iOS 18 or later. Sign in, then
 open the Files app, tap *Browse* and *Filer*, and choose *Turn On* if iOS asks. It
 asks this once. If *Filer* isn't under *Locations*, tap *⋯* and *Edit* there and
 turn it on. When you sign out, files that never reached the server are copied to
@@ -185,6 +185,10 @@ To pause a server without signing out, clear its checkbox under *Account…*, or
 turn off its switch on an iPhone or iPad. Its drive stays where it is, with the
 files that are already on the device. Nothing is synced until you turn it on
 again, and changes made meanwhile are sent then.
+
+With one server, the menu begins with its name, yours and how syncing is going.
+The first two open the account window, and the third opens *Sync Status…*. With
+several, each server has a submenu.
 
 The drive in the menu bar stands for all of them together, and the menu says
 which server it is about:

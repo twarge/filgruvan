@@ -7,7 +7,10 @@ struct AppMenu: View {
 
     var body: some View {
         if let sync = servers.all.first, servers.all.count == 1, sync.state != .ended {
-            Text("\(sync.account.user.name): \(sync.words)")
+            // Where, who and how it goes. Each opens the window that says more.
+            Button(sync.account.name) { show("account", openWindow) }
+            if !sync.account.user.name.isEmpty { Button(sync.account.user.name) { show("account", openWindow) } }
+            Button(sync.words) { show("status", openWindow) }
             Commands(sync: sync)
             Divider()
             Button("Sync Status…") { show("status", openWindow) }

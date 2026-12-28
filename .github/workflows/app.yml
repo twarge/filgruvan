@@ -77,7 +77,7 @@ jobs:
       matrix:
         include:
           - { platform: macOS, scheme: Filgruvan }
-          - { platform: iOS, scheme: Phone }
+          - { platform: iOS, scheme: Mobile }
     runs-on: xcode-27
     timeout-minutes: 45
     env:
@@ -114,7 +114,7 @@ jobs:
       matrix:
         include:
           - { platform: macOS, scheme: Filgruvan, store: MAC_OS }
-          - { platform: iOS, scheme: Phone, store: IOS }
+          - { platform: iOS, scheme: Mobile, store: IOS }
     runs-on: xcode-27
     timeout-minutes: 60
     env:

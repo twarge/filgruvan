@@ -575,7 +575,7 @@
         "CODE_SIGN_ENTITLEMENTS": "Support/Phone.entitlements",
         "CODE_SIGN_IDENTITY": "iPhone Developer",
         "INFOPLIST_FILE": "Support/Phone-Info.plist",
-        "INFOPLIST_KEY_CFBundleDisplayName": "Files",
+        "INFOPLIST_KEY_CFBundleDisplayName": "Filer",
         "INFOPLIST_KEY_LSApplicationCategoryType": "public.app-category.utilities",
         "LD_RUNPATH_SEARCH_PATHS": [
           "$(inherited)",

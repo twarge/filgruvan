@@ -258,7 +258,7 @@ targets:
         keychain-access-groups: [$(AppIdentifierPrefix)com.twarge.filgruvan]
   # The same app for iPhone and iPad. It has the same identifiers, so that the
   # App Store takes the two for one app.
-  Phone:
+  FilgruvanMobile:
     # The name of its file. Without this, Xcode corrects the scheme each time.
     productName: Filgruvan
     type: application
@@ -280,6 +280,9 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         TARGETED_DEVICE_FAMILY: "1,2"
+        # What Xcode shows. The app itself goes by the list below.
+        INFOPLIST_KEY_CFBundleDisplayName: Filer
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
     info:
       path: Support/Phone-Info.plist
       properties:
@@ -359,6 +362,6 @@ schemes:
       targets: { Filgruvan: all, Tests: [test] }
     test:
       targets: [Tests]
-  Phone:
+  Mobile:
     build:
-      targets: { Phone: all }
+      targets: { FilgruvanMobile: all }
