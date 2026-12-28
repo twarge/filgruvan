@@ -22,6 +22,8 @@ final class Servers {
     private(set) var toFollow: (server: String?, item: String, turn: Int)?
     /// A window that a notification asked for.
     private(set) var toOpen: (window: String, turn: Int)?
+    /// Where to sign in, until the account window takes it.
+    private(set) var toSignIn: String?
     /// The servers that this person's other devices know.
     let elsewhere: Elsewhere
     private let finder: any Finder
@@ -218,6 +220,14 @@ final class Servers {
             }
             await sync.putBack(notice)
         }
+    }
+
+    /// The account window does it, as a browser needs a window to belong to.
+    func signIn(to sync: Sync) { toSignIn = sync.account.typed }
+
+    func takeSignIn() -> String? {
+        defer { toSignIn = nil }
+        return toSignIn
     }
 
     private func open(_ window: String) { toOpen = (window, (toOpen?.turn ?? 0) + 1) }

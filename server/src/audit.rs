@@ -438,7 +438,7 @@ pub async fn watch(State(app): State<App>, mut request: Request, next: Next) -> 
         // Most of what isn't found was deleted meanwhile, and nobody was refused anything.
         Refusal::NotFound if clues.item.is_none() => return response,
         Refusal::NotFound => clues.item,
-        // The website asks this to know whether to show its door.
+        // The website asks this to know whether to go and sign in.
         Refusal::SignedOut if !clues.credential && route == "/api/me" => return response,
         // These say more themselves.
         Refusal::SignedOut if route == "/auth/device/token" => return response,

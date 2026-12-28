@@ -4,48 +4,63 @@ import SwiftUI
 /// Signing in, and what there is to know and change once signed in.
 struct AccountView: View {
     @Environment(Servers.self) private var servers
-    /// Where to sign in while there are other accounts. Empty for a new one.
-    @State var adding: String?
-    @State var note: String?
+    @Environment(\.webAuthenticationSession) private var browser
+    /// Whether to ask for the address of one more server.
+    @State private var isAdding: Bool
+    @State private var note: String?
+    /// For an address that is known, which goes straight to the browser.
+    @State private var signIn = SignIn("")
+
+    init(isAdding: Bool = false, note: String? = nil) {
+        _isAdding = State(initialValue: isAdding)
+        _note = State(initialValue: note)
+    }
 
     var body: some View {
         Group {
-            if let adding {
-                SignInView(adding, isMore: true) { note = $0; self.adding = nil }
+            if isAdding {
+                SignInView("", isMore: true) { (isAdding, note) = (false, $0) }
             } else if servers.all.isEmpty {
                 SignInView(SignIn.last) { _ in }
-            } else if let sync = servers.all.first, servers.all.count == 1, sync.state == .ended {
-                SignInView(sync.account.typed, isOver: true) { _ in }
             } else {
-                AccountsView(note: note) { adding = $0; note = nil }
+                AccountsView(note: note, signIn: signIn, start: start) { (isAdding, note) = (true, nil) }
             }
         }
         .frame(width: 400)
         .fixedSize(horizontal: false, vertical: true)
+        // From the menu, or from the window with the status.
+        .onChange(of: servers.toSignIn, initial: true) {
+            if let address = servers.takeSignIn() { start(address) }
+        }
+    }
+
+    private func start(_ address: String) {
+        guard !signIn.isBusy else { return }
+        (isAdding, note, signIn.text) = (false, nil, address)
+        signIn.start(servers, browser) { note = $0 }
     }
 }
 
+/// Asks for a server's address.
 private struct SignInView: View {
     @State private var signIn: SignIn
     /// Whether there are other accounts to go back to.
     private let isMore: Bool
-    /// Whether the server ended the session.
-    private let isOver: Bool
     /// Hears that it is done, and what there is to say about it.
     private let done: (String?) -> Void
     @Environment(Servers.self) private var servers
     @Environment(\.webAuthenticationSession) private var browser
 
-    init(_ text: String, isMore: Bool = false, isOver: Bool = false, done: @escaping (String?) -> Void) {
+    init(_ text: String, isMore: Bool = false, done: @escaping (String?) -> Void) {
         _signIn = State(initialValue: SignIn(text))
-        (self.isMore, self.isOver, self.done) = (isMore, isOver, done)
+        (self.isMore, self.done) = (isMore, done)
     }
 
     var body: some View {
         VStack(spacing: 14) {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 80, height: 80)
             Text(isMore ? "Sign In to Another Server" : "Sign In to Filer").font(.title2.bold())
-            Text(words)
+            Text(isMore ? "Its files get a place of their own in Finder." : "Your files will appear in Finder.")
                 .foregroundStyle(.secondary)
             TextField("Server", text: $signIn.text, prompt: Text(verbatim: "files.example.com"))
                 .textFieldStyle(.roundedBorder)
@@ -62,8 +77,9 @@ private struct SignInView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
+            .keyboardShortcut(.defaultAction)
             .disabled(signIn.isBusy || signIn.text.isEmpty)
-            if !isMore, !isOver {
+            if !isMore {
                 ElsewhereRows {
                     signIn.text = $0
                     start()
@@ -76,18 +92,17 @@ private struct SignInView: View {
         .padding(28)
     }
 
-    private var words: String {
-        if isOver { return "The server ended this Mac’s session. Sign in to get your files back." }
-        return isMore ? "Its files get a place of their own in Finder." : "Your files will appear in Finder."
-    }
-
     private func start() { signIn.start(servers, browser, done: done) }
 }
 
 private struct AccountsView: View {
     let note: String?
-    /// Goes to sign in, at an address if there is one.
-    let signIn: (String) -> Void
+    /// How signing in goes, once `start` began it.
+    let signIn: SignIn
+    /// Goes to sign in at an address.
+    let start: (String) -> Void
+    /// Asks for the address of one more.
+    let add: () -> Void
     @Environment(Servers.self) private var servers
     @State private var login = LoginItem()
     @State private var hasSilentWarnings = !Warnings().silent.isEmpty
@@ -98,11 +113,12 @@ private struct AccountsView: View {
         Form {
             Section("File Servers") {
                 ForEach(servers.all) { sync in
-                    ServerLine(sync: sync, signIn: signIn, leave: { leave(sync) }) { problem = $0 }
+                    ServerLine(sync: sync, signIn: start, leave: { leave(sync) }) { problem = $0 }
                     if sync.state == .disabled { EnableHint().environment(sync) }
                 }
-                ElsewhereRows(signIn: signIn)
-                Button("Add Server…") { signIn("") }
+                ElsewhereRows(signIn: start)
+                SigningIn(signIn: signIn)
+                Button("Add Server…", action: add)
             }
             ForEach(servers.active) { ServerOptions(sync: $0, isOnly: servers.all.count == 1) }
             if let problem { Section { Text(problem).foregroundStyle(.orange) } } else if let note { Section { Text(note).foregroundStyle(.secondary) } }

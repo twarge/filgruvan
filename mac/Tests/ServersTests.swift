@@ -355,6 +355,17 @@ final class MemoryStore: AccountStore {
         for sync in again.all { await sync.stop() }
     }
 
+    /// The menu asks, and the account window does it, once.
+    @Test func signingInAgainNeedsNoTyping() async throws {
+        let servers = Servers(finder: FakeFinder(), store: MemoryStore([Keychain.old: Self.old]))
+        #expect(servers.takeSignIn() == nil)
+        servers.signIn(to: servers.all[0])
+        #expect(servers.toSignIn == servers.all[0].account.typed)
+        #expect(servers.takeSignIn().flatMap(Server.address(from:)) == servers.all[0].account.address)
+        #expect(servers.takeSignIn() == nil, "a window that opens later leaves it alone")
+        await servers.all[0].stop()
+    }
+
     @Test func aFailedRenameKeepsTheOldName() async throws {
         let (store, finder) = (MemoryStore([Keychain.old: Self.old]), FakeFinder())
         let servers = Servers(finder: finder, store: store)

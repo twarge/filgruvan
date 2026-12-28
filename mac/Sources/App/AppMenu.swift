@@ -20,7 +20,10 @@ struct AppMenu: View {
             ForEach(servers.all) { sync in
                 Menu("\(sync.account.name): \(sync.words)") {
                     if sync.state == .ended {
-                        Button("Sign In Again…") { show("account", openWindow) }
+                        Button("Sign In Again…") {
+                            servers.signIn(to: sync)
+                            show("account", openWindow)
+                        }
                     } else {
                         Text(sync.account.user.name)
                         Commands(sync: sync)
@@ -33,7 +36,11 @@ struct AppMenu: View {
         } else {
             Text(servers.words)
             Divider()
-            Button("Sign In…") { show("account", openWindow) }
+            Button("Sign In…") {
+                // One that ended its session. Without any, the window asks.
+                if let sync = servers.all.first { servers.signIn(to: sync) }
+                show("account", openWindow)
+            }
         }
         Divider()
         Button("Quit Filer") { NSApp.terminate(nil) }.keyboardShortcut("q")

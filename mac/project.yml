@@ -3,7 +3,7 @@ name: Filgruvan
 options:
   bundleIdPrefix: com.twarge
   # The JSON format, which only Xcode 27 and later can open. The apps run on older systems.
-  xcodeVersion: "27.0"
+  xcodeVersion: "27.3"
   projectFileFormat: xcproj
   deploymentTarget:
     # Old enough for the macOS whose corecrypto has a FIPS 140-3 certificate.
@@ -21,6 +21,10 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     GCC_TREAT_WARNINGS_AS_ERRORS: YES
     ENABLE_USER_SCRIPT_SANDBOXING: YES
+    # Xcode 27.3 recommends these.
+    DEAD_CODE_STRIPPING: YES
+    ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
+    STRING_CATALOG_GENERATE_SYMBOLS: YES
 targets:
   Filgruvan:
     type: application
@@ -33,6 +37,9 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.twarge.filgruvan
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        # Xcode recommends YES. But a group that begins with the team needs no
+        # registration, and with YES each Mac needs a profile for the extension.
+        REGISTER_APP_GROUPS: NO
     info:
       path: Support/App-Info.plist
       properties:
@@ -93,6 +100,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.twarge.filgruvan.files
+        # As for the app.
+        REGISTER_APP_GROUPS: NO
     info:
       path: Support/Files-Info.plist
       properties:

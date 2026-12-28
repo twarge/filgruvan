@@ -16,7 +16,7 @@ This handbook includes the fixes from the [sync review](correctness-review.md). 
 
 Ask the administrator for the Filgruvan web address and membership in the sign-in group. Use the files address, for example `https://files.example.com`. Pocket ID has a different address and handles the passkey prompt.
 
-1. Open the files address in a browser. Sign in through Pocket ID and return to Filgruvan. If you can sign in to Pocket ID but cannot open Filgruvan, ask the administrator to check group membership.
+1. Open the files address in a browser. It goes straight to Pocket ID; sign in there and you return to Filgruvan. After signing out, a page of Filgruvan’s own waits until you choose **Sign in with Pocket ID**. If you can sign in to Pocket ID but cannot open Filgruvan, ask the administrator to check group membership.
 2. In **My Files**, choose **New folder**, name it **Sync check**, then **Upload** a disposable text file. Open it in the browser. This checks the account and server before adding a device.
 3. Connect your device below. Open the same file, add a line, save and close it. Wait for transfers to finish, then reload the browser and open the file again. Confirm the line appears.
 4. Rename the file in the browser and confirm the name changes on the device. This tests the return path. If either direction fails, keep the original and use [Troubleshooting](#troubleshooting).

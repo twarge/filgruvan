@@ -5,11 +5,12 @@ import SwiftUI
 /// them. There is no page behind this one.
 struct HomeView: View {
     @Environment(Servers.self) private var servers
-    /// Where to sign in while there are other accounts. Empty for a new one.
-    @State private var adding: Address?
+    @Environment(\.webAuthenticationSession) private var browser
+    /// Whether to ask for the address of one more server.
+    @State private var isAdding = false
     @State private var note: String?
-
-    private struct Address: Identifiable { let id: String }
+    /// For an address that is known, which goes straight to the browser.
+    @State private var signIn = SignIn("")
 
     var body: some View {
         NavigationStack {
@@ -23,17 +24,18 @@ struct HomeView: View {
             // The name on the device, and the one that people look for.
             .navigationTitle(servers.all.isEmpty ? "" : "Filer (Filgruvan)")
         }
-        .sheet(item: $adding) { address in
+        .sheet(isPresented: $isAdding) {
             NavigationStack {
-                ScrollView {
-                    SignInView(address.id, isMore: true) {
-                        note = $0
-                        adding = nil
-                    }
-                }
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { adding = nil } } }
+                ScrollView { SignInView("", isMore: true) { (isAdding, note) = (false, $0) } }
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { isAdding = false } } }
             }
         }
+    }
+
+    private func start(_ address: String) {
+        guard !signIn.isBusy else { return }
+        (note, signIn.text) = (nil, address)
+        signIn.start(servers, browser) { note = $0 }
     }
 
     private var list: some View {
@@ -41,10 +43,11 @@ struct HomeView: View {
             if let problem = servers.problem { Section { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) } }
             Section {
                 ForEach(servers.all) { sync in
-                    ServerLine { adding = Address(id: $0) } tell: { note = $0 }.environment(sync)
+                    ServerLine(signIn: start) { note = $0 }.environment(sync)
                 }
-                ElsewhereRows { adding = Address(id: $0) }
-                Button("Add New Server…", systemImage: "plus") { adding = Address(id: "") }
+                ElsewhereRows(signIn: start)
+                SigningIn(signIn: signIn)
+                Button("Add New Server…", systemImage: "plus") { (isAdding, note) = (true, nil) }
             } header: {
                 Text("File Servers")
             } footer: {
@@ -198,6 +201,7 @@ private struct PendingRows: View {
     }
 }
 
+/// Asks for a server's address.
 private struct SignInView: View {
     @State private var signIn: SignIn
     private let isMore: Bool

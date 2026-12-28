@@ -149,8 +149,37 @@ const initials = (name) => name.split(/\s+/).map((w) => w[0]).slice(0, 2).join("
 
 async function signOut() {
   const { provider } = (await attempt(() => api("POST", "/auth/logout"))) ?? {};
+  try { localStorage.setItem(LEFT, "yes"); } catch { /* Then nobody is sent to sign in either. */ }
   door(null, provider);
 }
+
+/** That someone signed out in this browser, and when this tab went to sign in. */
+const LEFT = "signed-out", WENT = "went-to-sign-in";
+
+/** Goes straight to sign in, unless there is something to read or decide first. */
+function enter(problem) {
+  // Of several tabs that a browser opens at once, only the one in sight goes,
+  // as one sign-in ends another. The rest may be signed in by then.
+  if (document.hidden) return document.addEventListener("visibilitychange", () => location.reload(), { once: true });
+  try {
+    // Whoever signed out stays out until they ask. And a browser that doesn't
+    // keep the cookie would go back and forth for ever.
+    if (!problem && !localStorage.getItem(LEFT) && Date.now() - sessionStorage.getItem(WENT) > 30_000) {
+      sessionStorage.setItem(WENT, Date.now());
+      return location.replace(signInAddress());
+    }
+  } catch { /* Without storage, it takes a click. */ }
+  door(problem);
+}
+
+function entered() {
+  try {
+    localStorage.removeItem(LEFT);
+    sessionStorage.removeItem(WENT);
+  } catch { /* Nothing was kept. */ }
+}
+
+const signInAddress = () => `/auth/login?return_to=${encodeURIComponent(location.pathname === "/" ? "/" : location.pathname + location.search)}`;
 
 function door(problem, provider) {
   turn++;
@@ -162,15 +191,17 @@ function door(problem, provider) {
     unavailable: "Pocket ID can’t be reached right now. Try again in a moment.",
     failed: "Signing in didn’t finish. Please try again.",
   };
-  const back = location.pathname === "/" ? "/" : location.pathname + location.search;
+  const signIn = h("a", { className: "button main", href: signInAddress() }, "Sign in with Pocket ID");
   document.querySelector(".frame, .door")?.remove();
   document.body.prepend(h("div", { className: "door" }, h("div", {},
     h("img", { src: "/assets/icon.svg", alt: "" }), h("h1", {}, "Filgruvan"),
     provider !== undefined ? h("p", { className: "soft" }, "You’re signed out of Filgruvan. You may still be signed in to Pocket ID.")
       : h("p", { className: "soft" }, "Your files, encrypted on your own server."),
     words[problem] && h("div", { className: "note", role: "alert" }, icon("alert"), words[problem]),
-    h("a", { className: "button main", href: `/auth/login?return_to=${encodeURIComponent(back)}` }, "Sign in with Pocket ID"),
+    signIn,
     provider && h("a", { className: "soft", href: provider }, "Sign out of Pocket ID too"))));
+  // For the Return key.
+  signIn.focus({ focusVisible: false });
 }
 
 let events, deferred;
@@ -245,11 +276,12 @@ else try {
     history.replaceState(null, "", location.pathname);
   }
   await loadMe();
+  entered();
   await loadSpaces();
   await render();
   listen();
 } catch (error) {
-  if (error.status === 401) door(problem);
+  if (error.status === 401) enter(problem);
   else document.body.prepend(h("div", { className: "door" }, h("div", {}, h("img", { src: "/assets/icon.svg", alt: "" }),
     h("p", {}, error.message), button("Try again", () => location.reload()))));
 }

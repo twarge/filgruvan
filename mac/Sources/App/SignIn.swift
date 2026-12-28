@@ -45,3 +45,19 @@ final class SignIn {
         }
     }
 }
+
+/// How it goes, for a list of servers that it began in.
+struct SigningIn: View {
+    let signIn: SignIn
+
+    var body: some View {
+        if signIn.isBusy {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Signing in to \(signIn.text)…").foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }
+        } else if let problem = signIn.problem {
+            Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        }
+    }
+}

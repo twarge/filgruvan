@@ -33,6 +33,7 @@ struct StatusView: View {
 
 private struct ServerStatus: View {
     let isOnly: Bool
+    @Environment(Servers.self) private var servers
     @Environment(Sync.self) private var sync
     @Environment(\.openWindow) private var openWindow
 
@@ -47,7 +48,10 @@ private struct ServerStatus: View {
                     }
                     Spacer()
                     if sync.state == .ended {
-                        Button("Sign In…") { show("account", openWindow) }
+                        Button("Sign In…") {
+                            servers.signIn(to: sync)
+                            show("account", openWindow)
+                        }
                     } else if canTryAgain {
                         Button("Try Again") { Task { await sync.tryAgain() } }
                     }

@@ -489,7 +489,7 @@
         { "path": "<PRODUCTS>/Files.appex", "id": "49399C765C8F97CC7CE509C8", "type": "wrapper.app-extension", "index": false, "target-membership": [ { "build-phase": "Filgruvan/copy/Embed Foundation Extensions", "header-preservation": "remove-on-copy" } ] },
         { "path": "<PRODUCTS>/Filgruvan.app", "id": "0C90560940F19B4AA3C6F158", "type": "wrapper.application", "index": false },
         { "path": "<PRODUCTS>/Filgruvan.app", "id": "92397EB5D6273E1BB58DAB61", "type": "wrapper.application", "index": false },
-        { "path": "<PRODUCTS>/PhoneFiles.appex", "id": "81B3F673663FBD7816683C54", "index": false, "target-membership": [ { "build-phase": "FilgruvanMobile/copy/Embed Foundation Extensions", "header-preservation": "remove-on-copy" } ] },
+        { "path": "<PRODUCTS>/PhoneFiles.appex", "id": "81B3F673663FBD7816683C54", "type": "wrapper.app-extension", "index": false, "target-membership": [ { "build-phase": "FilgruvanMobile/copy/Embed Foundation Extensions", "header-preservation": "remove-on-copy" } ] },
         { "path": "<PRODUCTS>/Tests.xctest", "id": "F1C1B5D9590712CEC4EC5C27", "type": "wrapper.cfbundle", "index": false },
       ],
     },
@@ -519,12 +519,14 @@
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
         "CODE_SIGN_ENTITLEMENTS": "Support/App.entitlements",
         "COMBINE_HIDPI_IMAGES": "YES",
+        "DEAD_CODE_STRIPPING": "YES",
         "INFOPLIST_FILE": "Support/App-Info.plist",
         "LD_RUNPATH_SEARCH_PATHS": [
           "$(inherited)",
           "@executable_path/../Frameworks",
         ],
         "PRODUCT_BUNDLE_IDENTIFIER": "com.twarge.filgruvan",
+        "REGISTER_APP_GROUPS": "NO",
         "SDKROOT": "macosx",
       },
     }, {
@@ -541,6 +543,7 @@
       "build-settings": {
         "CODE_SIGN_ENTITLEMENTS": "Support/Files.entitlements",
         "COMBINE_HIDPI_IMAGES": "YES",
+        "DEAD_CODE_STRIPPING": "YES",
         "INFOPLIST_FILE": "Support/Files-Info.plist",
         "LD_RUNPATH_SEARCH_PATHS": [
           "$(inherited)",
@@ -548,6 +551,7 @@
           "@executable_path/../../../../Frameworks",
         ],
         "PRODUCT_BUNDLE_IDENTIFIER": "com.twarge.filgruvan.files",
+        "REGISTER_APP_GROUPS": "NO",
         "SDKROOT": "macosx",
       },
     }, {
@@ -622,6 +626,7 @@
       "build-settings": {
         "BUNDLE_LOADER": "$(TEST_HOST)",
         "COMBINE_HIDPI_IMAGES": "YES",
+        "DEAD_CODE_STRIPPING": "YES",
         "GENERATE_INFOPLIST_FILE": "YES",
         "LD_RUNPATH_SEARCH_PATHS": [
           "$(inherited)",
@@ -635,6 +640,7 @@
   ],
   "build-settings": {
     "ALWAYS_SEARCH_USER_PATHS": "NO",
+    "ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS": "YES",
     "CLANG_ANALYZER_NONNULL": "YES",
     "CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION": "YES_AGGRESSIVE",
     "CLANG_CXX_LANGUAGE_STANDARD": "gnu++14",
@@ -667,6 +673,7 @@
     "CODE_SIGN_STYLE": "Automatic",
     "COPY_PHASE_STRIP": "NO",
     "CURRENT_PROJECT_VERSION": "1",
+    "DEAD_CODE_STRIPPING": "YES",
     "DEBUG_INFORMATION_FORMAT[config=Debug]": "dwarf",
     "DEBUG_INFORMATION_FORMAT[config=Release]": "dwarf-with-dsym",
     "DEVELOPMENT_TEAM": "257KW9ZJFP",
@@ -698,11 +705,12 @@
     "MTL_FAST_MATH": "YES",
     "ONLY_ACTIVE_ARCH[config=Debug]": "YES",
     "PRODUCT_NAME": "$(TARGET_NAME)",
+    "STRING_CATALOG_GENERATE_SYMBOLS": "YES",
     "SWIFT_ACTIVE_COMPILATION_CONDITIONS[config=Debug]": "DEBUG",
     "SWIFT_COMPILATION_MODE[config=Release]": "wholemodule",
     "SWIFT_OPTIMIZATION_LEVEL[config=Debug]": "-Onone",
     "SWIFT_OPTIMIZATION_LEVEL[config=Release]": "-O",
     "SWIFT_VERSION": "6.0",
   },
-  "last-upgrade": "27.0",
+  "last-upgrade": "27.3",
 }

@@ -2517,6 +2517,8 @@ async fn administration_stays_closed_without_the_provider() {
     let web = Person { world: &w, credential: ("cookie", "filgruvan-session=hers".into()) };
     assert_eq!(web.get("/auth/admin?return_to=/admin").await.location(), "/admin?not-opened=unavailable");
     assert_eq!(web.get("/api/admin/users").await.code(), "admin_closed");
+    // The website goes there by itself, so it is a page that says why.
+    assert_eq!(web.get("/auth/login?return_to=/files").await.location(), "/?sign-in=unavailable");
 }
 
 fn db_now() -> i64 {

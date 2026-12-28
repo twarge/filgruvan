@@ -42,7 +42,7 @@ to the full disk also has the key.
 | `/mnt/filgruvan` | An ordinary folder: `install -d -o filgruvan -g filgruvan -m 0700 /mnt/filgruvan`. The service may write only there, and a larger disk can be mounted there later |
 | `filgruvan.toml` | `listen = "ANCHOR-ADDRESS:443"`, `issuer = "https://identity.example.com"`, and `require_fips = false` unless the machine is in FIPS mode |
 | Pocket ID's `.env` | `APP_URL=https://identity.example.com`, without a port |
-| Pocket ID's `compose.yaml` | `ports: ["ADDRESS-B:443:1411"]`, and `logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }`, as Docker's logs otherwise grow without limit |
+| Pocket ID's `compose.yaml` | `ports: ["ADDRESS-B:443:1411"]`, and `logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }`, as Docker's logs otherwise grow without limit. Also `extra_hosts: ["files.example.com:ANCHOR-ADDRESS"]`: the server can't connect to its own reserved IP, so Pocket ID needs this to report sign-outs and to send [names and changes over SCIM](../../docs/sharing.md#names-and-changes-from-pocket-id) |
 | `/etc/hosts` | `ADDRESS-B identity.example.com`, so that Filgruvan reaches Pocket ID while the firewall is closed. Where cloud-init writes that file, also in `/etc/cloud/templates/hosts.debian.tmpl` |
 
 `admin_group` and `user_group` have to be the groups' *names* in Pocket ID, not

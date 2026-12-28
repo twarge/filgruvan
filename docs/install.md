@@ -202,7 +202,9 @@ which server it is about:
 
 If several apply, the first one counts. With *Reduce Motion* on, nothing moves.
 
-Signing back in to the same account preserves local files and pending edits.
+If a server ended your session, *Sign In…* beside it, or in the menu on a Mac,
+goes straight to the browser. Signing back in to the same account preserves
+local files and pending edits.
 To use a different account on the same server, sign out of Pocket ID in your
 browser first. Finder adds a separate location labelled with the user's name.
 
@@ -210,11 +212,12 @@ If two servers have the same name for their drive, the second one here goes by
 its address.
 
 **On a new device**, the servers that you use on your others are listed already,
-with *Sign In…* beside each. They come by way of your iCloud account, which gets
-the addresses and nothing else: no sign-in, no name and no file. The cross takes a server
-off the list on all devices, but signs nobody out. To keep a device out of this, turn
-off *Sync server addresses with iCloud*. What it added before stays on the list
-until you take it off. Linux computers don't take part.
+with *Sign In…* beside each, which goes straight to the browser. They come by way
+of your iCloud account, which gets the addresses and nothing else: no sign-in, no
+name and no file. The cross takes a server off the list on all devices, but signs
+nobody out. To keep a device out of this, turn off *Sync server addresses with
+iCloud*. What it added before stays on the list until you take it off. Linux
+computers don't take part.
 
 ### Keep Desktop and Documents in Filgruvan
 

@@ -438,7 +438,14 @@ struct LoginQuery {
 
 async fn login(State(app): State<App>, Query(q): Query<LoginQuery>) -> Result<Response> {
     let return_to = if is_local(&q.return_to) { q.return_to } else { "/".into() };
-    go(&app, Purpose::Web { return_to }).await
+    match go(&app, Purpose::Web { return_to }).await {
+        // The website comes here by itself, so someone is looking at this.
+        Err(e @ Error::Unavailable(_)) => {
+            _ = e.into_response(); // Logs it.
+            Ok(Redirect::to("/?sign-in=unavailable").into_response())
+        }
+        answer => answer,
+    }
 }
 
 /// Whether it is a page of this server's own.

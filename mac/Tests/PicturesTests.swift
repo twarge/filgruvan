@@ -78,7 +78,7 @@ import Testing
         let several = try servers([work, home, bob], finder)
         try await until("all known") { several.all.allSatisfy { $0.state != .connecting } && !several.all[1].pending.isEmpty }
         try await windows(several, "several")
-        try await draw(AccountView(adding: "").environment(several), "several-adding")
+        try await draw(AccountView(isAdding: true).environment(several), "several-adding")
         try await draw(AccountView(note: "This Mac was already signed in there as Ann Berg.").environment(several), "several-note")
         try await several.all[1].turnOff()
         try await draw(AccountView().environment(several), "several-off")
