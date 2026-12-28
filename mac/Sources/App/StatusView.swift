@@ -81,6 +81,7 @@ private struct ServerStatus: View {
         case .connected: "checkmark.circle.fill"
         case .connecting: "arrow.triangle.2.circlepath"
         case .signedOut: "person.crop.circle"
+        case .off: "pause.circle"
         case .ended, .disabled, .offline: "exclamationmark.triangle.fill"
         }
     }
@@ -90,7 +91,7 @@ private struct ServerStatus: View {
         case .connected where isStuck: .orange
         case .connected where isSyncing: .secondary
         case .connected: .green
-        case .connecting, .signedOut: .secondary
+        case .connecting, .signedOut, .off: .secondary
         case .ended, .disabled, .offline: .orange
         }
     }

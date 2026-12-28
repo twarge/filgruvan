@@ -21,8 +21,12 @@ struct KnownPlace: Sendable, Equatable {
 
 /// One account's place in Finder.
 @MainActor protocol Place: Sendable {
-    /// Makes the place. If it is there, it only gets the account's name.
+    /// Makes the place. If it is there, it only gets the account's name, and
+    /// goes on if it was at rest.
     func add() async throws
+    /// Has the system leave the extension alone until `add`, and say why. What
+    /// is in it stays, and new changes wait.
+    func rest() async throws
     /// Takes it off this Mac. Changes that never reached the server are kept,
     /// in the folder that is returned. Throws `Unsent` if some can't be, unless
     /// they may be lost.
@@ -81,9 +85,18 @@ private struct SystemPlace: Place {
         domain.supportedKnownFolders = holds || takesFolders == true ? DesktopAndDocuments.both : takesFolders == nil ? before : []
         #endif
         try await NSFileProviderManager.add(domain)
+        #if os(macOS)
+        if known?.isDisconnected == true { try await manager?.reconnect() }
+        #endif
     }
 
     #if os(macOS)
+    /// Not `isHidden`: on macOS 27.2 such a place sometimes came back by itself.
+    func rest() async throws {
+        guard let manager else { throw NSFileProviderError(.providerNotFound) }
+        try await manager.disconnect(reason: "This server is turned off in Filer.", options: [])
+    }
+
     func remove(mayLose: Bool) async throws -> URL? { try await NSFileProviderManager.remove(domain, mode: .preserveDirtyUserData) }
 
     func takeFolders(into folder: String) async throws {
@@ -98,6 +111,11 @@ private struct SystemPlace: Place {
         try await manager.releaseKnownFolders(DesktopAndDocuments.both, localizedReason: "Filer no longer syncs your Desktop and Documents.")
     }
     #else
+    /// iOS has nothing for this, so it is up to the extension alone. Without
+    /// its place, the Files app would take it for turned off there as well,
+    /// and not show it when it comes back.
+    func rest() async throws {}
+
     func remove(mayLose: Bool) async throws -> URL? {
         // Someone may have taken it away already, and all that was in it.
         guard try await NSFileProviderManager.domains().contains(where: { $0.identifier == domain.identifier }) else { return nil }

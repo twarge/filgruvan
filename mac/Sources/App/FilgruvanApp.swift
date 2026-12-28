@@ -36,7 +36,7 @@ struct FilgruvanApp: App {
             HistoryView().environment(servers)
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1000, height: 680)
+        .defaultSize(width: 500, height: 560)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .handlesExternalEvents(matching: [])

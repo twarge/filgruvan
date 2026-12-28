@@ -50,7 +50,7 @@ private struct Commands: View {
         if sync.keeping.isAsking { Button("Choose What to Keep on This Mac…") { show("account", openWindow) } }
         Divider()
         Button("Open in Finder") { Task { await sync.openInFinder() } }
-        Button("Browse History") { servers.showHistory(of: nil, on: sync.id) }
+        if sync.state != .off { Button("Browse History") { servers.showHistory(of: nil, on: sync.id) } }
         Button("Open on the Web") { openURL(sync.account.address) }
     }
 }

@@ -1,7 +1,8 @@
 import AuthenticationServices
 import SwiftUI
 
-/// Every server that this device is signed in to.
+/// Every server that this device is signed in to, and all there is to do with
+/// them. There is no page behind this one.
 struct HomeView: View {
     @Environment(Servers.self) private var servers
     /// Where to sign in while there are other accounts. Empty for a new one.
@@ -19,10 +20,8 @@ struct HomeView: View {
                     list
                 }
             }
-            .navigationTitle(servers.all.isEmpty ? "" : "Filer")
-            .navigationDestination(for: String.self) { id in
-                if let sync = servers.all.first(where: { $0.id == id }) { AccountPage().environment(sync) }
-            }
+            // The name on the device, and the one that people look for.
+            .navigationTitle(servers.all.isEmpty ? "" : "Filer (Filgruvan)")
         }
         .sheet(item: $adding) { address in
             NavigationStack {
@@ -40,104 +39,150 @@ struct HomeView: View {
     private var list: some View {
         List {
             if let problem = servers.problem { Section { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) } }
-            ForEach(servers.all) { sync in
-                Section {
-                    NavigationLink(value: sync.id) { ServerRow().environment(sync) }
-                    if sync.state == .ended {
-                        Button("Sign In Again…") { adding = Address(id: sync.account.typed) }
-                    } else {
-                        Button("Open in Files", systemImage: "folder") { Task { await sync.openInFinder() } }
+            Section {
+                ForEach(servers.all) { sync in
+                    ServerLine { adding = Address(id: $0) } tell: { note = $0 }.environment(sync)
+                }
+                ElsewhereRows { adding = Address(id: $0) }
+                Button("Add New Server…", systemImage: "plus") { adding = Address(id: "") }
+            } header: {
+                Text("File Servers")
+            } footer: {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let note { Text(note) }
+                    // Files lists a new place, and asks about it once someone taps it.
+                    // One that was turned off there is only under Edit.
+                    if servers.all.contains(where: { $0.state == .disabled }) {
+                        Text("In the Files app, tap Browse until you see Locations. Then tap Filer and Turn On. If Filer isn’t there, tap ⋯ and Edit, and turn it on.")
                     }
-                } footer: {
-                    if sync.state == .disabled { Text("In the Files app, tap Browse, then Filer, and turn it on. iOS asks this once.") }
                 }
             }
-            Section { ElsewhereRows { adding = Address(id: $0) } }
-            Section { ElsewhereToggle() }
+            ForEach(servers.active) { sync in
+                PendingRows(title: servers.all.count == 1 ? "Not Synced" : "Not Synced on \(sync.account.name)", items: sync.pending.filter(\.isStuck), isOpen: true)
+                PendingRows(title: servers.all.count == 1 ? "Waiting" : "Waiting on \(sync.account.name)", items: sync.pending.filter { !$0.isStuck }, isOpen: false)
+            }
             Section {
+                ElsewhereToggle()
                 NoticesRow()
-            } footer: {
-                if let note { Text(note) }
             }
         }
-        .toolbar { Button("Add Server", systemImage: "plus") { adding = Address(id: "") } }
         .refreshable { for sync in servers.active { await sync.tryAgain() } }
-    }
-}
-
-private struct ServerRow: View {
-    @Environment(Sync.self) private var sync
-    @ScaledMetric(relativeTo: .title2) private var scale = 1.4
-
-    var body: some View {
-        HStack(spacing: 14) {
-            DriveIcon(status: sync.status, scale: scale)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(sync.account.name).font(.headline)
-                Text(sync.account.user.name).font(.subheadline).foregroundStyle(.secondary)
-                Text(sync.words).font(.subheadline).foregroundStyle(sync.needsAttention ? Color.orange : .secondary)
-            }
-        }
-        .padding(.vertical, 4)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// One account: what isn't synced, and signing out.
-private struct AccountPage: View {
-    @Environment(Servers.self) private var servers
-    @Environment(Sync.self) private var sync
-    @Environment(\.dismiss) private var dismiss
-    @State private var isLeaving = false
-    @State private var isBusy = false
-    @State private var problem: String?
-    /// What signing out would lose.
-    @State private var unsent: Unsent?
-
-    var body: some View {
-        List {
-            Section {
-                LabeledContent("Name", value: sync.account.user.name)
-                LabeledContent("Email", value: sync.account.user.email)
-                LabeledContent("Status", value: sync.words)
-                Link("Open on the Web", destination: sync.account.address)
-            }
-            items("Not Synced", sync.pending.filter(\.isStuck))
-            items("Waiting", sync.pending.filter { !$0.isStuck })
-            Section {
-                Button(sync.isGone ? "Remove" : "Sign Out…", role: .destructive) { if sync.isGone { leave() } else { isLeaving = true } }
-                    .disabled(isBusy)
-                    .confirmationDialog("Sign out of \(sync.account.fullName)?", isPresented: $isLeaving, titleVisibility: .visible) {
-                        Button("Sign Out", role: .destructive) { leave() }
-                    } message: {
-                        // The list of what is pending may leave some out.
-                        Text("Your files stay on the server and leave this device. What hasn’t reached the server yet is copied to On My \(UIDevice.current.model) › Filer.")
-                    }
-                    .alert(isPresented: Binding { unsent != nil } set: { if !$0 { unsent = nil } }, error: unsent) { _ in
-                        Button("Sign Out Anyway", role: .destructive) { leave(mayLose: true) }
-                        Button("Cancel", role: .cancel) {}
-                    } message: { _ in
-                        Text("If you sign out now, it may be lost.")
-                    }
-            } footer: {
-                if let problem { Text(problem).foregroundStyle(.orange) }
-            }
-        }
-        .navigationTitle(sync.account.name)
-        .navigationBarTitleDisplayMode(.inline)
         // The system tells of changes, but not always at once.
         .task {
             while !Task.isCancelled {
-                await sync.lookAtPending()
+                for sync in servers.all { Task { await sync.lookAtPending() } }
                 try? await Task.sleep(for: .seconds(3))
             }
         }
     }
+}
 
-    @ViewBuilder private func items(_ title: LocalizedStringKey, _ items: [Pending]) -> some View {
+/// One server, and all there is to do with it.
+private struct ServerLine: View {
+    /// Goes to sign in at an address.
+    let signIn: (String) -> Void
+    /// Hears why something couldn't be done, or that it could.
+    let tell: (String?) -> Void
+    @Environment(Servers.self) private var servers
+    @Environment(Sync.self) private var sync
+    @Environment(\.dynamicTypeSize) private var size
+    @State private var isLeaving = false
+    @State private var isBusy = false
+    /// What signing out would lose.
+    @State private var unsent: Unsent?
+
+    var body: some View {
+        // In very large type there is no room beside the name.
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 10))
+        layout {
+            Toggle("Sync with \(sync.account.fullName)", isOn: Binding(get: { ![.off, .ended].contains(sync.state) }, set: turn))
+                .labelsHidden()
+                .disabled(isBusy || sync.isTurning || sync.state == .ended)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(sync.account.name).font(.headline).lineLimit(size.isAccessibilitySize ? nil : 2)
+                Text(sync.account.user.email.isEmpty ? sync.account.user.name : sync.account.user.email).font(.footnote).foregroundStyle(.secondary)
+                if let words = sync.oddWords { Text(words).font(.footnote).foregroundStyle(sync.needsAttention ? Color.orange : .secondary) }
+            }
+            .truncationMode(.middle)
+            .lineLimit(size.isAccessibilitySize ? nil : 1)
+            .minimumScaleFactor(0.75)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            HStack(spacing: 14) { buttons }
+        }
+        .confirmationDialog("Sign out of \(sync.account.fullName)?", isPresented: $isLeaving, titleVisibility: .visible) {
+            Button("Sign Out", role: .destructive) { leave() }
+        } message: {
+            // The list of what is pending may leave some out.
+            Text("Your files stay on the server and leave this device. What hasn’t reached the server yet is copied to On My \(UIDevice.current.model) › Filer.")
+        }
+        .alert(isPresented: Binding { unsent != nil } set: { if !$0 { unsent = nil } }, error: unsent) { _ in
+            Button("Sign Out Anyway", role: .destructive) { leave(mayLose: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("If you sign out now, it may be lost.")
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        if sync.state == .ended {
+            Button("Sign In…") { signIn(sync.account.typed) }.buttonStyle(.bordered)
+        }
+        Group {
+            if sync.state != .ended {
+                Button("Open \(sync.account.name) in Files", systemImage: "folder") { Task { await sync.openInFinder() } }
+                Link(destination: sync.account.address) { Label("Open \(sync.account.name) on the web", systemImage: "globe") }
+            }
+            Button(sync.isGone ? "Remove \(sync.account.name)" : "Sign out of \(sync.account.name)", systemImage: "xmark.circle", role: .destructive) {
+                if sync.isGone { leave() } else { isLeaving = true }
+            }
+            .tint(.red)
+            .disabled(isBusy || sync.isTurning)
+        }
+        .labelStyle(.iconOnly)
+        // Each by itself, and not the whole line.
+        .buttonStyle(.borderless)
+        .imageScale(.large)
+    }
+
+    private func turn(_ isOn: Bool) {
+        Task {
+            do {
+                try await isOn ? sync.turnOn() : sync.turnOff()
+                tell(nil)
+            } catch {
+                tell(error.localizedDescription)
+            }
+        }
+    }
+
+    private func leave(mayLose: Bool = false) {
+        isBusy = true
+        tell(nil)
+        Task {
+            defer { isBusy = false }
+            do {
+                try await servers.signOut(sync, mayLose: mayLose)
+            } catch let error as Unsent {
+                unsent = error
+            } catch {
+                tell(error.localizedDescription)
+            }
+        }
+    }
+}
+
+/// What is still to be synced. Folded up unless it takes someone to do something.
+private struct PendingRows: View {
+    let title: LocalizedStringKey
+    let items: [Pending]
+    @State var isOpen: Bool
+    private static let most = 100
+
+    var body: some View {
         if !items.isEmpty {
-            Section(title) {
-                ForEach(items.prefix(100)) { item in
+            DisclosureGroup(isExpanded: $isOpen) {
+                ForEach(items.prefix(Self.most)) { item in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.name).lineLimit(1).truncationMode(.middle)
                         if let problem = item.problem {
@@ -145,22 +190,9 @@ private struct AccountPage: View {
                         }
                     }
                 }
-                if items.count > 100 { Text("And \(items.count - 100) more").foregroundStyle(.secondary) }
-            }
-        }
-    }
-
-    private func leave(mayLose: Bool = false) {
-        isBusy = true
-        Task {
-            defer { isBusy = false }
-            do {
-                try await servers.signOut(sync, mayLose: mayLose)
-                dismiss()
-            } catch let error as Unsent {
-                unsent = error
-            } catch {
-                problem = error.localizedDescription
+                if items.count > Self.most { Text("And \(items.count - Self.most) more").foregroundStyle(.secondary) }
+            } label: {
+                LabeledContent(title) { Text(items.count, format: .number) }
             }
         }
     }

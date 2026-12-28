@@ -26,8 +26,11 @@ struct Account: Codable, Sendable, Equatable {
     /// Whether macOS may offer the place for Desktop and Documents. None until
     /// the server said so. macOS remembers it, so it isn't kept here.
     var takesFolders: Bool?
+    /// Whether someone turned it off in the app. The extension then syncs
+    /// nothing, and all that is in the place stays.
+    var isOff: Bool?
 
-    private enum CodingKeys: String, CodingKey { case address, token, user, place, title, given }
+    private enum CodingKeys: String, CodingKey { case address, token, user, place, title, given, isOff }
 
     var id: String { place ?? user.id }
     var name: String { title ?? address.host() ?? "Filer" }

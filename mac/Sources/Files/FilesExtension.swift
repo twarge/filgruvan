@@ -51,6 +51,10 @@ final class FilesExtension: NSObject, NSFileProviderReplicatedExtension, Sendabl
 
     func server() throws -> Server {
         guard let account = account() else { throw NSFileProviderError(.notAuthenticated) }
+        // The system keeps what waits, and the app has it try again later.
+        if account.isOff == true {
+            throw NSFileProviderError(.serverUnreachable, userInfo: [NSLocalizedDescriptionKey: "\(account.name) is turned off in Filer."])
+        }
         return account.server
     }
 

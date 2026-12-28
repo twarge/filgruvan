@@ -16,6 +16,8 @@ final class Sync: Identifiable {
         case connecting
         /// macOS waits for its user to allow a new place in Finder.
         case disabled
+        /// Someone turned it off in the app. It is still signed in.
+        case off
         case connected
         case offline(String)
 
@@ -25,6 +27,7 @@ final class Sync: Identifiable {
             case .ended: "Signed out by the server"
             case .connecting: "Connecting…"
             case .disabled: "Turned off in \(Here.files)"
+            case .off: "Turned off"
             case .connected: "Up to date"
             case .offline(let why): why
             }
@@ -42,7 +45,7 @@ final class Sync: Identifiable {
         /// `pending` is nil if it isn't known. That is not the same as nothing.
         func status(with pending: [Pending]?, isAsking: Bool = false, isUp: Bool = false, isDown: Bool = false) -> DriveStatus {
             switch self {
-            case .connecting, .offline: .offline
+            case .connecting, .offline, .off: .offline
             case .signedOut, .ended, .disabled: .problem
             case .connected:
                 if isAsking || pending?.contains(where: \.isStuck) == true {
@@ -76,6 +79,8 @@ final class Sync: Identifiable {
     private var place: any Place
     private let finder: any Finder
     private let store: any AccountStore
+    /// While it is being turned on or off, which takes the system a moment.
+    private(set) var isTurning = false
     private var listening: Task<Void, Never>?
     private let deletions = Deletions()
     @ObservationIgnored private var news: News!
@@ -104,13 +109,14 @@ final class Sync: Identifiable {
         keeping = KeptFolders(account.id, place.copies, budget: .shared)
         #endif
         news = News(notifier, settings: settings, conflicts: conflicts) { [weak self] in self?.account ?? account }
+        if account.isOff == true { state = .off }
     }
 
     // MARK: Signing in and out
 
     func start() {
         listening?.cancel()
-        listening = Task { await follow() }
+        listening = Task { if state == .off { await rest() } else { await follow() } }
     }
 
     /// Returns once nothing more happens by itself.
@@ -211,11 +217,14 @@ final class Sync: Identifiable {
             // Desktop and Documents have to have somewhere else to be.
             if try await finder.places().contains(where: { $0.id == id && $0.holdsFolders }) { try await place.giveFoldersBack() }
             #endif
+            // One that is off may still have something to send.
+            if state == .off { try store.save(account.turned(off: false)) }
             // First the files: once signed out, nothing more could be sent.
             try await removeFiles(mayLose: mayLose)
             try store.forget(account)
         } catch {
             // Still signed in, then, and the place comes back if it is gone.
+            if state == .off { try? store.save(account) }
             if state != .ended { start() }
             throw error
         }
@@ -225,6 +234,74 @@ final class Sync: Identifiable {
         // someone ends it on the web.
         let server = account.server
         Task { try? await server.call("POST", "/auth/logout") }
+    }
+
+    // MARK: Turning it off and on
+
+    /// Whether the server is left alone, for now or for good.
+    private var isResting: Bool { [.off, .ended].contains(state) }
+
+    /// Stops syncing, and stays signed in. What is in the place stays.
+    func turnOff() async throws {
+        guard !isResting, !isTurning else { return }
+        isTurning = true
+        defer { isTurning = false }
+        await stop()
+        guard state != .ended else { return }
+        // Nothing begins any more from here on. A new name wakes the place.
+        state = .off
+        while isNaming { try? await Task.sleep(for: .milliseconds(100)) }
+        let off = account.turned(off: true)
+        do {
+            try store.save(off)
+            try await place.rest()
+        } catch {
+            try? store.save(account)
+            state = .connecting
+            start()
+            throw error
+        }
+        account = off
+        news.look(at: 0) { 0 }
+        (uploads, downloads, pending, pendingProblem) = (nil, nil, [], nil)
+        start()
+    }
+
+    func turnOn() async throws {
+        guard state == .off, !isTurning else { return }
+        isTurning = true
+        defer { isTurning = false }
+        await stop()
+        // The server may have ended the session meanwhile.
+        guard state == .off else { return }
+        let on = account.turned(off: false)
+        do {
+            try store.save(on)
+            try await place.add()
+        } catch {
+            try? store.save(account)
+            start()
+            throw error
+        }
+        (account, state) = (on, .connecting)
+        start()
+    }
+
+    /// While it is off. All that matters then is whether someone signed this
+    /// device out from elsewhere, as its copies of the files have to go.
+    private func rest() async {
+        #if os(macOS)
+        await lookForFolders()
+        #endif
+        while !Task.isCancelled {
+            do {
+                let server = account.server
+                _ = try await server.call("GET", "/api/me")
+            } catch where Problem.isSignedOut(error) {
+                return await end()
+            } catch {}
+            try? await Task.sleep(for: .seconds(3600))
+        }
     }
 
     /// Takes the account's files off this Mac. Changes that never reached the
@@ -273,7 +350,7 @@ final class Sync: Identifiable {
     private func heard() async {
         let isEnabled = await isEnabled()
         // Removing a place is a change to it, too.
-        guard state != .ended else { return }
+        guard !isResting else { return }
         guard isEnabled else { return state = .disabled }
         if state != .connected {
             (state, isPendingKnown, wanted, refused) = (.connected, false, nil, nil)
@@ -456,12 +533,15 @@ final class Sync: Identifiable {
         }
     }
 
+    /// The same, unless all is as it should be.
+    var oddWords: String? { state == .connected && status == .synced ? nil : words }
+
     /// Whether to warn. Of a server that is out of reach as well, though it
     /// may come back by itself.
     var needsAttention: Bool {
         switch state {
         case .signedOut, .ended, .disabled, .offline: true
-        case .connecting: false
+        case .connecting, .off: false
         case .connected: isAsking || pending.contains(where: \.isStuck)
         }
     }
@@ -471,18 +551,18 @@ final class Sync: Identifiable {
     }
 
     func lookAtPending() async {
-        guard ![.disabled, .ended].contains(state) else { return (pending, pendingProblem) = ([], nil) }
+        guard ![.disabled, .off, .ended].contains(state) else { return (pending, pendingProblem) = ([], nil) }
         do {
             let found = try await place.pending()
-            // Signed out while the system was looking.
-            guard state != .ended else { return }
+            // Signed out or turned off while the system was looking.
+            guard !isResting else { return }
             if found != pending { pending = found }
             (pendingProblem, isPendingKnown) = (nil, true)
             news.look(at: pending.count(where: \.isStuck)) { [weak self] in self?.pending.count(where: \.isStuck) ?? 0 }
             await news.lookForConflicts()
             await followName()
         } catch {
-            guard state != .ended else { return }
+            guard !isResting else { return }
             (pendingProblem, isPendingKnown) = (error.localizedDescription, false)
         }
     }
@@ -495,7 +575,7 @@ final class Sync: Identifiable {
 
     /// What isn't as it should be, asked anew. None if all is well.
     func check() async -> String? {
-        guard state != .ended else { return State.ended.words }
+        guard !isResting else { return state.words }
         guard await isEnabled() else { return State.disabled.words }
         do {
             let server = account.server

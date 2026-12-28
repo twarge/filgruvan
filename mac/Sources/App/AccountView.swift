@@ -96,38 +96,22 @@ private struct AccountsView: View {
 
     var body: some View {
         Form {
-            if let sync = servers.all.first, servers.all.count == 1 {
-                Section {
-                    LabeledContent("Name", value: sync.account.user.name)
-                    LabeledContent("Email", value: sync.account.user.email)
-                    LabeledContent("Server") { Link(sync.account.address.host() ?? "", destination: sync.account.address) }
-                    LabeledContent("Name in Finder", value: sync.account.name)
-                    LabeledContent("Status", value: sync.words)
-                    if sync.state == .disabled { EnableHint().environment(sync) }
-                    FoldersRow(sync: sync)
-                    KeepingRow(sync: sync)
-                }
-                if sync.keeping.needsChoice { KeptSection(sync: sync, title: "Kept Downloaded") }
-            } else {
+            Section("File Servers") {
                 ForEach(servers.all) { sync in
-                    Section {
-                        AccountRow(sync: sync, signIn: signIn) { leave(sync) }
-                        if sync.state == .disabled { EnableHint().environment(sync) }
-                        FoldersRow(sync: sync)
-                        KeepingRow(sync: sync)
-                    }
-                    if sync.keeping.needsChoice { KeptSection(sync: sync, title: "Kept Downloaded from \(sync.account.name)") }
+                    ServerLine(sync: sync, signIn: signIn, leave: { leave(sync) }) { problem = $0 }
+                    if sync.state == .disabled { EnableHint().environment(sync) }
                 }
+                ElsewhereRows(signIn: signIn)
+                Button("Add Server…") { signIn("") }
             }
-            Section { ElsewhereRows(signIn: signIn) }
+            ForEach(servers.active) { ServerOptions(sync: $0, isOnly: servers.all.count == 1) }
+            if let problem { Section { Text(problem).foregroundStyle(.orange) } } else if let note { Section { Text(note).foregroundStyle(.secondary) } }
             Section {
                 Toggle("Open at login", isOn: Binding(get: { login.isOn }, set: login.set))
-                Text(login.problem ?? "Changes made elsewhere reach this Mac while Filer is open.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                if let problem = login.problem { Text(problem).font(.callout).foregroundStyle(.orange) }
+                NoticesRow()
+                ElsewhereToggle()
             }
-            Section { NoticesRow() }
-            Section { ElsewhereToggle() }
             if hasSilentWarnings {
                 Section {
                     LabeledContent("Finder’s warnings") {
@@ -135,22 +119,13 @@ private struct AccountsView: View {
                             Warnings().showAll()
                             hasSilentWarnings = false
                         }
+                        .help("Some that say when a move changes who can see your files are turned off.")
                     }
-                    Text("Some that say when a move changes who can see your files are turned off.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Section {
-                if let problem { Text(problem).foregroundStyle(.orange) } else if let note { Text(note).foregroundStyle(.secondary) }
-                HStack {
-                    Button("Add Server…") { signIn("") }
-                    Spacer()
-                    if let sync = servers.all.first, servers.all.count == 1 { Button("Sign Out…") { leave(sync) } }
                 }
             }
         }
         .formStyle(.grouped)
+        .toggleStyle(.checkbox)
         .confirmationDialog(
             servers.all.count == 1 ? "Sign out of Filer?" : "Sign out of \(leaving?.account.fullName ?? "")?",
             isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), presenting: leaving
@@ -178,30 +153,72 @@ private struct AccountsView: View {
     }
 }
 
-/// One of several.
-private struct AccountRow: View {
+/// One server, and all there is to do with it.
+private struct ServerLine: View {
     let sync: Sync
     let signIn: (String) -> Void
     let leave: () -> Void
+    /// Hears why it couldn't be turned on or off, or that it could.
+    let tell: (String?) -> Void
 
     var body: some View {
-        HStack {
+        HStack(spacing: 10) {
+            Toggle("Sync with \(sync.account.fullName)", isOn: Binding(get: { ![.off, .ended].contains(sync.state) }, set: turn))
+                .labelsHidden()
+                .disabled(sync.isTurning || sync.state == .ended)
+                .help(sync.state == .off ? "Turn on" : "Turn off, and stay signed in")
             VStack(alignment: .leading, spacing: 2) {
-                Link(destination: sync.account.address) { Text(sync.account.name).multilineTextAlignment(.leading) }.font(.headline)
-                if sync.account.fullName != sync.account.name { Text(sync.account.typed).foregroundStyle(.secondary) }
-                Text([sync.account.user.name, sync.account.user.email].filter { !$0.isEmpty }.joined(separator: ", "))
-                    .foregroundStyle(.secondary)
-                Text(sync.words).foregroundStyle(sync.needsAttention ? Color.orange : .secondary)
+                Text(sync.account.name).font(.headline)
+                Text(sync.account.login).font(.callout).foregroundStyle(.secondary).help(sync.account.login)
+                if let words = sync.oddWords { Text(words).font(.callout).foregroundStyle(sync.needsAttention ? Color.orange : .secondary) }
             }
-            .font(.callout)
+            .lineLimit(1)
+            .truncationMode(.middle)
             Spacer()
-            if sync.state == .ended {
-                Button("Sign In…") { signIn(sync.account.typed) }
-                Button("Remove", action: leave)
-            } else {
-                Button("Sign Out…", action: leave)
+            if sync.state == .ended { Button("Sign In…") { signIn(sync.account.typed) } }
+            Group {
+                if sync.state != .ended {
+                    Button("Open \(sync.account.name) in Finder", systemImage: "folder") { Task { await sync.openInFinder() } }.help("Open in Finder")
+                    Link(destination: sync.account.address) { Label("Open \(sync.account.name) on the web", systemImage: "globe") }.help("Open \(sync.account.typed)")
+                }
+                Button(sync.isGone ? "Remove \(sync.account.name)" : "Sign out of \(sync.account.name)", systemImage: "xmark.circle", action: leave)
+                    .disabled(sync.isTurning)
+                    .help(sync.isGone ? "Remove from this list" : "Sign out")
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .imageScale(.large)
+        }
+    }
+
+    private func turn(_ isOn: Bool) {
+        Task {
+            do {
+                try await isOn ? sync.turnOn() : sync.turnOff()
+                tell(nil)
+            } catch {
+                tell(error.localizedDescription)
             }
         }
+    }
+}
+
+/// What someone chooses for one server alone. Not there at all if there is
+/// nothing to choose.
+private struct ServerOptions: View {
+    let sync: Sync
+    let isOnly: Bool
+
+    var body: some View {
+        if FoldersRow.isThere(sync) || sync.keeping.isOffered != nil {
+            Section {
+                FoldersRow(sync: sync)
+                KeepingRow(sync: sync)
+            } header: {
+                if !isOnly { Text(sync.account.name) }
+            }
+        }
+        if sync.keeping.needsChoice { KeptSection(sync: sync, title: isOnly ? "Kept Downloaded" : "Kept Downloaded from \(sync.account.name)") }
     }
 }
 
@@ -213,12 +230,16 @@ private struct FoldersRow: View {
     @State private var problem: String?
 
     var body: some View {
-        if sync.holdsFolders || sync.state == .connected && ![nil, .off].contains(sync.folders?.offer) {
-            Toggle("Keep Desktop and Documents here", isOn: Binding(get: { sync.holdsFolders }, set: change)).disabled(isBusy)
-            Text(problem ?? "They go to My Files, and all your Macs that do this share the same two folders. First move Git repositories and databases elsewhere, as syncing can damage them.")
-                .font(.callout)
-                .foregroundStyle(problem == nil ? Color.secondary : .orange)
+        if Self.isThere(sync) {
+            Toggle("Keep Desktop and Documents here", isOn: Binding(get: { sync.holdsFolders }, set: change))
+                .disabled(isBusy)
+                .help("They go to My Files, and all your Macs that do this share the same two folders. First move Git repositories and databases elsewhere, as syncing can damage them.")
+            if let problem { Text(problem).font(.callout).foregroundStyle(.orange) }
         }
+    }
+
+    static func isThere(_ sync: Sync) -> Bool {
+        sync.holdsFolders || sync.state == .connected && ![nil, .off].contains(sync.folders?.offer)
     }
 
     private func change(_ isOn: Bool) {
@@ -237,12 +258,12 @@ struct KeepingRow: View {
     private var keeping: KeptFolders { sync.keeping }
 
     var body: some View {
-        if let isOffered = keeping.isOffered, sync.state != .ended {
+        if let isOffered = keeping.isOffered {
             Toggle("Sync kept folders with my other Macs", isOn: Binding(get: { keeping.isSynced }, set: { isOn in
                 Task { await keeping.sync(isOn, sync.account.server) }
             }))
             .disabled(!isOffered)
-            Text(words(isOffered)).font(.callout).foregroundStyle(.secondary)
+            .help(words(isOffered))
         }
     }
 

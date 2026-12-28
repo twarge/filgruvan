@@ -24,7 +24,7 @@ struct HistoryView: View {
         .overlay(alignment: .top) {
             if servers.shown == nil, !servers.active.isEmpty { ServerPicker().padding(.top, 8) }
         }
-        .frame(minWidth: 820, minHeight: 540)
+        .frame(minWidth: 480, minHeight: 420)
         .preferredColorScheme(.dark)
         // Again when a different folder is asked for, or someone else signs in.
         .task(id: [servers.shown?.id, servers.shown?.account.token, servers.past.map { "\($0.turn)" }]) {
@@ -58,16 +58,19 @@ struct HistoryBrowser: View {
     @Bindable var history: History
     @Environment(\.accessibilityReduceMotion) private var isStill
     @State private var preview: URL?
+    /// As the window is at first. The table then has only the columns that
+    /// matter for bringing something back.
+    @State private var isNarrow = false
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 14) {
+            HStack(spacing: isNarrow ? 10 : 14) {
                 ZStack {
                     ForEach([3, 2, 1], id: \.self) { depth in
                         if history.index + depth < history.stops.count { Behind(depth: depth) }
                     }
                     if let moment = history.moment {
-                        FolderThen(history: history, moment: moment, preview: $preview)
+                        FolderThen(history: history, moment: moment, isNarrow: isNarrow, preview: $preview)
                             .id("\(moment.path.last?.id ?? "")\(moment.at)")
                             .transition(isStill ? .opacity : .asymmetric(
                                 insertion: .scale(scale: history.isGoingBack ? 0.94 : 1.12).combined(with: .opacity),
@@ -78,12 +81,19 @@ struct HistoryBrowser: View {
                 }
                 .padding(.top, 44)
                 .animation(.easeInOut(duration: isStill ? 0.1 : 0.28), value: history.moment?.at)
-                Arrows(history: history)
-                Timeline(history: history)
+                // Beside each other, that would be too little for the names.
+                let side = isNarrow ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 14))
+                side {
+                    Arrows(history: history, isNarrow: isNarrow)
+                    Timeline(history: history)
+                }
+                .padding(.top, isNarrow ? 44 : 0)
             }
-            .padding([.horizontal, .top], 20)
-            BottomBar(history: history)
+            .padding(.top, 20)
+            .padding(.horizontal, isNarrow ? 12 : 20)
+            BottomBar(history: history).padding(isNarrow ? 12 : 20)
         }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 760 } action: { isNarrow = $0 }
         .quickLookPreview($preview)
     }
 }
@@ -104,6 +114,7 @@ private struct Behind: View {
 private struct FolderThen: View {
     @Bindable var history: History
     let moment: Moment
+    let isNarrow: Bool
     @Binding var preview: URL?
 
     var body: some View {
@@ -143,18 +154,20 @@ private struct FolderThen: View {
                     }
                     .opacity(past.isFile && past.version == nil ? 0.5 : 1)
                 }
-                TableColumn("Modified") { past in
-                    if let modified = past.modified {
-                        Text(Date(milliseconds: modified), format: .dateTime.day().month().year().hour().minute()).foregroundStyle(.secondary)
+                if !isNarrow {
+                    TableColumn("Modified") { past in
+                        if let modified = past.modified {
+                            Text(Date(milliseconds: modified), format: .dateTime.day().month().year().hour().minute()).foregroundStyle(.secondary)
+                        }
                     }
+                    .width(min: 120, ideal: 150)
+                    TableColumn("Size") { past in
+                        if past.isFile, past.version != nil { Text(past.size, format: .byteCount(style: .file)).foregroundStyle(.secondary) }
+                    }
+                    .width(min: 60, ideal: 75)
                 }
-                .width(min: 120, ideal: 150)
-                TableColumn("Size") { past in
-                    if past.isFile, past.version != nil { Text(past.size, format: .byteCount(style: .file)).foregroundStyle(.secondary) }
-                }
-                .width(min: 60, ideal: 75)
                 TableColumn("Since Then") { past in Text(past.sinceThen).foregroundStyle(past.now == .deleted ? .orange : .secondary) }
-                    .width(min: 80, ideal: 100)
+                    .width(min: 80, ideal: isNarrow ? 90 : 100, max: isNarrow ? 100 : nil)
             }
             .contextMenu(forSelectionType: String.self) { ids in
                 if let past = one(ids), past.kind != .link { Button(past.isFile ? "Quick Look" : "Open") { open(past) } }
@@ -213,9 +226,11 @@ private extension Past {
 
 private struct Arrows: View {
     let history: History
+    let isNarrow: Bool
 
     var body: some View {
-        VStack(spacing: 10) {
+        let layout = isNarrow ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(spacing: 10))
+        layout {
             arrow("Earlier", "chevron.up", .upArrow, history.index + 1 < history.stops.count) { await history.goBack() }
             arrow("Later", "chevron.down", .downArrow, history.index > 0) { await history.goForward() }
         }
@@ -308,7 +323,6 @@ private struct BottomBar: View {
                 .disabled(!history.canRestore || history.isNow)
         }
         .controlSize(.large)
-        .padding(20)
     }
 
     private var when: String {

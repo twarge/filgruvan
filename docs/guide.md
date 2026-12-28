@@ -31,7 +31,7 @@ For another server use **Account… → Add Server…**. To use a different acco
 
 ### iPhone and iPad
 
-Use iOS or iPadOS 18 or later. For a source build with Xcode 27 or later, open [the Xcode project](../mac/Filgruvan.xcodeproj) and run the **Phone** scheme on the device. Sign in, then open **Files → Browse → Filer → Turn On**. Open the test document. Use the website for sharing, history and deleted files. Mac download preferences do not pin files on iOS. Reopen the app to refresh if changes are delayed.
+Use iOS or iPadOS 18 or later. For a source build with Xcode 27 or later, open [the Xcode project](../mac/Filgruvan.xcodeproj) and run the **Phone** scheme on the device. Sign in, then open **Files → Browse → Filer** and choose **Turn On** if iOS asks. If Filer isn’t under **Locations**, tap **⋯ → Edit** there and turn it on. Open the test document. Use the website for sharing, history and deleted files. Mac download preferences do not pin files on iOS. Reopen the app to refresh if changes are delayed.
 
 ### Linux
 

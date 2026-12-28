@@ -20,10 +20,6 @@ struct NoticesRow: View {
             LabeledContent("Filer isn’t allowed to show any.") {
                 Button("Open Settings…") { openURL(Self.settings) }
             }
-        } else {
-            Text("When a folder is shared with you, or files need your attention.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
         }
     }
 }

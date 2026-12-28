@@ -61,8 +61,8 @@ final class Servers {
         #endif
     }
 
-    /// Those that this Mac is signed in to.
-    var active: [Sync] { all.filter { $0.state != .ended } }
+    /// Those that this Mac is signed in to, and that aren't turned off.
+    var active: [Sync] { all.filter { ![.ended, .off].contains($0.state) } }
 
     /// Each at its own pace: none waits for another.
     private func each(_ work: @escaping @MainActor (Sync) async -> Void) {
@@ -99,7 +99,8 @@ final class Servers {
     func pause() { each { await $0.stop() } }
 
     func resume() {
-        for sync in active { sync.start() }
+        // Also those that are off, which look whether they are still signed in.
+        for sync in all where sync.state != .ended { sync.start() }
     }
 
     private func insert(_ new: [Sync]) {
@@ -182,7 +183,12 @@ final class Servers {
         return (odd.isEmpty ? all : odd).map { "\($0.account.name): \($0.words)" }.joined(separator: ", ")
     }
 
-    var status: DriveStatus { problem == nil ? DriveStatus(of: all.map(\.status)) : .problem }
+    /// One that is turned off only counts if there is no other.
+    var status: DriveStatus {
+        guard problem == nil else { return .problem }
+        let on = all.filter { $0.state != .off }
+        return DriveStatus(of: (on.isEmpty ? all : on).map(\.status))
+    }
 
     // MARK: What the windows show
 
@@ -266,8 +272,17 @@ final class Servers {
 }
 
 extension Account {
+    /// Who is signed in.
+    var login: String { [user.name, user.email].filter { !$0.isEmpty }.joined(separator: ", ") }
+
     /// The address as someone would type it.
     var typed: String { address.scheme == "https" ? address.absoluteString.replacing("https://", with: "") : address.absoluteString }
+
+    func turned(off: Bool) -> Account {
+        var new = self
+        new.isOff = off ? true : nil
+        return new
+    }
 
     func at(_ place: String?, named title: String?) -> Account {
         var new = self

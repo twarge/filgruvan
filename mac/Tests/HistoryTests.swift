@@ -72,7 +72,7 @@ import Testing
         let values = ProcessInfo.processInfo.environment
         let place = URL(filePath: values["FILGRUVAN_PICTURES"]!)
         let history = History(server: server)
-        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1000, height: 680), styleMask: [.titled], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 500, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
         let view = NSHostingView(rootView: HistoryBrowser(history: history).background(Color(white: 0.1)).preferredColorScheme(.dark))
         window.isReleasedWhenClosed = false // ARC does that.
         window.appearance = NSAppearance(named: .darkAqua)

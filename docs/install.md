@@ -153,8 +153,9 @@ Linux, the name counts only when a second server is added, for its folder.
 ### Set up an iPhone or iPad
 
 Build the *Phone* scheme in Xcode 27 or later for iOS 18 or later. Sign in, then
-open the Files app, tap *Browse* and *Filer*, and choose *Turn On*. iOS asks this
-once. When you sign out, files that never reached the server are copied to
+open the Files app, tap *Browse* and *Filer*, and choose *Turn On* if iOS asks. It
+asks this once. If *Filer* isn't under *Locations*, tap *⋯* and *Edit* there and
+turn it on. When you sign out, files that never reached the server are copied to
 *On My iPhone › Filer*.
 
 ### Use Siri and Shortcuts
@@ -177,8 +178,13 @@ From the menu bar, choose *Account…*, then *Add Server…*. Click *Enable* in
 Finder. Each server appears under [the name it gives its drive](#7-name-the-drive) and
 syncs independently: `files.example.com` is *Example*, which Finder shows as
 *Filer - Example*. With only one server, Finder just says *Filer*. If
-one goes offline or signs you out, the others keep syncing. *Sign Out…*
-removes only that server's files from this Mac.
+one goes offline or signs you out, the others keep syncing. The circled X
+signs out, which removes only that server's files from this Mac.
+
+To pause a server without signing out, clear its checkbox under *Account…*, or
+turn off its switch on an iPhone or iPad. Its drive stays where it is, with the
+files that are already on the device. Nothing is synced until you turn it on
+again, and changes made meanwhile are sent then.
 
 The drive in the menu bar stands for all of them together, and the menu says
 which server it is about:

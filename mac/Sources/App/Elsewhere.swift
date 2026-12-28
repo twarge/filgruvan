@@ -107,8 +107,9 @@ struct ElsewhereRows: View {
                 Button("Sign In…") { signIn(address) }
                     .buttonStyle(.bordered)
                     .accessibilityLabel("Sign in to \(address)")
-                Button("Remove", systemImage: "xmark.circle.fill") { servers.elsewhere.remove(address) }
+                Button("Remove", systemImage: "xmark.circle") { servers.elsewhere.remove(address) }
                     .labelStyle(.iconOnly)
+                    .imageScale(.large)
                     .buttonStyle(.borderless)
                     .foregroundStyle(.secondary)
                     .help("Remove from the list on all your devices")
@@ -125,9 +126,6 @@ struct ElsewhereToggle: View {
     var body: some View {
         if servers.elsewhere.isThere {
             Toggle("Sync server addresses with iCloud", isOn: Binding(get: { servers.elsewhere.isOn }, set: servers.shareAddresses))
-            Text("Your other devices then offer the same servers. You still sign in on each.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
         }
     }
 }

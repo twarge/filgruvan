@@ -10,7 +10,7 @@ struct KeptSection: View {
     var body: some View {
         Section {
             if keeping.isAsking {
-                Label("Not all of these fit well on this Mac. Switch on what you want here.", systemImage: "exclamationmark.triangle.fill")
+                Label("Not all of these fit well on this Mac. Choose what you want here.", systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
                 Button("Keep None of Them Here") { keeping.settle() }
             } else if keeping.isTight {
@@ -25,7 +25,7 @@ struct KeptSection: View {
                 .disabled(!folder.isTaken && !keeping.hasRoom(for: folder))
                 .help(folder.kept.path.map(\.name).joined(separator: " › "))
             }
-            Text(footer).font(.callout).foregroundStyle(.secondary)
+            if let problem = keeping.problem { Text(problem).font(.callout).foregroundStyle(.orange) }
         } header: {
             Text(title)
         }
@@ -43,9 +43,5 @@ struct KeptSection: View {
         if !folder.isTaken { return keeping.hasRoom(for: folder) ? "\(size), not kept on this Mac" : "\(size), more than there is space for" }
         if folder.present >= folder.kept.files { return "\(size), all on this Mac" }
         return "\(size), \(folder.present.formatted()) of \(folder.kept.files.formatted()) files on this Mac"
-    }
-
-    private var footer: String {
-        keeping.problem ?? "macOS downloads these when it finds the time. What you switch off stays until the space is needed."
     }
 }

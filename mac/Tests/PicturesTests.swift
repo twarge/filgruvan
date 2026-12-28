@@ -78,6 +78,11 @@ import Testing
         try await windows(several, "several")
         try await draw(AccountView(adding: "").environment(several), "several-adding")
         try await draw(AccountView(note: "This Mac was already signed in there as Ann Berg.").environment(several), "several-note")
+        try await several.all[1].turnOff()
+        try await draw(AccountView().environment(several), "several-off")
+        try await draw(StatusView().environment(several), "several-off-status", .init(width: 460, height: 560))
+        try await several.all[1].turnOn()
+        try await until("it is back") { several.all[1].state == .connected && !several.all[1].pending.isEmpty }
         try await several.all[1].takeName?("Work")
         try await windows(several, "several-renamed")
         try await draw(AccountView().environment(try self.servers([])), "none-account")
@@ -92,7 +97,7 @@ import Testing
         try await draw(AccountView().environment(other), "one-elsewhere")
         await other.all[0].stop()
         several.open(AppLink(.history, item: nil, server: "gone").url)
-        try await draw(HistoryView().environment(several), "several-history-gone", .init(width: 1000, height: 680), dark: true)
+        try await draw(HistoryView().environment(several), "several-history-gone", .init(width: 500, height: 560), dark: true)
         for sync in calm.all + one.all + several.all { await sync.stop() }
     }
 
@@ -127,7 +132,8 @@ import Testing
         try await draw(AccountView().environment(servers), "\(name)-account")
         try await draw(StatusView().environment(servers), "\(name)-status", .init(width: 460, height: 560))
         servers.showHistory(of: nil, on: servers.all.first { $0.state == .connected }?.id)
-        try await draw(HistoryView().environment(servers), "\(name)-history", .init(width: 1000, height: 680), dark: true)
+        try await draw(HistoryView().environment(servers), "\(name)-history", .init(width: 500, height: 560), dark: true)
+        try await draw(HistoryView().environment(servers), "\(name)-history-wide", .init(width: 1000, height: 680), dark: true)
         try await draw(menu(servers), "\(name)-menu")
     }
 

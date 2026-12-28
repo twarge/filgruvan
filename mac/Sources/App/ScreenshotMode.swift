@@ -103,6 +103,7 @@ import SwiftUI
     private struct Drive: Place {
         let isBusy: Bool
         func add() async throws {}
+        func rest() async throws {}
         func remove(mayLose: Bool) async throws -> URL? { nil }
         func takeFolders(into folder: String) async throws {}
         func giveFoldersBack() async throws {}

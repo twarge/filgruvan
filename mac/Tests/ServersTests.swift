@@ -83,6 +83,8 @@ final class MemoryStore: AccountStore {
             } else { finder.known.append(place) }
         }
 
+        func rest() async throws { try ask("rest") }
+
         func remove(mayLose: Bool) async throws -> URL? {
             try ask("remove")
             finder.known.removeAll { $0.id == id }
@@ -371,6 +373,111 @@ final class MemoryStore: AccountStore {
             #expect(finder.interrupted == nil && sync.account.name == name && finder.known[0].name == name)
         }
         await sync.stop()
+    }
+
+    // MARK: Turning one off
+
+    private func isOffline(_ sync: Sync) -> Bool { if case .offline = sync.state { true } else { false } }
+
+    @Test func oneThatIsOffStaysOffAndSignedIn() async throws {
+        let (store, finder) = (MemoryStore([Keychain.old: Self.old]), FakeFinder())
+        let servers = Servers(finder: finder, store: store)
+        try await servers.use(account("http://localhost:2"))
+        let (sync, other) = (servers.all[0], servers.all[1])
+        try await until("they look for their servers") { isOffline(sync) && isOffline(other) }
+
+        try await sync.turnOff()
+        #expect(sync.state == .off && sync.words == "Turned off" && !sync.needsAttention && !sync.isTurning)
+        #expect(finder.count("rest", Self.ann) == 1 && finder.count("remove", Self.ann) == 0)
+        #expect(store.entry(Keychain.old)?.isOff == true, "the extension has to know")
+        #expect(store.names.count == 2 && servers.all.count == 2 && servers.active.map(\.id) == [other.id])
+        // Whatever the system says of it meanwhile, it stays so.
+        let asked = finder.asked[Self.ann]
+        finder.pending[Self.ann] = [Pending(id: "1", name: "a", isFolder: false)]
+        await sync.placesChanged()
+        await sync.lookAtPending()
+        await sync.tryAgain()
+        try await sync.turnOff()
+        #expect(sync.state == .off && sync.pending.isEmpty && finder.count("rest", Self.ann) == 1)
+        #expect(finder.asked[Self.ann]?.filter { $0 != "retry" } == asked, "nothing was asked of it")
+        #expect(await sync.check() == "Turned off")
+        for sync in servers.all { await sync.stop() }
+
+        // Also when the app starts again.
+        let adds = finder.count("add", Self.ann)
+        let again = Servers(finder: finder, store: store)
+        #expect(again.all.map(\.state) == [.off, .connecting])
+        try await until("the other goes on") { isOffline(again.all[1]) }
+        #expect(again.all[0].state == .off && finder.count("add", Self.ann) == adds)
+
+        // And when an iPhone shows the app again.
+        for sync in again.all { await sync.stop() }
+        again.resume()
+        try await until("the other goes on again") { isOffline(again.all[1]) }
+        #expect(again.all[0].state == .off && finder.count("add", Self.ann) == adds)
+
+        // If the place can't come back, it is still off.
+        finder.failing = ["add"]
+        await #expect(throws: (any Error).self) { try await again.all[0].turnOn() }
+        #expect(again.all[0].state == .off && again.active.count == 1 && store.entry(Keychain.old)?.isOff == true)
+        finder.failing = []
+        try await again.all[0].turnOn()
+        try await until("it goes on") { isOffline(again.all[0]) }
+        #expect(finder.count("add", Self.ann) > adds && again.active.count == 2 && store.entry(Keychain.old)?.isOff == nil)
+        for sync in again.all { await sync.stop() }
+        let last = Servers(finder: finder, store: store)
+        #expect(last.all.map(\.state) == [.connecting, .connecting])
+        for sync in last.all { await sync.stop() }
+    }
+
+    @Test func whatFailsIsAsItWas() async throws {
+        let (store, finder) = (MemoryStore([Keychain.old: Self.old]), FakeFinder())
+        let servers = Servers(finder: finder, store: store)
+        let sync = servers.all[0]
+        finder.failing = ["rest"]
+        await #expect(throws: NSFileProviderError.self) { try await sync.turnOff() }
+        #expect(sync.state != .off && !sync.isTurning && store.entry(Keychain.old)?.isOff == nil)
+        try await until("it goes on as before") { isOffline(sync) }
+        finder.failing = []
+        store.fail("save")
+        await #expect(throws: NSError.self) { try await sync.turnOff() }
+        #expect(sync.state != .off && finder.count("rest", Self.ann) == 1, "only once the extension can know")
+        store.fail()
+
+        // It stays off if signing out fails, and signed in.
+        try await sync.turnOff()
+        finder.failing = ["remove"]
+        await #expect(throws: (any Error).self) { try await servers.signOut(sync) }
+        #expect(sync.state == .off && servers.all.count == 1 && store.entry(Keychain.old)?.isOff == true)
+        await sync.stop()
+    }
+
+    /// The system then keeps what waits, and has it sent later.
+    @Test func theExtensionLeavesTheServerAlone() throws {
+        let on = account(), off = on.turned(off: true)
+        #expect(throws: Never.self) { try FilesExtension(account: { on }, temporaryFolder: { .temporaryDirectory }).server() }
+        let error = #expect(throws: NSFileProviderError.self) { try FilesExtension(account: { off }, temporaryFolder: { .temporaryDirectory }).server() }
+        #expect(error?.code == .serverUnreachable && error?.localizedDescription == "localhost is turned off in Filer.")
+        #expect(providerError(try #require(error)).localizedDescription == error?.localizedDescription)
+        // An account from before there was this is on.
+        #expect(try JSONDecoder().decode(Account.self, from: Data(Self.old.utf8)).isOff == nil)
+        #expect(try JSONDecoder().decode(Account.self, from: JSONEncoder().encode(off)) == off)
+    }
+
+    /// Whoever signs in there, or out, wants it to be so.
+    @Test func signingInTurnsItOnAndSigningOutForgets() async throws {
+        let (store, finder) = (MemoryStore([Keychain.old: Self.old]), FakeFinder())
+        let servers = Servers(finder: finder, store: store)
+        try await servers.all[0].turnOff()
+        #expect(servers.status == .offline, "no warning, though there is no other")
+        #expect(try await servers.use(account()) == false)
+        #expect(servers.all[0].state != .off)
+        try await servers.all[0].turnOff()
+        try await servers.signOut(servers.all[0])
+        #expect(servers.all.isEmpty && store.names.isEmpty && finder.known.isEmpty)
+        try await servers.use(account())
+        #expect(servers.all[0].state != .off)
+        for sync in servers.all { await sync.stop() }
     }
 
     // MARK: Links

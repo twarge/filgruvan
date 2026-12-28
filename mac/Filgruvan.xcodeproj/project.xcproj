@@ -29,7 +29,7 @@
               "path": "Actions.swift",
               "target-membership": [
                 "Filgruvan/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "Tests/compile-sources",
               ],
             }, {
@@ -42,28 +42,28 @@
               "path": "Deletions.swift",
               "target-membership": [
                 "Filgruvan/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "Tests/compile-sources",
               ],
             }, {
               "path": "DriveIcon.swift",
               "target-membership": [
                 "Filgruvan/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "Tests/compile-sources",
               ],
             }, {
               "path": "DriveStatus.swift",
               "target-membership": [
                 "Filgruvan/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "Tests/compile-sources",
               ],
             }, {
               "path": "Elsewhere.swift",
               "target-membership": [
                 "Filgruvan/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "Tests/compile-sources",
               ],
             }, {
@@ -84,14 +84,14 @@
               "path": "Finding.swift",
               "target-membership": [
                 "Filgruvan/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "Tests/compile-sources",
               ],
             }, {
               "path": "Here.swift",
               "target-membership": [
                 "Filgruvan/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "Tests/compile-sources",
               ],
             }, {
@@ -134,28 +134,28 @@
               "path": "Notices.swift",
               "target-membership": [
                 "Filgruvan/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "Tests/compile-sources",
               ],
             }, {
               "path": "NoticesRow.swift",
               "target-membership": [
                 "Filgruvan/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "Tests/compile-sources",
               ],
             }, {
               "path": "Pending.swift",
               "target-membership": [
                 "Filgruvan/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "Tests/compile-sources",
               ],
             }, {
               "path": "Place.swift",
               "target-membership": [
                 "Filgruvan/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "Tests/compile-sources",
               ],
             }, {
@@ -168,14 +168,14 @@
               "path": "ScreenshotMode.swift",
               "target-membership": [
                 "Filgruvan/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "Tests/compile-sources",
               ],
             }, {
               "path": "Servers.swift",
               "target-membership": [
                 "Filgruvan/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "Tests/compile-sources",
               ],
             }, {
@@ -194,7 +194,7 @@
               "path": "SignIn.swift",
               "target-membership": [
                 "Filgruvan/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "Tests/compile-sources",
               ],
             }, {
@@ -207,14 +207,14 @@
               "path": "Sync.swift",
               "target-membership": [
                 "Filgruvan/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "Tests/compile-sources",
               ],
             }, {
               "path": "Unsent.swift",
               "target-membership": [
                 "Filgruvan/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "Tests/compile-sources",
               ],
             },
@@ -278,8 +278,8 @@
           "kind": "group",
           "path": "Phone",
           "children": [
-            { "path": "HomeView.swift", "target-membership": [ "Phone/compile-sources" ] },
-            { "path": "PhoneApp.swift", "target-membership": [ "Phone/compile-sources" ] },
+            { "path": "HomeView.swift", "target-membership": [ "FilgruvanMobile/compile-sources" ] },
+            { "path": "PhoneApp.swift", "target-membership": [ "FilgruvanMobile/compile-sources" ] },
           ],
         }, {
           "kind": "group",
@@ -290,7 +290,7 @@
               "target-membership": [
                 "Filgruvan/compile-sources",
                 "Files/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "PhoneFiles/compile-sources",
                 "Tests/compile-sources",
               ],
@@ -299,7 +299,7 @@
               "target-membership": [
                 "Filgruvan/compile-sources",
                 "Files/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "PhoneFiles/compile-sources",
                 "Tests/compile-sources",
               ],
@@ -308,7 +308,7 @@
               "target-membership": [
                 "Filgruvan/compile-sources",
                 "Files/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "PhoneFiles/compile-sources",
                 "Tests/compile-sources",
               ],
@@ -317,7 +317,7 @@
               "target-membership": [
                 "Filgruvan/compile-sources",
                 "Files/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "PhoneFiles/compile-sources",
                 "Tests/compile-sources",
               ],
@@ -326,7 +326,7 @@
               "target-membership": [
                 "Filgruvan/compile-sources",
                 "Files/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "PhoneFiles/compile-sources",
                 "Tests/compile-sources",
               ],
@@ -335,7 +335,7 @@
               "target-membership": [
                 "Filgruvan/compile-sources",
                 "Files/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "PhoneFiles/compile-sources",
                 "Tests/compile-sources",
               ],
@@ -344,7 +344,7 @@
               "target-membership": [
                 "Filgruvan/compile-sources",
                 "Files/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "PhoneFiles/compile-sources",
                 "Tests/compile-sources",
               ],
@@ -353,7 +353,7 @@
               "target-membership": [
                 "Filgruvan/compile-sources",
                 "Files/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "PhoneFiles/compile-sources",
                 "Tests/compile-sources",
               ],
@@ -362,7 +362,7 @@
               "target-membership": [
                 "Filgruvan/compile-sources",
                 "Files/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "PhoneFiles/compile-sources",
                 "Tests/compile-sources",
               ],
@@ -371,7 +371,7 @@
               "target-membership": [
                 "Filgruvan/compile-sources",
                 "Files/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "PhoneFiles/compile-sources",
                 "Tests/compile-sources",
               ],
@@ -380,7 +380,7 @@
               "target-membership": [
                 "Filgruvan/compile-sources",
                 "Files/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "PhoneFiles/compile-sources",
                 "Tests/compile-sources",
               ],
@@ -389,7 +389,7 @@
               "target-membership": [
                 "Filgruvan/compile-sources",
                 "Files/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "PhoneFiles/compile-sources",
                 "Tests/compile-sources",
               ],
@@ -398,7 +398,7 @@
               "target-membership": [
                 "Filgruvan/compile-sources",
                 "Files/compile-sources",
-                "Phone/compile-sources",
+                "FilgruvanMobile/compile-sources",
                 "PhoneFiles/compile-sources",
                 "Tests/compile-sources",
               ],
@@ -414,18 +414,18 @@
           "path": "AppIcon.icon",
           "target-membership": [
             "Filgruvan/resources",
-            "Phone/resources",
+            "FilgruvanMobile/resources",
           ],
         }, {
           "path": "Assets.xcassets",
           "target-membership": [
             "Filgruvan/resources",
-            "Phone/resources",
+            "FilgruvanMobile/resources",
           ],
         }, {
           "path": "PrivacyInfo.xcprivacy",
           "target-membership": [
-            "Phone/resources",
+            "FilgruvanMobile/resources",
             "PhoneFiles/resources",
           ],
         },
@@ -488,8 +488,8 @@
       "children": [
         { "path": "<PRODUCTS>/Files.appex", "id": "49399C765C8F97CC7CE509C8", "type": "wrapper.app-extension", "index": false, "target-membership": [ { "build-phase": "Filgruvan/copy/Embed Foundation Extensions", "header-preservation": "remove-on-copy" } ] },
         { "path": "<PRODUCTS>/Filgruvan.app", "id": "0C90560940F19B4AA3C6F158", "type": "wrapper.application", "index": false },
-        { "path": "<PRODUCTS>/Filgruvan.app", "id": "92397EB5D6273E1BB58DAB61", "index": false },
-        { "path": "<PRODUCTS>/PhoneFiles.appex", "id": "81B3F673663FBD7816683C54", "index": false, "target-membership": [ { "build-phase": "Phone/copy/Embed Foundation Extensions", "header-preservation": "remove-on-copy" } ] },
+        { "path": "<PRODUCTS>/Filgruvan.app", "id": "92397EB5D6273E1BB58DAB61", "type": "wrapper.application", "index": false },
+        { "path": "<PRODUCTS>/PhoneFiles.appex", "id": "81B3F673663FBD7816683C54", "index": false, "target-membership": [ { "build-phase": "FilgruvanMobile/copy/Embed Foundation Extensions", "header-preservation": "remove-on-copy" } ] },
         { "path": "<PRODUCTS>/Tests.xctest", "id": "F1C1B5D9590712CEC4EC5C27", "type": "wrapper.cfbundle", "index": false },
       ],
     },
@@ -551,7 +551,7 @@
         "SDKROOT": "macosx",
       },
     }, {
-      "name": "Phone",
+      "name": "FilgruvanMobile",
       "id": "01587B1040869230BD64E531",
       "product": "id:92397EB5D6273E1BB58DAB61",
       "product-type": "application",
@@ -575,6 +575,8 @@
         "CODE_SIGN_ENTITLEMENTS": "Support/Phone.entitlements",
         "CODE_SIGN_IDENTITY": "iPhone Developer",
         "INFOPLIST_FILE": "Support/Phone-Info.plist",
+        "INFOPLIST_KEY_CFBundleDisplayName": "Files",
+        "INFOPLIST_KEY_LSApplicationCategoryType": "public.app-category.utilities",
         "LD_RUNPATH_SEARCH_PATHS": [
           "$(inherited)",
           "@executable_path/Frameworks",
